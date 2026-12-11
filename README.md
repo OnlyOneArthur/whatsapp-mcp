@@ -114,6 +114,8 @@ This application consists of two main components:
 
 2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
 
+The bridge API listens on `127.0.0.1:8080`. Run the bridge and MCP server on the same host and in the same network namespace if using containers. Loopback binding does not authenticate local callers.
+
 ### Data Storage
 
 - All message history is stored in a SQLite database within the `whatsapp-bridge/store/` directory
