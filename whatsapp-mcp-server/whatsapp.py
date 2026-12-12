@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
+from typing import Annotated
 
 import requests
+from pydantic import PlainSerializer
 
 MESSAGES_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db')
 WHATSAPP_API_BASE_URL = "http://127.0.0.1:8080/api"
@@ -157,12 +159,16 @@ def _phone_from_jid(jid: str) -> str:
         return identity[1]
     return ""
 
+# Pydantic's structured JSON gets an explicit zone; legacy text keeps its raw datetime format.
+StoreTimestamp = Annotated[datetime, PlainSerializer(_normalize_utc, return_type=datetime, when_used="json")]
+
+
 @dataclass
 class Message:
-    timestamp: datetime
+    timestamp: StoreTimestamp
     sender: str
     content: str
-    is_from_me: bool
+    is_from_me: bool | int | None  # SQLite and the legacy wire format use integer flags.
     chat_jid: str
     id: str
     chat_name: str | None = None
@@ -172,10 +178,10 @@ class Message:
 class Chat:
     jid: str
     name: str | None
-    last_message_time: datetime | None
+    last_message_time: StoreTimestamp | None
     last_message: str | None = None
     last_sender: str | None = None
-    last_is_from_me: bool | None = None
+    last_is_from_me: bool | int | None = None
 
     @property
     def is_group(self) -> bool:
@@ -271,9 +277,7 @@ def _format_message(
         key = (message.sender, message.chat_jid, False)
         sender_name = name_cache.get(key)
         if sender_name is None:
-            sender_name = _get_sender_name(
-                cursor, message.sender, message.chat_jid, message.is_from_me
-            )
+            sender_name = _get_sender_name(cursor, message.sender, message.chat_jid)
             name_cache[key] = sender_name
     return output + f"From: {sender_name}: {content_prefix}{message.content}\n"
 
@@ -428,6 +432,7 @@ def list_messages(
         query_parts.append("LIMIT ? OFFSET ?")
         params.extend([limit, offset])
 
+        # pi-lens-ignore: python-sql-injection -- static fragments only; request values are bound
         cursor.execute(" ".join(query_parts), tuple(params))
         result = [_message_from_row(row) for row in cursor.fetchall()]
 
@@ -626,6 +631,7 @@ def list_chats(
         query_parts.append("LIMIT ? OFFSET ?")
         params.extend([limit, page * limit])
 
+        # pi-lens-ignore: python-sql-injection -- static fragments only; request values are bound
         cursor.execute(" ".join(query_parts), tuple(params))
         return [_chat_from_row(row) for row in cursor.fetchall()]
 
