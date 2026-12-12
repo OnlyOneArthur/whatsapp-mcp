@@ -80,5 +80,132 @@ class MessageTypeContractTests(StoreTestCase):
             whatsapp.list_messages(message_type="sticker", include_context=False)
 
 
+class ContextBatchContractTests(StoreTestCase):
+    def add_batch_chat(self):
+        self.chat("batch@g.us", "Batch", "2025-01-01 00:00:05")
+        for i in range(6):
+            self.message(
+                f"m{i}",
+                "batch@g.us",
+                "1",
+                f"Message {i}",
+                f"2025-01-01T00:00:0{i}+00:00",
+            )
+
+    def expected_context(self, targets, before, after):
+        messages = []
+        with self.store_env():
+            for message_id, chat_jid in targets:
+                context = whatsapp.get_message_context(
+                    message_id, before=before, after=after, chat_jid=chat_jid
+                )
+                messages.extend(context.before)
+                messages.append(context.message)
+                messages.extend(context.after)
+            return whatsapp.format_messages_list(messages)
+
+    def traced_context(self, **kwargs):
+        queries = []
+        original = whatsapp.open_message_db
+
+        def traced_open():
+            conn = original()
+            conn.set_trace_callback(queries.append)
+            return conn
+
+        with patch.object(whatsapp, "open_message_db", side_effect=traced_open), self.store_env():
+            text = whatsapp.list_messages(include_context=True, **kwargs)
+        return text, queries
+
+    def test_context_page_batches_position_reads_without_changing_output(self):
+        self.add_batch_chat()
+        text, queries = self.traced_context(
+            chat_jid="batch@g.us", limit=4, context_before=1, context_after=1
+        )
+        expected = self.expected_context(
+            [
+                ("m5", "batch@g.us"),
+                ("m4", "batch@g.us"),
+                ("m3", "batch@g.us"),
+                ("m2", "batch@g.us"),
+            ],
+            before=1,
+            after=1,
+        )
+        self.assertEqual(text, expected)
+        selects = [q for q in queries if q.lstrip().upper().startswith("SELECT")]
+        self.assertLessEqual(len(selects), 4, queries)
+        self.assertFalse(any("WHERE messages.id = ?" in q for q in selects), queries)
+
+    def test_context_page_handles_mixed_chats_duplicate_ids_and_ties(self):
+        self.chat("mix-a@g.us", "Mix A", "2025-01-01 00:00:03")
+        self.chat("mix-b@g.us", "Mix B", "2025-01-01 00:00:04")
+        self.message("a1", "mix-a@g.us", "1", "A older", "2025-01-01T00:00:01+00:00")
+        self.message("b1", "mix-b@g.us", "2", "B older", "2025-01-01T00:00:01+00:00")
+        self.message("shared", "mix-a@g.us", "1", "A shared", "2025-01-01T00:00:02+00:00")
+        self.message("shared", "mix-b@g.us", "2", "B shared", "2025-01-01T00:00:02+00:00")
+        self.message("a3", "mix-a@g.us", "1", "A newer", "2025-01-01T00:00:03+00:00")
+        self.message("b3", "mix-b@g.us", "2", "B newer", "2025-01-01T00:00:04+00:00")
+
+        text, queries = self.traced_context(limit=4, context_before=2, context_after=2)
+        expected = self.expected_context(
+            [
+                ("b3", "mix-b@g.us"),
+                ("a3", "mix-a@g.us"),
+                ("shared", "mix-b@g.us"),
+                ("shared", "mix-a@g.us"),
+            ],
+            before=2,
+            after=2,
+        )
+        self.assertEqual(text, expected)
+        selects = [q for q in queries if q.lstrip().upper().startswith("SELECT")]
+        self.assertLessEqual(len(selects), 4, queries)
+
+    def test_context_page_preserves_invalid_target_failure(self):
+        self.chat("invalid@g.us", "Invalid", "2025-01-01 00:00:00")
+        self.message(
+            "bad",
+            "invalid@g.us",
+            "1",
+            "Bad target",
+            "2025-01-01T00:00:00+00:00:30",
+        )
+        with self.store_env(), self.assertRaisesRegex(ValueError, "invalid timestamp"):
+            whatsapp.list_messages(chat_jid="invalid@g.us", include_context=True)
+
+    def test_context_page_preserves_negative_context_limit(self):
+        self.add_batch_chat()
+        for before, after in ((-1, 1), (1, -1)):
+            with self.subTest(before=before, after=after):
+                text, _ = self.traced_context(
+                    chat_jid="batch@g.us",
+                    limit=2,
+                    context_before=before,
+                    context_after=after,
+                )
+                expected = self.expected_context(
+                    [("m5", "batch@g.us"), ("m4", "batch@g.us")],
+                    before=before,
+                    after=after,
+                )
+                self.assertEqual(text, expected)
+
+    def test_direct_context_query_count_is_unchanged(self):
+        self.add_batch_chat()
+        queries = []
+        original = whatsapp.open_message_db
+
+        def traced_open():
+            conn = original()
+            conn.set_trace_callback(queries.append)
+            return conn
+
+        with patch.object(whatsapp, "open_message_db", side_effect=traced_open), self.store_env():
+            whatsapp.get_message_context("m2", before=1, after=1)
+        selects = [q for q in queries if q.lstrip().upper().startswith("SELECT")]
+        self.assertEqual(len(selects), 3, queries)
+
+
 if __name__ == "__main__":
     unittest.main()

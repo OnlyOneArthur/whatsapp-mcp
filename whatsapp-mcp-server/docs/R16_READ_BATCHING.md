@@ -19,10 +19,15 @@ Scope: Python MCP server only. No bridge, schema, or migration changes.
 - `smoke_test.py` covers the stdio schema for `message_type`, exact type
   selection, and context exclusion; `test_r16_contract.py` adds the same
   contract at the store boundary plus deterministic query counts.
-- Bounded same-chat context batching was prototyped with a window query and
-  rejected: on the 20-target synthetic page it exceeded the 3-second SQLite
-  progress-handler deadline (`sqlite3.OperationalError: interrupted`). The
-  original per-target bounded context queries are retained.
+- Bounded same-chat context batching is enabled for pages with more than one
+  target when `context_before` and `context_after` are non-negative and the page
+  touches at most 500 chats. Each affected chat is ranked once in SQLite's temp
+  store, then a bounded join reads the targets and their neighbors. Single-target
+  pages and negative context limits keep the original per-target path. The direct
+  `get_message_context` path is unchanged.
+- An all-target window join was rejected because it exceeded the 3-second
+  SQLite progress-handler deadline on the 20-target synthetic page. The shipped
+  design ranks once per affected chat instead of once per target/candidate pair.
 
 ## Regression checks
 
@@ -36,10 +41,11 @@ uv run --locked --no-build python smoke_test.py
 `test_store.MessageTypeFilterTests` covers exact type matching, legacy text
 rows, date/page composition, and validation. `NameBatchingTests` covers one
 name-read per page, identity/fallback parity, a 500-JID batch split, and a
-SQLite authorizer that denies JSON1 virtual-table reads. `test_r16_contract`
-asserts the type filter keeps surrounding context, excludes non-matching
-targets, and uses 2 SELECTs for a page and 5 for one target with one message on
-each side.
+SQLite authorizer that denies JSON1 virtual-table reads. `ContextBatchContractTests`
+covers output parity with direct contexts, mixed chats with duplicate IDs and
+ties, invalid targets, negative limits, and query counts; `test_r16_contract`
+also asserts the type filter keeps surrounding context and excludes non-matching
+targets.
 
 ## Synthetic benchmark
 
@@ -100,14 +106,15 @@ pre-R16 `fcd52b9` with this change and no index:
 | Path | Before | After |
 |---|---:|---:|
 | global latest page | 41 SELECTs (40 name) | 2 (0 name) |
-| chat page + context, 20 targets | 62 SELECTs (1 name) | 62 (0 name) |
+| chat page + context, 20 targets | 62 SELECTs (1 name) | 3 (1 name) |
 | image type page | not available | 2 (0 name) |
 | `list_chats` | 1 (0 name) | 1 (0 name) |
 | `get_contact_chats` | 1 (0 name) | 1 (0 name) |
 
 Counts are deterministic for the synthetic fixture; the before path had no
-`message_type` argument, so the type row has no before value. The context path
-keeps the same SELECT count because context batching was rejected.
+`message_type` argument, so the type row has no before value. The context row
+keeps the old per-target count as its before baseline and shows the bounded
+per-chat path after the change.
 
 Representative medians (32,768 messages, temporary fixture, no index):
 
@@ -116,7 +123,8 @@ Representative medians (32,768 messages, temporary fixture, no index):
 | global latest, 50 | 139.1 ms | 141.7 ms |
 | global date range, 50 | 215.3 ms | 216.2 ms |
 | chat + date + page | 100.6 ms | 108.5 ms |
-| chat + context, 20 | 213.6 ms | 222.7 ms |
+| chat + context, 20 | 213.5 ms | 10.8 ms |
+| global + context, 50 | 669.3 ms | 341.2 ms |
 | sender, 50 | 13.2 ms | 12.2 ms |
 | substring, 50 | 6.1 ms | 5.2 ms |
 | image type, 50 | not available | 25.7 ms |
@@ -127,6 +135,29 @@ Before and after are separate single-machine runs on the same fixture; the
 small differences are within host/run noise. Query counts, not these medians,
 are the deterministic R16 acceptance metric. These are synthetic observations,
 not production SLOs.
+
+Context batching acceptance measurements used the same 32,768-message fixture
+and a separate synthetic skewed fixture (one 30,102-message chat plus 31 chats
+with 86 messages each), with `context_before=context_after=1`:
+
+| Case | Before median | After median | After SELECTs |
+|---|---:|---:|---:|
+| fixture, hot chat, 2 targets | 24.8 ms | 10.2 ms | 3 |
+| fixture, hot chat, 5 targets | 54.6 ms | 10.1 ms | 3 |
+| fixture, hot chat, 20 targets | 213.5 ms | 10.8 ms | 3 |
+| fixture, hot chat, 50 targets | 516.2 ms | 11.1 ms | 3 |
+| fixture, global page, 50 targets | 669.3 ms | 341.2 ms | 3 |
+| skew, hot chat, 2 targets | 871.4 ms | 339.0 ms | 3 |
+| skew, hot chat, 5 targets | 2000.1 ms | 342.2 ms | 3 |
+| skew, hot chat, 20 targets | interrupted (>3 s) | 344.0 ms | 3 |
+| direct `get_message_context`, 5/5 | unchanged | 10.6 ms | 3 |
+
+Outputs were byte-identical to the old path in every completed comparison. The
+skew rows show the scan cost of ranking a large chat; the old path multiplied
+that scan by the target count and hit the progress-handler deadline at 20
+targets. The temp-store tables are per-connection and read-only with respect
+to the app database. The 500-chat cap bounds temp-store size; pages above it
+fall back to the original path.
 
 ### Query plans
 
@@ -153,10 +184,13 @@ to `MULTI-INDEX OR` but leaves chat/date as a scan; a composite
 `messages(chat_jid, sender)` index helps contact/context but does not improve
 chat/date over `messages(chat_jid)` alone.
 
-## Index evidence (separate from the code change)
+## Index evidence (separate, pre-context-batching)
 
 Indexes were created only in the temporary benchmark fixture and then dropped.
-No index was added to the bridge, schema, or MCP server.
+No index was added to the bridge, schema, or MCP server. The context column in
+this table was measured before context batching and is retained only as
+historical index-selection evidence; it is not a measurement of the shipped
+context path.
 
 | Candidate | chat/date page | chat + context | `list_chats` | `get_contact_chats` |
 |---|---:|---:|---:|---:|
@@ -178,9 +212,10 @@ policy.
   number of bound `?` placeholders per at-most-500-JID batch.
 - More than 500 bound JIDs in one statement: rejected to stay below SQLite's
   traditional variable limit; larger pages split into additional batches.
-- A single window query for all context targets: interrupted after the 3-second
-  SQLite progress-handler deadline on the 20-target synthetic page. The
-  per-target bounded queries remain.
+- A single window query for all context targets: interrupted after the
+  3-second SQLite progress-handler deadline on the 20-target synthetic page.
+  Replaced with one rank per affected chat plus a bounded join; pages touching
+  more than 500 chats keep the original per-target path.
 - A production index: not added here because bridge/schema ownership, write
   cost, and migration policy are outside this Python slice. The chat-scoped
   index is the best measured candidate if owners pursue one.
@@ -197,7 +232,9 @@ traditional 999-variable limit; JSON1 is not required.
 - On the 80-chat reference fixture, the global-latest page drops from 41
   SELECTs to 2, but the separate timing runs show no material wall-clock
   improvement; per-JID primary-key lookups are already cheap at this scale.
-- Context remains 62 SELECTs for a 20-target page. The all-target batching
-  prototype was slower and is not included.
+- Context batching covers pages with 2 or more targets, at most 500 affected
+  chats, and non-negative context limits. Single-target pages and negative
+  limits intentionally retain the original path. The direct
+  `get_message_context` path is unchanged.
 - Type filtering is an exact media-type match, not a content classifier or a
   MIME parser.

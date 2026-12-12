@@ -215,6 +215,7 @@ class MessageContext:
     after: list[Message]
 
 _NAME_LOOKUP_BATCH_SIZE = 500
+_CONTEXT_CHAT_BATCH_SIZE = 500
 
 
 def _sender_lookup_jid(
@@ -526,15 +527,29 @@ def list_messages(
         result = [_message_from_row(row) for row in cursor.fetchall()]
 
         if include_context and result:
-            messages_with_context = []
-            for message in result:
-                context = _load_message_context(
-                    conn,
-                    message.id,
-                    context_before,
-                    context_after,
-                    chat_jid=message.chat_jid,
+            if (
+                len(result) == 1
+                or context_before < 0
+                or context_after < 0
+                or len({message.chat_jid for message in result})
+                > _CONTEXT_CHAT_BATCH_SIZE
+            ):
+                contexts = [
+                    _load_message_context(
+                        conn,
+                        message.id,
+                        context_before,
+                        context_after,
+                        chat_jid=message.chat_jid,
+                    )
+                    for message in result
+                ]
+            else:
+                contexts = _load_message_contexts(
+                    conn, result, context_before, context_after
                 )
+            messages_with_context = []
+            for context in contexts:
                 messages_with_context.extend(context.before)
                 messages_with_context.append(context.message)
                 messages_with_context.extend(context.after)
@@ -633,6 +648,145 @@ def _load_message_context(
     after_messages = [_message_from_row(row) for row in cursor.fetchall()]
 
     return MessageContext(message=target, before=before_messages, after=after_messages)
+
+
+def _load_message_contexts(
+    conn: sqlite3.Connection,
+    messages: list[Message],
+    before: int,
+    after: int,
+) -> list[MessageContext]:
+    """Load context for a page with one ranked scan per affected chat.
+
+    Each affected chat is assigned chronological positions once, then one
+    bounded join selects only the target rows and their requested neighbors.
+    The temporary tables live in SQLite's temp store; the message database is
+    still opened read-only and is never written.
+    """
+    chat_jids = list(dict.fromkeys(message.chat_jid for message in messages))
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        CREATE TEMP TABLE _r16_context_chats (
+            chat_jid TEXT PRIMARY KEY
+        )
+        """
+    )
+    cursor.executemany(
+        "INSERT INTO _r16_context_chats (chat_jid) VALUES (?)",
+        [(chat_jid,) for chat_jid in chat_jids],
+    )
+    cursor.execute(
+        """
+        CREATE TEMP TABLE _r16_context_positions (
+            chat_jid TEXT NOT NULL,
+            id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (chat_jid, id)
+        )
+        """
+    )
+    cursor.execute(
+        """
+        INSERT INTO _r16_context_positions (chat_jid, id, position)
+        SELECT chat_jid, id,
+               ROW_NUMBER() OVER (
+                   PARTITION BY chat_jid
+                   ORDER BY whatsapp_utc_key(timestamp) DESC, id DESC
+               )
+        FROM messages
+        WHERE chat_jid IN (SELECT chat_jid FROM _r16_context_chats)
+          AND whatsapp_utc_key(timestamp) IS NOT NULL
+        """
+    )
+    cursor.execute(
+        "CREATE INDEX _r16_context_positions_rank "
+        "ON _r16_context_positions(chat_jid, position)"
+    )
+    cursor.execute(
+        """
+        CREATE TEMP TABLE _r16_context_targets (
+            target_order INTEGER PRIMARY KEY,
+            chat_jid TEXT NOT NULL,
+            id TEXT NOT NULL
+        )
+        """
+    )
+    cursor.executemany(
+        "INSERT INTO _r16_context_targets (target_order, chat_jid, id) "
+        "VALUES (?, ?, ?)",
+        [
+            (order, message.chat_jid, message.id)
+            for order, message in enumerate(messages)
+        ],
+    )
+    cursor.execute(
+        """
+        SELECT t.target_order, tp.position AS target_position, p.position,
+               messages.timestamp, messages.sender, chats.name, messages.content,
+               messages.is_from_me, messages.chat_jid, messages.id, messages.media_type
+        FROM _r16_context_targets t
+        JOIN _r16_context_positions tp
+          ON tp.chat_jid = t.chat_jid AND tp.id = t.id
+        JOIN _r16_context_positions p ON p.chat_jid = t.chat_jid
+        JOIN messages
+          ON messages.chat_jid = p.chat_jid AND messages.id = p.id
+        JOIN chats ON chats.jid = messages.chat_jid
+        WHERE p.position BETWEEN tp.position - ? AND tp.position + ?
+        ORDER BY t.target_order, p.position
+        """,
+        (before, after),
+    )
+
+    rows_by_target: dict[int, list[tuple]] = {}
+    for row in cursor.fetchall():
+        rows_by_target.setdefault(row[0], []).append(row)
+
+    contexts: list[MessageContext] = []
+    for order, message in enumerate(messages):
+        rows = rows_by_target.get(order)
+        if not rows:
+            # A target with an invalid timestamp is absent from the ranked
+            # table; let the original path raise the same error as before.
+            contexts.append(
+                _load_message_context(
+                    conn, message.id, before, after, chat_jid=message.chat_jid
+                )
+            )
+            continue
+
+        target_position = rows[0][1]
+        before_messages: list[Message] = []
+        after_messages: list[Message] = []
+        target: Message | None = None
+        for _, _, position, *message_row in rows:
+            context_message = _message_from_row(tuple(message_row))
+            if position < target_position:
+                after_messages.append(context_message)
+            elif position > target_position:
+                before_messages.append(context_message)
+            else:
+                target = context_message
+
+        if target is None:
+            contexts.append(
+                _load_message_context(
+                    conn, message.id, before, after, chat_jid=message.chat_jid
+                )
+            )
+            continue
+
+        # Positions increase toward older messages.  ``before`` is already in
+        # nearest-first order; ``after`` was collected far-to-near.
+        after_messages.reverse()
+        contexts.append(
+            MessageContext(
+                message=target, before=before_messages, after=after_messages
+            )
+        )
+
+    return contexts
 
 
 def get_message_context(
