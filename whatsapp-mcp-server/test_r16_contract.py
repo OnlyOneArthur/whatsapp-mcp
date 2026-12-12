@@ -191,6 +191,65 @@ class ContextBatchContractTests(StoreTestCase):
                 )
                 self.assertEqual(text, expected)
 
+    def test_context_page_preserves_asymmetric_bounds(self):
+        self.add_batch_chat()
+        for before, after in ((0, 5), (5, 0)):
+            with self.subTest(before=before, after=after):
+                text, _ = self.traced_context(
+                    chat_jid="batch@g.us",
+                    limit=2,
+                    context_before=before,
+                    context_after=after,
+                )
+                expected = self.expected_context(
+                    [("m5", "batch@g.us"), ("m4", "batch@g.us")],
+                    before=before,
+                    after=after,
+                )
+                self.assertEqual(text, expected)
+
+    def test_context_page_handles_nullable_legacy_neighbor_ids(self):
+        self.chat("legacy@g.us", "Legacy", "2025-01-01 00:00:06")
+        self.message("m6", "legacy@g.us", "1", "Message 6", "2025-01-01T00:00:06+00:00")
+        self.message(None, "legacy@g.us", "1", "Legacy null id", "2025-01-01T00:00:05+00:00")
+        self.message("m5", "legacy@g.us", "1", "Message 5", "2025-01-01T00:00:05+00:00")
+        self.message("m4", "legacy@g.us", "1", "Message 4", "2025-01-01T00:00:04+00:00")
+
+        text, _ = self.traced_context(
+            chat_jid="legacy@g.us", limit=2, context_before=1, context_after=0
+        )
+        expected = self.expected_context(
+            [("m6", "legacy@g.us"), ("m5", "legacy@g.us")],
+            before=1,
+            after=0,
+        )
+        self.assertEqual(text, expected)
+
+    def test_context_page_preserves_empty_chat_ambiguous_id_failure(self):
+        self.chat("", "Empty chat", "2025-01-01 00:00:02")
+        self.chat("other@g.us", "Other chat", "2025-01-01 00:00:03")
+        self.message("dup", "", "1", "Empty duplicate", "2025-01-01T00:00:02+00:00")
+        self.message("x", "", "1", "Empty sibling", "2025-01-01T00:00:01+00:00")
+        self.message("dup", "other@g.us", "2", "Other duplicate", "2025-01-01T00:00:03+00:00")
+
+        with self.store_env(), self.assertRaisesRegex(
+            ValueError, "exists in multiple chats; provide chat_jid"
+        ):
+            whatsapp.list_messages(limit=2, include_context=True)
+
+    def test_context_page_falls_back_when_ranked_rows_exceed_the_cap(self):
+        self.add_batch_chat()
+        with patch.object(whatsapp, "_CONTEXT_MAX_RANKED_ROWS", 5):
+            text, _ = self.traced_context(
+                chat_jid="batch@g.us", limit=2, context_before=1, context_after=1
+            )
+        expected = self.expected_context(
+            [("m5", "batch@g.us"), ("m4", "batch@g.us")],
+            before=1,
+            after=1,
+        )
+        self.assertEqual(text, expected)
+
     def test_direct_context_query_count_is_unchanged(self):
         self.add_batch_chat()
         queries = []

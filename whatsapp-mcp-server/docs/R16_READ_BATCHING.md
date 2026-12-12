@@ -21,9 +21,15 @@ Scope: Python MCP server only. No bridge, schema, or migration changes.
   contract at the store boundary plus deterministic query counts.
 - Bounded same-chat context batching is enabled for pages with more than one
   target when `context_before` and `context_after` are non-negative and the page
-  touches at most 500 chats. Each affected chat is ranked once in SQLite's temp
-  store, then a bounded join reads the targets and their neighbors. Single-target
-  pages and negative context limits keep the original per-target path. The direct
+  touches at most 50 chats. A preflight count rejects pages with more than
+  100,000 messages in the affected chats before ranking, and the ranking insert
+  is also capped. Pages above either cap, pages with target IDs or empty chat
+  keys that cannot be batched safely, and chats containing legacy NULL message
+  IDs keep the original per-target path. Each eligible chat is ranked once in
+  SQLite's temp store, then a bounded join reads the targets and their
+  neighbors. The asymmetric bounds use `target_position - after` through
+  `target_position + before`; tests cover `(0, 5)` and `(5, 0)`. Single-target
+  pages and negative context limits also keep the original path. The direct
   `get_message_context` path is unchanged.
 - An all-target window join was rejected because it exceeded the 3-second
   SQLite progress-handler deadline on the 20-target synthetic page. The shipped
@@ -43,9 +49,10 @@ rows, date/page composition, and validation. `NameBatchingTests` covers one
 name-read per page, identity/fallback parity, a 500-JID batch split, and a
 SQLite authorizer that denies JSON1 virtual-table reads. `ContextBatchContractTests`
 covers output parity with direct contexts, mixed chats with duplicate IDs and
-ties, invalid targets, negative limits, and query counts; `test_r16_contract`
-also asserts the type filter keeps surrounding context and excludes non-matching
-targets.
+ties, asymmetric `(0, 5)`/`(5, 0)` bounds, nullable legacy neighbor IDs, empty
+chat-key ambiguous-ID fallback, the ranked-row cap fallback, invalid targets,
+negative limits, and query counts; `test_r16_contract` also asserts the type
+filter keeps surrounding context and excludes non-matching targets.
 
 ## Synthetic benchmark
 
@@ -106,7 +113,7 @@ pre-R16 `fcd52b9` with this change and no index:
 | Path | Before | After |
 |---|---:|---:|
 | global latest page | 41 SELECTs (40 name) | 2 (0 name) |
-| chat page + context, 20 targets | 62 SELECTs (1 name) | 3 (1 name) |
+| chat page + context, 20 targets | 62 SELECTs (1 name) | 4 (1 name) |
 | image type page | not available | 2 (0 name) |
 | `list_chats` | 1 (0 name) | 1 (0 name) |
 | `get_contact_chats` | 1 (0 name) | 1 (0 name) |
@@ -123,8 +130,8 @@ Representative medians (32,768 messages, temporary fixture, no index):
 | global latest, 50 | 139.1 ms | 141.7 ms |
 | global date range, 50 | 215.3 ms | 216.2 ms |
 | chat + date + page | 100.6 ms | 108.5 ms |
-| chat + context, 20 | 213.5 ms | 10.8 ms |
-| global + context, 50 | 669.3 ms | 341.2 ms |
+| chat + context, 20 | 213.5 ms | 13.0 ms |
+| global + context, 50 | 669.3 ms | 325.8 ms |
 | sender, 50 | 13.2 ms | 12.2 ms |
 | substring, 50 | 6.1 ms | 5.2 ms |
 | image type, 50 | not available | 25.7 ms |
@@ -142,22 +149,24 @@ with 86 messages each), with `context_before=context_after=1`:
 
 | Case | Before median | After median | After SELECTs |
 |---|---:|---:|---:|
-| fixture, hot chat, 2 targets | 24.8 ms | 10.2 ms | 3 |
-| fixture, hot chat, 5 targets | 54.6 ms | 10.1 ms | 3 |
-| fixture, hot chat, 20 targets | 213.5 ms | 10.8 ms | 3 |
-| fixture, hot chat, 50 targets | 516.2 ms | 11.1 ms | 3 |
-| fixture, global page, 50 targets | 669.3 ms | 341.2 ms | 3 |
-| skew, hot chat, 2 targets | 871.4 ms | 339.0 ms | 3 |
-| skew, hot chat, 5 targets | 2000.1 ms | 342.2 ms | 3 |
-| skew, hot chat, 20 targets | interrupted (>3 s) | 344.0 ms | 3 |
+| fixture, hot chat, 2 targets | 25.1 ms | 12.5 ms | 4 |
+| fixture, hot chat, 5 targets | 57.5 ms | 13.3 ms | 4 |
+| fixture, hot chat, 20 targets | 221.8 ms | 13.0 ms | 4 |
+| fixture, hot chat, 50 targets | 538.0 ms | 12.8 ms | 4 |
+| fixture, global page, 50 targets | 639.6 ms | 325.8 ms | 4 |
+| skew, hot chat, 2 targets | 805.9 ms | 324.1 ms | 4 |
+| skew, hot chat, 5 targets | 1872.5 ms | 321.6 ms | 4 |
+| skew, hot chat, 20 targets | interrupted (>3 s) | 322.6 ms | 4 |
 | direct `get_message_context`, 5/5 | unchanged | 10.6 ms | 3 |
 
 Outputs were byte-identical to the old path in every completed comparison. The
 skew rows show the scan cost of ranking a large chat; the old path multiplied
 that scan by the target count and hit the progress-handler deadline at 20
 targets. The temp-store tables are per-connection and read-only with respect
-to the app database. The 500-chat cap bounds temp-store size; pages above it
-fall back to the original path.
+to the app database. The 50-chat and 100,000-ranked-row caps bound temp-store
+size; pages above either cap, or containing legacy NULL message IDs, fall back
+to the original path. The preflight count adds one SELECT (four total for a
+batched page).
 
 ### Query plans
 
@@ -215,7 +224,7 @@ policy.
 - A single window query for all context targets: interrupted after the
   3-second SQLite progress-handler deadline on the 20-target synthetic page.
   Replaced with one rank per affected chat plus a bounded join; pages touching
-  more than 500 chats keep the original per-target path.
+  more than 50 chats or 100,000 messages keep the original per-target path.
 - A production index: not added here because bridge/schema ownership, write
   cost, and migration policy are outside this Python slice. The chat-scoped
   index is the best measured candidate if owners pursue one.

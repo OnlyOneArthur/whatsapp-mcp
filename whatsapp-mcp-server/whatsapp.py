@@ -215,7 +215,9 @@ class MessageContext:
     after: list[Message]
 
 _NAME_LOOKUP_BATCH_SIZE = 500
-_CONTEXT_CHAT_BATCH_SIZE = 500
+_CONTEXT_CHAT_BATCH_SIZE = 50
+# Bound temp-store rows as well as chats; public pages are capped at 50.
+_CONTEXT_MAX_RANKED_ROWS = 100_000
 
 
 def _sender_lookup_jid(
@@ -527,13 +529,23 @@ def list_messages(
         result = [_message_from_row(row) for row in cursor.fetchall()]
 
         if include_context and result:
-            if (
-                len(result) == 1
-                or context_before < 0
-                or context_after < 0
-                or len({message.chat_jid for message in result})
-                > _CONTEXT_CHAT_BATCH_SIZE
-            ):
+            batchable = (
+                len(result) > 1
+                and context_before >= 0
+                and context_after >= 0
+                and len({message.chat_jid for message in result})
+                <= _CONTEXT_CHAT_BATCH_SIZE
+                and all(
+                    message.chat_jid and message.id is not None
+                    for message in result
+                )
+            )
+            contexts = None
+            if batchable:
+                contexts = _load_message_contexts(
+                    conn, result, context_before, context_after
+                )
+            if contexts is None:
                 contexts = [
                     _load_message_context(
                         conn,
@@ -544,10 +556,6 @@ def list_messages(
                     )
                     for message in result
                 ]
-            else:
-                contexts = _load_message_contexts(
-                    conn, result, context_before, context_after
-                )
             messages_with_context = []
             for context in contexts:
                 messages_with_context.extend(context.before)
@@ -655,13 +663,15 @@ def _load_message_contexts(
     messages: list[Message],
     before: int,
     after: int,
-) -> list[MessageContext]:
+) -> list[MessageContext] | None:
     """Load context for a page with one ranked scan per affected chat.
 
     Each affected chat is assigned chronological positions once, then one
     bounded join selects only the target rows and their requested neighbors.
     The temporary tables live in SQLite's temp store; the message database is
-    still opened read-only and is never written.
+    still opened read-only and is never written.  ``None`` means the page is
+    not batchable because it exceeded the explicit ranked-row cap or contains
+    legacy NULL message ids; callers must use the per-target path instead.
     """
     chat_jids = list(dict.fromkeys(message.chat_jid for message in messages))
     cursor = conn.cursor()
@@ -679,6 +689,15 @@ def _load_message_contexts(
     )
     cursor.execute(
         """
+        SELECT COUNT(*), MAX(id IS NULL) FROM messages
+        WHERE chat_jid IN (SELECT chat_jid FROM _r16_context_chats)
+        """
+    )
+    row_count, has_null_ids = cursor.fetchone()
+    if row_count > _CONTEXT_MAX_RANKED_ROWS or has_null_ids:
+        return None
+    cursor.execute(
+        """
         CREATE TEMP TABLE _r16_context_positions (
             chat_jid TEXT NOT NULL,
             id TEXT NOT NULL,
@@ -690,15 +709,20 @@ def _load_message_contexts(
     cursor.execute(
         """
         INSERT INTO _r16_context_positions (chat_jid, id, position)
-        SELECT chat_jid, id,
-               ROW_NUMBER() OVER (
-                   PARTITION BY chat_jid
-                   ORDER BY whatsapp_utc_key(timestamp) DESC, id DESC
-               )
-        FROM messages
-        WHERE chat_jid IN (SELECT chat_jid FROM _r16_context_chats)
-          AND whatsapp_utc_key(timestamp) IS NOT NULL
-        """
+        SELECT chat_jid, id, position
+        FROM (
+            SELECT chat_jid, id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY chat_jid
+                       ORDER BY whatsapp_utc_key(timestamp) DESC, id DESC
+                   ) AS position
+            FROM messages
+            WHERE chat_jid IN (SELECT chat_jid FROM _r16_context_chats)
+              AND whatsapp_utc_key(timestamp) IS NOT NULL
+        )
+        LIMIT ?
+        """,
+        (_CONTEXT_MAX_RANKED_ROWS + 1,),
     )
     cursor.execute(
         "CREATE INDEX _r16_context_positions_rank "
@@ -736,7 +760,7 @@ def _load_message_contexts(
         WHERE p.position BETWEEN tp.position - ? AND tp.position + ?
         ORDER BY t.target_order, p.position
         """,
-        (before, after),
+        (after, before),
     )
 
     rows_by_target: dict[int, list[tuple]] = {}
