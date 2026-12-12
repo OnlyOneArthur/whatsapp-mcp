@@ -50,6 +50,11 @@ R08 readiness only after an authenticated state tied to the active socket is
 available and tested through disconnect, reconnect and shutdown with fakes.
 Dedicated-account pairing, re-login and reconnect remain separate opt-in checks.
 
+The bridge emits selected lifecycle events as JSON lines on stderr. Pairing
+failures carry fixed reason codes without raw SDK errors, paths, identifiers or
+QR data. `pairing_succeeded` records the QR result, not authenticated readiness.
+A noninteractive QR warning can also appear on stderr; it is plain text.
+
 ## Proposed boundaries
 
 1. **Authorization.** Keep sends off by default and require operator settings, a bridge credential, and exact recipient policy for text sends. Keep media off until confinement and transfer controls pass. Require separate authorization for future sensitive and destructive actions. Filter reads at the Python MCP boundary, where queries happen, not only in Go. A future collection allowlist must gate ingestion and media persistence before data is written; a read filter cannot retroactively uncollect data. Existing stored data stays in place unless the operator explicitly runs a reviewed migration or retention action.

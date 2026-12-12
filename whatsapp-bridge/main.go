@@ -749,6 +749,11 @@ func startRESTServer(client *whatsmeow.Client, port int) {
 }
 
 func main() {
+	// Lifecycle records go to stderr as one JSON object per line; stdout keeps
+	// the interactive QR output and status lines.
+	lifecycle := newLifecycleLogger(os.Stderr)
+	lifecycle.Info(eventBridgeStart)
+
 	// Set up logger
 	logger := waLog.Stdout("Client", "INFO", true)
 	logger.Infof("Starting WhatsApp client...")
@@ -835,21 +840,25 @@ func main() {
 			fmt.Fprintln(os.Stderr, "stdout is not an interactive terminal; QR codes will not be displayed")
 		}
 
-		switch err := pairNewClient(client.GetQRChannel, client.Connect, qrPairingTimeout, renderQRCode); {
-		case errors.Is(err, errQRSetup):
-			logger.Errorf("Failed to start QR pairing")
-			return
-		case errors.Is(err, errQRDial):
-			logger.Errorf("Failed to connect to WhatsApp")
-			return
-		case err != nil:
-			logger.Errorf("QR pairing did not complete: %v", err)
+		lifecycle.Info(eventPairingStart)
+		if err := pairNewClient(client.GetQRChannel, client.Connect, qrPairingTimeout, renderQRCode); err != nil {
+			emitPairingFailure(lifecycle, err)
+			switch {
+			case errors.Is(err, errQRSetup):
+				logger.Errorf("Failed to start QR pairing")
+			case errors.Is(err, errQRDial):
+				logger.Errorf("Failed to connect to WhatsApp")
+			default:
+				logger.Errorf("QR pairing did not complete: %v", err)
+			}
 			return
 		}
+		lifecycle.Info(eventPairingSucceeded)
 		fmt.Println("\nQR scan accepted; verifying the connection.")
 	} else {
 		// Already logged in, just connect
 		if err := client.Connect(); err != nil {
+			lifecycle.Error(eventConnectFailed, "reason", reasonConnectError)
 			logger.Errorf("Failed to connect to WhatsApp")
 			return
 		}
@@ -876,6 +885,7 @@ func main() {
 
 	// Wait for termination signal
 	<-exitChan
+	lifecycle.Info(eventShutdownRequested)
 
 	fmt.Println("Disconnecting...")
 	// Disconnect client
