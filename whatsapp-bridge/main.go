@@ -24,7 +24,6 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
-	"github.com/mdp/qrterminal"
 
 	"bytes"
 
@@ -820,46 +819,40 @@ func main() {
 		}
 	})
 
-	// Create channel to track connection success
-	connected := make(chan bool, 1)
-
 	// Connect to WhatsApp
 	if client.Store.ID == nil {
-		// No ID stored, this is a new client, need to pair with phone
-		qrChan, _ := client.GetQRChannel(context.Background())
-		err = client.Connect()
-		if err != nil {
+		// No ID stored, this is a new client, so pair with the phone. The QR
+		// channel gets a cancelable context so the SDK can tear it down on
+		// failure, while the dial runs on the client's long-lived context:
+		// the SDK reuses that context for the socket read loop, so a deadline
+		// there would drop a healthy session. The scan deadline starts only
+		// after the dial returns, so a slow dial cannot consume the scan
+		// window. A dial that stalls is therefore interrupted only by its
+		// transport timeouts or by exiting the process.
+		if !stdoutIsInteractive() {
+			// QR bytes stay off non-terminal stdout; this notice is a plain
+			// line on stderr so a piped run still says why nothing appeared.
+			fmt.Fprintln(os.Stderr, "stdout is not an interactive terminal; QR codes will not be displayed")
+		}
+
+		switch err := pairNewClient(client.GetQRChannel, client.Connect, qrPairingTimeout, renderQRCode); {
+		case errors.Is(err, errQRSetup):
+			logger.Errorf("Failed to start QR pairing")
+			return
+		case errors.Is(err, errQRDial):
 			logger.Errorf("Failed to connect to WhatsApp")
 			return
-		}
-
-		// Print QR code for pairing with phone
-		for evt := range qrChan {
-			if evt.Event == "code" {
-				fmt.Println("\nScan this QR code with your WhatsApp app:")
-				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
-			} else if evt.Event == "success" {
-				connected <- true
-				break
-			}
-		}
-
-		// Wait for connection
-		select {
-		case <-connected:
-			fmt.Println("\nQR scan accepted; verifying the connection.")
-		case <-time.After(3 * time.Minute):
-			logger.Errorf("Timeout waiting for QR code scan")
+		case err != nil:
+			logger.Errorf("QR pairing did not complete: %v", err)
 			return
 		}
+		fmt.Println("\nQR scan accepted; verifying the connection.")
 	} else {
 		// Already logged in, just connect
-		err = client.Connect()
-		if err != nil {
+		if err := client.Connect(); err != nil {
 			logger.Errorf("Failed to connect to WhatsApp")
 			return
 		}
-		connected <- true
 	}
 
 	// Wait a moment for connection to stabilize
