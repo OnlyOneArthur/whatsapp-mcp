@@ -26,7 +26,9 @@ def open_message_db() -> sqlite3.Connection:
     if not path.is_absolute():
         raise sqlite3.OperationalError("WHATSAPP_MCP_DATA_DIR must be absolute")
     deadline = monotonic() + 3
-    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)
+    conn = sqlite3.connect(
+        path.as_uri() + "?mode=ro", uri=True, timeout=1, isolation_level=None
+    )
     conn.set_progress_handler(lambda: 1 if monotonic() >= deadline else 0, 1000)
     conn.create_function("whatsapp_utc_key", 1, _whatsapp_utc_key)
     return conn
@@ -724,6 +726,10 @@ def _load_message_contexts(
         """,
         (_CONTEXT_MAX_RANKED_ROWS + 1,),
     )
+    # Recheck after ranking so a concurrent insert between the preflight count
+    # and this statement cannot silently truncate a page or exceed the cap.
+    if cursor.rowcount > _CONTEXT_MAX_RANKED_ROWS:
+        return None
     cursor.execute(
         "CREATE INDEX _r16_context_positions_rank "
         "ON _r16_context_positions(chat_jid, position)"

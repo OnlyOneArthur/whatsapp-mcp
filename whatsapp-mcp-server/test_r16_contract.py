@@ -137,6 +137,22 @@ class ContextBatchContractTests(StoreTestCase):
         self.assertLessEqual(len(selects), 4, queries)
         self.assertFalse(any("WHERE messages.id = ?" in q for q in selects), queries)
 
+    def test_context_page_allows_exact_ranked_row_cap(self):
+        self.add_batch_chat()
+        with patch.object(whatsapp, "_CONTEXT_MAX_RANKED_ROWS", 6):
+            text, queries = self.traced_context(
+                chat_jid="batch@g.us", limit=2, context_before=1, context_after=1
+            )
+        expected = self.expected_context(
+            [("m5", "batch@g.us"), ("m4", "batch@g.us")],
+            before=1,
+            after=1,
+        )
+        self.assertEqual(text, expected)
+        selects = [q for q in queries if q.lstrip().upper().startswith("SELECT")]
+        self.assertLessEqual(len(selects), 4, queries)
+        self.assertFalse(any("WHERE messages.id = ?" in q for q in selects), queries)
+
     def test_context_page_handles_mixed_chats_duplicate_ids_and_ties(self):
         self.chat("mix-a@g.us", "Mix A", "2025-01-01 00:00:03")
         self.chat("mix-b@g.us", "Mix B", "2025-01-01 00:00:04")
@@ -147,7 +163,10 @@ class ContextBatchContractTests(StoreTestCase):
         self.message("a3", "mix-a@g.us", "1", "A newer", "2025-01-01T00:00:03+00:00")
         self.message("b3", "mix-b@g.us", "2", "B newer", "2025-01-01T00:00:04+00:00")
 
-        text, queries = self.traced_context(limit=4, context_before=2, context_after=2)
+        with patch.object(whatsapp, "_CONTEXT_CHAT_BATCH_SIZE", 2):
+            text, queries = self.traced_context(
+                limit=4, context_before=2, context_after=2
+            )
         expected = self.expected_context(
             [
                 ("b3", "mix-b@g.us"),
@@ -161,6 +180,7 @@ class ContextBatchContractTests(StoreTestCase):
         self.assertEqual(text, expected)
         selects = [q for q in queries if q.lstrip().upper().startswith("SELECT")]
         self.assertLessEqual(len(selects), 4, queries)
+        self.assertFalse(any("WHERE messages.id = ?" in q for q in selects), queries)
 
     def test_context_page_preserves_invalid_target_failure(self):
         self.chat("invalid@g.us", "Invalid", "2025-01-01 00:00:00")
@@ -237,6 +257,23 @@ class ContextBatchContractTests(StoreTestCase):
         ):
             whatsapp.list_messages(limit=2, include_context=True)
 
+    def test_context_page_falls_back_when_chat_cap_is_exceeded(self):
+        self.chat("cap-a@g.us", "Cap A", "2025-01-01 00:00:01")
+        self.chat("cap-b@g.us", "Cap B", "2025-01-01 00:00:02")
+        self.message("a1", "cap-a@g.us", "1", "A", "2025-01-01T00:00:01+00:00")
+        self.message("b1", "cap-b@g.us", "2", "B", "2025-01-01T00:00:02+00:00")
+
+        with patch.object(whatsapp, "_CONTEXT_CHAT_BATCH_SIZE", 1):
+            text, queries = self.traced_context(
+                limit=2, context_before=1, context_after=1
+            )
+        expected = self.expected_context(
+            [("b1", "cap-b@g.us"), ("a1", "cap-a@g.us")], before=1, after=1
+        )
+        self.assertEqual(text, expected)
+        selects = [q for q in queries if q.lstrip().upper().startswith("SELECT")]
+        self.assertTrue(any("WHERE messages.id = " in q for q in selects), queries)
+
     def test_context_page_falls_back_when_ranked_rows_exceed_the_cap(self):
         self.add_batch_chat()
         with patch.object(whatsapp, "_CONTEXT_MAX_RANKED_ROWS", 5):
@@ -249,6 +286,43 @@ class ContextBatchContractTests(StoreTestCase):
             after=1,
         )
         self.assertEqual(text, expected)
+
+    def test_context_batch_leaves_no_reader_transaction_or_writer_lock(self):
+        self.add_batch_chat()
+        writer = None
+        conn = None
+        try:
+            with self.store_env():
+                conn = whatsapp.open_message_db()
+            cursor = conn.cursor()
+            # pi-lens-ignore: python-sql-injection -- fixed test SQL fragments
+            cursor.execute(
+                whatsapp._MESSAGE_SELECT
+                + " WHERE messages.chat_jid = ?"
+                + " ORDER BY whatsapp_utc_key(messages.timestamp) DESC, messages.id DESC"
+                + " LIMIT 3",
+                ("batch@g.us",),
+            )
+            targets = [whatsapp._message_from_row(row) for row in cursor.fetchall()]
+            contexts = whatsapp._load_message_contexts(conn, targets, 1, 1)
+            self.assertIsNotNone(contexts)
+            self.assertFalse(conn.in_transaction)
+
+            writer = sqlite3.connect(self.db_path, timeout=0.2)
+            writer.execute(
+                "INSERT INTO messages "
+                "(id, chat_jid, sender, content, timestamp, is_from_me) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("writer", "batch@g.us", "1", "Writer body",
+                 "2025-01-01T00:00:06+00:00", 0),
+            )
+            writer.commit()
+            self.assertFalse(conn.in_transaction)
+        finally:
+            if writer is not None:
+                writer.close()
+            if conn is not None:
+                conn.close()
 
     def test_direct_context_query_count_is_unchanged(self):
         self.add_batch_chat()

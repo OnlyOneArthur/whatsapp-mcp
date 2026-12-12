@@ -30,7 +30,11 @@ Scope: Python MCP server only. No bridge, schema, or migration changes.
   neighbors. The asymmetric bounds use `target_position - after` through
   `target_position + before`; tests cover `(0, 5)` and `(5, 0)`. Single-target
   pages and negative context limits also keep the original path. The direct
-  `get_message_context` path is unchanged.
+  `get_message_context` path is unchanged. The read-only connection uses
+  autocommit (`isolation_level=None`), so temporary DDL/DML does not leave a
+  transaction open and pin a rollback-journal writer after the join. As before,
+  there is no cross-statement snapshot; each statement sees the current
+  committed database.
 - An all-target window join was rejected because it exceeded the 3-second
   SQLite progress-handler deadline on the 20-target synthetic page. The shipped
   design ranks once per affected chat instead of once per target/candidate pair.
@@ -49,10 +53,11 @@ rows, date/page composition, and validation. `NameBatchingTests` covers one
 name-read per page, identity/fallback parity, a 500-JID batch split, and a
 SQLite authorizer that denies JSON1 virtual-table reads. `ContextBatchContractTests`
 covers output parity with direct contexts, mixed chats with duplicate IDs and
-ties, asymmetric `(0, 5)`/`(5, 0)` bounds, nullable legacy neighbor IDs, empty
-chat-key ambiguous-ID fallback, the ranked-row cap fallback, invalid targets,
-negative limits, and query counts; `test_r16_contract` also asserts the type
-filter keeps surrounding context and excludes non-matching targets.
+ties, exact and over-limit row/chat caps, asymmetric `(0, 5)`/`(5, 0)` bounds,
+nullable legacy neighbor IDs, empty chat-key ambiguous-ID fallback, the
+ranked-row cap fallback, invalid targets, negative limits, query counts, and
+writer progress while the reader is still open; `test_r16_contract` also asserts
+the type filter keeps surrounding context and excludes non-matching targets.
 
 ## Synthetic benchmark
 
@@ -166,7 +171,9 @@ targets. The temp-store tables are per-connection and read-only with respect
 to the app database. The 50-chat and 100,000-ranked-row caps bound temp-store
 size; pages above either cap, or containing legacy NULL message IDs, fall back
 to the original path. The preflight count adds one SELECT (four total for a
-batched page).
+batched page). The insert is limited to `cap + 1` and its rowcount is rechecked
+so concurrent growth between the preflight count and ranking also falls back
+instead of silently truncating output.
 
 ### Query plans
 
