@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Read-only R16 profiling harness. Synthetic temp DB only; no repo writes."""
 from __future__ import annotations
 
@@ -13,9 +12,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-SERVER = Path(__file__).resolve().parent
-sys.path.insert(0, str(SERVER))
-import whatsapp  # noqa: E402
+import whatsapp
 
 SCHEMA = """
 CREATE TABLE chats (jid TEXT PRIMARY KEY, name TEXT, last_message_time TIMESTAMP);
@@ -140,7 +137,7 @@ def plan(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[str]:
 def measure(fn, repeat: int = 3) -> dict:
     try:
         fn()
-    except Exception as exc:  # report app-level budgets/errors, do not hide them
+    except (whatsapp.MessageStoreError, ValueError, sqlite3.Error) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     values = []
     result = None

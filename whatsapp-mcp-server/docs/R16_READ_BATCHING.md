@@ -5,9 +5,10 @@ Scope: Python MCP server only. No bridge, schema, or migration changes.
 ## Changes
 
 - `list_messages` prefetches sender names for a page instead of issuing one
-  `chats` lookup per rendered message. The exact `(sender, chat_jid, is_from_me)`
-  identity rules and fallbacks are unchanged, including LID and group sender
-  handling.
+  `chats` lookup per distinct sender identity. The batch is capped at 500 JIDs
+  and builds one bound placeholder per JID; it does not require SQLite's JSON1
+  extension. The exact `(sender, chat_jid, is_from_me)` identity rules and
+  fallbacks are unchanged, including LID and group sender handling.
 - `list_messages` accepts an optional exact `message_type` filter:
   `text`, `image`, `video`, `audio`, or `document`. `text` includes legacy rows
   whose `media_type` is `NULL` or empty. Unknown values are rejected before the
@@ -34,9 +35,11 @@ uv run --locked --no-build python smoke_test.py
 
 `test_store.MessageTypeFilterTests` covers exact type matching, legacy text
 rows, date/page composition, and validation. `NameBatchingTests` covers one
-name-read per page and identity/fallback parity. `test_r16_contract` asserts
-the type filter keeps surrounding context, excludes non-matching targets, and
-uses 2 SELECTs for a page and 5 for one target with one message on each side.
+name-read per page, identity/fallback parity, a 500-JID batch split, and a
+SQLite authorizer that denies JSON1 virtual-table reads. `test_r16_contract`
+asserts the type filter keeps surrounding context, excludes non-matching
+targets, and uses 2 SELECTs for a page and 5 for one target with one message on
+each side.
 
 ## Synthetic benchmark
 
@@ -49,21 +52,26 @@ uv run --locked --no-build python bench_read_paths.py
 ```
 
 Optional knobs: `R16_CHATS` (default 64 groups), `R16_PER_CHAT` (default 512),
-`R16_SENDERS` (default 16 contacts). The baseline run used 32,768 messages,
+`R16_SENDERS` (default 16 contacts). The reference run used 32,768 messages,
 80 chats, Python 3.11.16, and SQLite 3.53.1.
 
-Baseline query counts for one invocation (R16 cherry-picked onto the R11
-candidate; counts are unchanged by the integration):
+Before/after query counts for one invocation on that fixture, comparing
+pre-R16 `fcd52b9` with this change and no index:
 
-| Path | SELECTs | Old-style name lookups |
+| Path | Before | After |
 |---|---:|---:|
-| global latest page | 2 | 0 |
-| chat page + context, 20 targets | 62 | 0 |
-| image type page | 2 | 0 |
-| `list_chats` | 1 | 0 |
-| `get_contact_chats` | 1 | 0 |
+| global latest page | 41 SELECTs (40 name) | 2 (0 name) |
+| chat page + context, 20 targets | 62 SELECTs (1 name) | 62 (0 name) |
+| image type page | not available | 2 (0 name) |
+| `list_chats` | 1 (0 name) | 1 (0 name) |
+| `get_contact_chats` | 1 (0 name) | 1 (0 name) |
 
-Representative medians (32,768 messages, temporary fixture):
+Counts are deterministic for the synthetic fixture; the before path had no
+`message_type` argument, so the type row has no before value. The context path
+keeps the same SELECT count because context batching was rejected.
+
+After-R16 representative medians (32,768 messages, temporary fixture, no
+index):
 
 | Path | Median |
 |---|---:|
@@ -99,6 +107,8 @@ decide on any real index from bridge-side write costs and migration policy.
 
 ## Limitations
 
+- Sender-name batches use at most 500 bound placeholders, below SQLite's
+traditional 999-variable limit; JSON1 is not required.
 - The benchmark is synthetic and deterministic; absolute timings vary by host.
 - Context remains 62 SELECTs for a 20-target page. The all-target batching
   prototype was slower and is not included.

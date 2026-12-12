@@ -555,6 +555,58 @@ class NameBatchingTests(StoreTestCase):
         self.message("m7", "group@g.us", "999@s.whatsapp.net", "unknown", "2025-01-01T00:00:07+00:00")
         self.message("m8", "empty@s.whatsapp.net", "444", "empty name", "2025-01-01T00:00:08+00:00")
 
+    def test_name_batching_does_not_read_json1_virtual_table(self):
+        def deny_json1_reads(action, table, _column, _database, _trigger):
+            if action == sqlite3.SQLITE_READ and table == "json_each":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        original = whatsapp.open_message_db
+
+        def opened_without_json1():
+            conn = original()
+            conn.set_authorizer(deny_json1_reads)
+            return conn
+
+        with patch.object(
+            whatsapp, "open_message_db", side_effect=opened_without_json1
+        ):
+            text = self.list_text(limit=20)
+
+        self.assertIn("Chat: Group From: Direct Contact: group full", text)
+
+    def test_name_batching_splits_at_500_bound_values(self):
+        self.chat("bulk@g.us", "Bulk", "2025-01-01 00:00:00")
+        for i in range(501):
+            jid = f"9{i:04d}@s.whatsapp.net"
+            self.chat(jid, f"Bulk {i}", "2025-01-01 00:00:00")
+            self.message(
+                f"bulk{i}",
+                "bulk@g.us",
+                jid,
+                f"bulk {i}",
+                f"2025-01-01T00:01:{i % 60:02d}+00:00",
+            )
+
+        queries: list[str] = []
+        original = whatsapp.open_message_db
+
+        def traced_open():
+            conn = original()
+            conn.set_trace_callback(queries.append)
+            return conn
+
+        with patch.object(whatsapp, "open_message_db", side_effect=traced_open):
+            text = self.list_text(chat_jid="bulk@g.us", limit=501)
+
+        name_reads = [
+            q for q in queries if " FROM chats" in q and "JOIN chats" not in q
+        ]
+        self.assertEqual(len(name_reads), 2)
+        self.assertTrue(all("json_each" not in q for q in name_reads))
+        self.assertIn("Chat: Bulk From: Bulk 0: bulk 0", text)
+        self.assertIn("Chat: Bulk From: Bulk 500: bulk 500", text)
+
     def test_list_messages_batches_sender_name_reads(self):
         queries: list[str] = []
         original = whatsapp.open_message_db

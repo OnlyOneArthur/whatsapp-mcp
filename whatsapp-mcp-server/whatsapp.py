@@ -1,4 +1,3 @@
-import json
 import logging
 import os.path
 import re
@@ -315,11 +314,14 @@ def _prefetch_sender_names(
     lookup_jids = list(pending)
     for start in range(0, len(lookup_jids), _NAME_LOOKUP_BATCH_SIZE):
         batch = lookup_jids[start : start + _NAME_LOOKUP_BATCH_SIZE]
-        cursor.execute(
-            "SELECT jid, name FROM chats "
-            "WHERE jid IN (SELECT value FROM json_each(?))",
-            (json.dumps(batch),),
-        )
+        placeholders = ", ".join("?" for _ in batch)
+        query_parts = [
+            "SELECT jid, name FROM chats WHERE jid IN (",
+            placeholders,
+            ")",
+        ]
+        # pi-lens-ignore: python-sql-injection -- fixed placeholder count; JIDs are bound
+        cursor.execute(" ".join(query_parts), batch)
         names = {jid: name for jid, name in cursor.fetchall() if name}
         for jid in batch:
             fallback = names.get(jid)

@@ -43,7 +43,7 @@ jobs:
         run: |
           uv lock --check --offline
           uv run --locked --no-build --python 3.11 \
-            python -m unittest -q test_store
+            python -m unittest -q test_store test_r16_contract
           uv run --locked --no-build --python 3.11 python smoke_test.py
       - name: Scan Python dependencies
         working-directory: whatsapp-mcp-server
