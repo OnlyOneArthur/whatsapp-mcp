@@ -32,6 +32,24 @@ WhatsApp linked-device service
 
 Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
 
+## Connection lifecycle (R08)
+
+Whatsmeow owns the socket, authentication, QR rotation, keepalive recovery and
+reconnect of established sessions. The bridge owns startup policy, QR display,
+loopback HTTP, its app store and process shutdown. Bridge startup retries, if
+added, must cover only transient initial dial failures with SDK initial retries
+disabled. Never dial in response to an SDK disconnect event or retry a send.
+
+The current bridge does not expose authenticated readiness. With pinned
+Whatsmeow, the socket may be replaced before login succeeds, the login flag
+can remain true across a disconnect, and `Connected` events are dispatched
+asynchronously without a socket identifier. `IsConnected`, `IsLoggedIn`, and
+`WaitForConnection` therefore cannot prove that the current socket is
+logged in. Do not use these signals as a write-admission guarantee. Accept
+R08 readiness only after an authenticated state tied to the active socket is
+available and tested through disconnect, reconnect and shutdown with fakes.
+Dedicated-account pairing, re-login and reconnect remain separate opt-in checks.
+
 ## Proposed boundaries
 
 1. **Authorization.** Keep sends off by default and require operator settings, a bridge credential, and exact recipient policy for text sends. Keep media off until confinement and transfer controls pass. Require separate authorization for future sensitive and destructive actions. Filter reads at the Python MCP boundary, where queries happen, not only in Go. A future collection allowlist must gate ingestion and media persistence before data is written; a read filter cannot retroactively uncollect data. Existing stored data stays in place unless the operator explicitly runs a reviewed migration or retention action.
