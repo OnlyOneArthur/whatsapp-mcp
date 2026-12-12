@@ -35,10 +35,11 @@ func newIngestFixture(t *testing.T, chatJIDs ...string) *MessageStore {
 	return messageStore
 }
 
-// ownAccount builds the bridge's own-identity snapshot used by ingestion.
-func ownAccount(pn, lid types.JID) *accountIdentity {
+// ownAccount builds the bridge's own-identity snapshot used by ingestion. It
+// carries the PN only; see accountIdentity for why no own LID is captured.
+func ownAccount(pn types.JID) *accountIdentity {
 	own := &accountIdentity{}
-	own.Set(pn, lid)
+	own.Set(pn)
 	return own
 }
 
@@ -60,6 +61,13 @@ func historyEntry(id string, seconds uint64, fromMe bool, participant string, te
 		Key: key, MessageTimestamp: proto.Uint64(seconds),
 		Message: &waProto.Message{Conversation: proto.String(text)},
 	}}
+}
+
+// historyEntryFromSelf adds the sync payload's authoritative self-author field.
+func historyEntryFromSelf(id string, seconds uint64, selfAuthor, text string) *waProto.HistorySyncMsg {
+	entry := historyEntry(id, seconds, true, "", text)
+	entry.Message.OriginalSelfAuthorUserJIDString = proto.String(selfAuthor)
+	return entry
 }
 
 func ingestHistory(t *testing.T, messageStore *MessageStore, own *accountIdentity, chat types.JID, entries ...*waProto.HistorySyncMsg) {
@@ -91,7 +99,7 @@ func TestIngestLiveDirectChatKeepsAuthorNamespace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			chat := types.NewJID("123", tc.server)
 			messageStore := newIngestFixture(t, chat.String())
-			ingestLive(t, messageStore, ownAccount(types.JID{}, types.JID{}), types.MessageInfo{
+			ingestLive(t, messageStore, ownAccount(types.JID{}), types.MessageInfo{
 				ID: "live", Timestamp: time.Unix(100, 0),
 				MessageSource: types.MessageSource{Chat: chat, Sender: chat},
 			}, "live fixture")
@@ -107,7 +115,7 @@ func TestIngestLiveDirectChatKeepsAuthorNamespace(t *testing.T) {
 func TestIngestLiveGroupKeepsParticipantNamespace(t *testing.T) {
 	chat := types.NewJID("120363", types.GroupServer)
 	messageStore := newIngestFixture(t, chat.String())
-	ingestLive(t, messageStore, ownAccount(types.JID{}, types.JID{}), types.MessageInfo{
+	ingestLive(t, messageStore, ownAccount(types.JID{}), types.MessageInfo{
 		ID: "group-live", Timestamp: time.Unix(110, 0),
 		MessageSource: types.MessageSource{
 			Chat: chat, Sender: types.NewJID("999", types.HiddenUserServer), IsGroup: true,
@@ -132,7 +140,7 @@ func TestIngestHistoryDirectChatKeepsAuthorNamespace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			chat := types.NewJID("999", tc.server)
 			messageStore := newIngestFixture(t, chat.String())
-			ingestHistory(t, messageStore, ownAccount(types.JID{}, types.JID{}), chat,
+			ingestHistory(t, messageStore, ownAccount(types.JID{}), chat,
 				historyEntry("direct", 200, false, "", "history fixture"))
 			if got := storedSender(t, messageStore, "direct", chat.String()); got != tc.want {
 				t.Fatalf("history author = %q, want %q", got, tc.want)
@@ -145,48 +153,57 @@ func TestIngestHistoryDirectChatKeepsAuthorNamespace(t *testing.T) {
 func TestIngestHistoryGroupDropsDeviceQualification(t *testing.T) {
 	chat := types.NewJID("120363", types.GroupServer)
 	messageStore := newIngestFixture(t, chat.String())
-	ingestHistory(t, messageStore, ownAccount(types.JID{}, types.JID{}), chat,
+	ingestHistory(t, messageStore, ownAccount(types.JID{}), chat,
 		historyEntry("group", 300, false, "555:12@s.whatsapp.net", "group fixture"))
 	if got := storedSender(t, messageStore, "group", chat.String()); got != "555@s.whatsapp.net" {
 		t.Fatalf("group author = %q, want %q", got, "555@s.whatsapp.net")
 	}
 }
 
-// A from-me history row uses the own JID selected for the chat's namespace.
+// A from-me history row in a PN chat uses the account PN.
 func TestIngestHistoryFromMeUsesOwnNamespace(t *testing.T) {
-	own := ownAccount(
-		types.NewJID("555", types.DefaultUserServer),
-		types.NewJID("555", types.HiddenUserServer),
-	)
-	tests := []struct {
-		name string
-		chat types.JID
-		want string
-	}{
-		{"PN chat uses own PN", types.NewJID("123", types.DefaultUserServer), "555@s.whatsapp.net"},
-		{"LID chat uses own LID", types.NewJID("999", types.HiddenUserServer), "555@lid"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			messageStore := newIngestFixture(t, tc.chat.String())
-			ingestHistory(t, messageStore, own, tc.chat, historyEntry("mine", 400, true, "", "own fixture"))
-			if got := storedSender(t, messageStore, "mine", tc.chat.String()); got != tc.want {
-				t.Fatalf("from-me author = %q, want %q", got, tc.want)
-			}
-		})
+	chat := types.NewJID("123", types.DefaultUserServer)
+	messageStore := newIngestFixture(t, chat.String())
+	own := ownAccount(types.NewJID("555", types.DefaultUserServer))
+	ingestHistory(t, messageStore, own, chat, historyEntry("mine", 400, true, "", "own fixture"))
+	if got := storedSender(t, messageStore, "mine", chat.String()); got != "555@s.whatsapp.net" {
+		t.Fatalf("from-me PN author = %q, want %q", got, "555@s.whatsapp.net")
 	}
 }
 
-// A from-me LID history row must not fall back to the account PN when the
-// account LID is unknown: the author stays unknown rather than being labelled
-// with the other namespace.
-func TestIngestHistoryFromMeLIDWithoutOwnLIDStoresUnknown(t *testing.T) {
+// An authoritative self author in the payload is preserved, LID included.
+func TestIngestHistoryFromMeKeepsAuthoritativeAuthor(t *testing.T) {
 	chat := types.NewJID("999", types.HiddenUserServer)
 	messageStore := newIngestFixture(t, chat.String())
-	own := ownAccount(types.NewJID("555", types.DefaultUserServer), types.JID{})
+	own := ownAccount(types.NewJID("555", types.DefaultUserServer))
+	ingestHistory(t, messageStore, own, chat, historyEntryFromSelf("mine-self", 405, "777@lid", "own self fixture"))
+	if got := storedSender(t, messageStore, "mine-self", chat.String()); got != "777@lid" {
+		t.Fatalf("from-me authoritative author = %q, want %q", got, "777@lid")
+	}
+}
+
+// A from-me LID history row with no authoritative payload author is unknown.
+// The snapshot cannot carry an own LID at all (the SDK replaces or clears
+// Store.LID on connect success), so no stale LID and no account PN may appear.
+func TestIngestHistoryFromMeLIDWithoutAuthoritativeAuthorStoresUnknown(t *testing.T) {
+	chat := types.NewJID("999", types.HiddenUserServer)
+	messageStore := newIngestFixture(t, chat.String())
+	own := ownAccount(types.NewJID("555", types.DefaultUserServer))
 	ingestHistory(t, messageStore, own, chat, historyEntry("mine-lid", 410, true, "", "own lid fixture"))
 	if got := storedSender(t, messageStore, "mine-lid", chat.String()); got != unknownAuthor {
 		t.Fatalf("from-me LID author = %q, want %q", got, unknownAuthor)
+	}
+}
+
+// A malformed or unrecognised chat namespace cannot select an own author, so
+// the row is kept with an unknown author instead of a guessed identity.
+func TestIngestHistoryFromMeUnknownNamespaceStoresUnknown(t *testing.T) {
+	chat := types.JID{User: "999", Server: "unknown"}
+	messageStore := newIngestFixture(t, chat.String())
+	own := ownAccount(types.NewJID("555", types.DefaultUserServer))
+	ingestHistory(t, messageStore, own, chat, historyEntry("mine-unknown", 420, true, "", "own unknown fixture"))
+	if got := storedSender(t, messageStore, "mine-unknown", chat.String()); got != unknownAuthor {
+		t.Fatalf("from-me unknown-namespace author = %q, want %q", got, unknownAuthor)
 	}
 }
 
@@ -195,7 +212,7 @@ func TestIngestUnknownAuthorIsNeverGuessed(t *testing.T) {
 	group := types.NewJID("120363", types.GroupServer)
 	direct := types.NewJID("123", types.DefaultUserServer)
 	messageStore := newIngestFixture(t, group.String(), direct.String())
-	own := ownAccount(types.JID{}, types.JID{})
+	own := ownAccount(types.JID{})
 
 	ingestHistory(t, messageStore, own, group, historyEntry("group-unknown", 500, false, "", "no participant"))
 	if got := storedSender(t, messageStore, "group-unknown", group.String()); got != unknownAuthor {
@@ -226,7 +243,7 @@ func TestIngestLegacyMixedRowsPreserved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	own := ownAccount(types.JID{}, types.JID{})
+	own := ownAccount(types.JID{})
 	ingestHistory(t, messageStore, own, chat, historyEntry("new", 200, false, "", "new body"))
 	ingestLive(t, messageStore, own, types.MessageInfo{
 		ID: "new-live", Timestamp: time.Unix(210, 0),
@@ -265,7 +282,7 @@ func TestIngestLegacyMixedRowsPreserved(t *testing.T) {
 func TestIngestReplayKeepsFirstRow(t *testing.T) {
 	chat := types.NewJID("999", types.HiddenUserServer)
 	messageStore := newIngestFixture(t, chat.String())
-	ingestHistory(t, messageStore, ownAccount(types.JID{}, types.JID{}), chat,
+	ingestHistory(t, messageStore, ownAccount(types.JID{}), chat,
 		historyEntry("first", 500, false, "", "original body"),
 		historyEntry("first", 500, false, "", "replayed body"))
 

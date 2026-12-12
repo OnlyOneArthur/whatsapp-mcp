@@ -810,7 +810,7 @@ func main() {
 			// Pairing completes on the SDK's goroutine; the event payload is
 			// immutable, so it is the only authenticated source the bridge
 			// copies into its own snapshot.
-			own.Set(v.ID, v.LID)
+			own.Set(v.ID)
 
 		case *events.Connected:
 			logger.Infof("Connected to WhatsApp")

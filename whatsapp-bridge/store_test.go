@@ -212,7 +212,7 @@ func TestHistoryIngestionSkipsInvalidEntries(t *testing.T) {
 			Message: &waProto.Message{Conversation: proto.String("history fixture")},
 		}}
 	}
-	handleHistorySync(nil, store, ownAccount(types.JID{}, types.JID{}), &events.HistorySync{Data: &waProto.HistorySync{Conversations: []*waProto.Conversation{{
+	handleHistorySync(nil, store, ownAccount(types.JID{}), &events.HistorySync{Data: &waProto.HistorySync{Conversations: []*waProto.Conversation{{
 		ID: proto.String(jid.String()), Messages: []*waProto.HistorySyncMsg{nil, entry("", 200), entry("latest", 30), entry("older", 20)},
 	}}}}, waLog.Stdout("test", "INFO", false))
 	var count int

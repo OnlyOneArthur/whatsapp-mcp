@@ -88,18 +88,26 @@ func authorFromHistoryMessage(chat types.JID, webMsg *waWeb.WebMessageInfo, ownJ
 	return unknownAuthor
 }
 
-// accountIdentity is the bridge's own copy of the account's PN and LID.
+// accountIdentity is the bridge's own copy of the account's PN.
 //
 // It exists because whatsmeow writes Store.ID and Store.LID during login and
 // pairing while history ingestion runs on its own goroutine: reading those
 // fields from a handler would be an unsynchronized read of SDK state. The
 // bridge instead snapshots the persisted device once before Connect and
-// refreshes the snapshot from the immutable PairSuccess event payload, then
-// serves ingestion from this copy under RLock.
+// refreshes the PN from the immutable PairSuccess event payload, then serves
+// ingestion from this copy under RLock.
+//
+// The own LID is deliberately not captured. The pinned SDK replaces or clears
+// Store.LID on every connect success when the server's LID differs from the
+// stored one (connectionevents.go handleConnectSuccess, the `Stored LID doesn't
+// match` branch), and it fills Store.LID there for an already-paired device, so
+// a value captured at pairing or at startup can be stale for the lifetime of
+// the process. Nothing outside that mutable field is authoritative, so a
+// from-me LID row is recorded as unknown unless the payload itself carries the
+// author.
 type accountIdentity struct {
-	mu  sync.RWMutex
-	pn  types.JID
-	lid types.JID
+	mu sync.RWMutex
+	pn types.JID
 }
 
 // normalizeOwnJID keeps a usable JID in non-AD form and otherwise reports the
@@ -111,57 +119,50 @@ func normalizeOwnJID(j types.JID) types.JID {
 	return j.ToNonAD()
 }
 
-// Set replaces the snapshot. An empty or malformed JID clears that namespace
-// instead of being repaired with the other one.
-func (a *accountIdentity) Set(pn, lid types.JID) {
+// Set replaces the snapshot. An empty or malformed JID clears it instead of
+// being repaired with a guessed identity.
+func (a *accountIdentity) Set(pn types.JID) {
 	if a == nil {
 		return
 	}
-	pn, lid = normalizeOwnJID(pn), normalizeOwnJID(lid)
+	pn = normalizeOwnJID(pn)
 	a.mu.Lock()
-	a.pn, a.lid = pn, lid
+	a.pn = pn
 	a.mu.Unlock()
 }
 
-// Snapshot returns the current own JIDs.
-func (a *accountIdentity) Snapshot() (pn, lid types.JID) {
-	if a == nil {
-		return types.JID{}, types.JID{}
-	}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.pn, a.lid
-}
-
-// Own returns the bridge's own author JID for a chat.
+// Own returns the bridge's own author JID for a chat, or the zero JID when the
+// chat's namespace cannot be resolved with certainty.
 //
-// The namespace must match the chat's, as the SDK does for its own messages:
-// LID chats use the account LID, every other chat uses the account PN. An
-// unknown namespace returns the zero JID so the author is recorded as unknown
-// instead of being labelled with the other namespace.
+// Only PN-addressed chats have a trustworthy own author. LID, hosted-LID and
+// unrecognised namespaces return zero, so the author is recorded as unknown
+// rather than being labelled with a stale LID or with the account PN.
 func (a *accountIdentity) Own(chat types.JID) types.JID {
 	if a == nil {
 		return types.JID{}
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if chat.Server == types.HiddenUserServer {
-		return a.lid
+	switch chat.Server {
+	case types.DefaultUserServer,
+		types.LegacyUserServer,
+		types.HostedServer,
+		types.GroupServer,
+		types.BroadcastServer,
+		types.NewsletterServer,
+		types.BotServer:
+		return a.pn
+	default:
+		return types.JID{}
 	}
-	return a.pn
 }
 
-// snapshotOwnIDs reads the persisted device identity. Call it once during
-// startup, before Connect starts any SDK goroutine; afterwards the snapshot is
-// refreshed from PairSuccess instead. It performs no store writes and no LID
-// mapping lookups.
-func snapshotOwnIDs(device *store.Device) (types.JID, types.JID) {
-	if device == nil {
-		return types.JID{}, types.JID{}
+// snapshotOwnIDs reads the persisted PN. Call it once during startup, before
+// Connect starts any SDK goroutine; afterwards the snapshot is refreshed from
+// PairSuccess instead. It performs no store writes and no LID mapping lookups.
+func snapshotOwnIDs(device *store.Device) types.JID {
+	if device == nil || device.ID == nil {
+		return types.JID{}
 	}
-	var pn types.JID
-	if device.ID != nil {
-		pn = *device.ID
-	}
-	return normalizeOwnJID(pn), normalizeOwnJID(device.LID)
+	return normalizeOwnJID(*device.ID)
 }

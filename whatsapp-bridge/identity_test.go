@@ -269,7 +269,8 @@ func TestAuthorNamespaceSeparation(t *testing.T) {
 func boolPtr(v bool) *bool { return &v }
 
 // The author helper takes the own JID it is given; accountIdentity is what
-// selects the namespace, so these tests pin that selection.
+// selects the namespace, so these tests pin that selection. Only PN-addressed
+// chats have a trustworthy own author.
 func TestAccountIdentityOwnMatchesChatNamespace(t *testing.T) {
 	tests := []struct {
 		name string
@@ -277,13 +278,17 @@ func TestAccountIdentityOwnMatchesChatNamespace(t *testing.T) {
 		want string
 	}{
 		{"direct PN chat uses own PN", jid("123", types.DefaultUserServer), "555@s.whatsapp.net"},
-		{"direct LID chat uses own LID", jid("999", types.HiddenUserServer), "555@lid"},
+		{"legacy PN chat uses own PN", jid("123", types.LegacyUserServer), "555@s.whatsapp.net"},
+		{"hosted PN chat uses own PN", jid("123", types.HostedServer), "555@s.whatsapp.net"},
 		{"group chat uses own PN like the SDK", jid("120363", types.GroupServer), "555@s.whatsapp.net"},
+		{"newsletter chat uses own PN", jid("120363", types.NewsletterServer), "555@s.whatsapp.net"},
+		{"broadcast chat uses own PN", jid("status", types.BroadcastServer), "555@s.whatsapp.net"},
+		{"bot chat uses own PN", jid("867051314767696", types.BotServer), "555@s.whatsapp.net"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			own := &accountIdentity{}
-			own.Set(jid("555", types.DefaultUserServer), jid("555", types.HiddenUserServer))
+			own.Set(jid("555", types.DefaultUserServer))
 			if got := own.Own(tc.chat); got.String() != tc.want {
 				t.Fatalf("Own(%s) = %q, want %q", tc.chat.Server, got.String(), tc.want)
 			}
@@ -291,35 +296,56 @@ func TestAccountIdentityOwnMatchesChatNamespace(t *testing.T) {
 	}
 }
 
-// An unknown namespace stays unknown instead of borrowing the other one.
-func TestAccountIdentityOwnUnknownNamespaceStaysEmpty(t *testing.T) {
+// The own LID is never served: the SDK clears or replaces Store.LID on every
+// connect success, so no bridge-side copy of it is authoritative. LID,
+// hosted-LID and malformed namespaces resolve to zero, which ingestion records
+// as unknown rather than as a stale LID or the account PN.
+func TestAccountIdentityOwnNeverServesLID(t *testing.T) {
 	own := &accountIdentity{}
-	own.Set(jid("555", types.DefaultUserServer), types.JID{})
-	chat := jid("999", types.HiddenUserServer)
-	if got := own.Own(chat); got != (types.JID{}) {
-		t.Fatalf("Own(%s) = %q, want empty", chat.Server, got.String())
+	own.Set(jid("555", types.DefaultUserServer))
+	chats := []types.JID{
+		jid("999", types.HiddenUserServer),
+		jid("999", types.HostedLIDServer),
+		jid("999", types.MessengerServer),
+		jid("999", "unknown"),
+		{User: "999"},
+		{},
 	}
-	if got := authorFromHistoryMessage(chat, &waWeb.WebMessageInfo{
-		Key: &waCommon.MessageKey{ID: strPtr("m1"), FromMe: boolPtr(true)},
-	}, own.Own(chat)); got != unknownAuthor {
-		t.Fatalf("author = %q, want %q", got, unknownAuthor)
+	for _, chat := range chats {
+		if got := own.Own(chat); got != (types.JID{}) {
+			t.Fatalf("Own(user %q, server %q) = %q, want empty", chat.User, chat.Server, got.String())
+		}
+		if got := authorFromHistoryMessage(chat, &waWeb.WebMessageInfo{
+			Key: &waCommon.MessageKey{ID: strPtr("m1"), FromMe: boolPtr(true)},
+		}, own.Own(chat)); got != unknownAuthor {
+			t.Fatalf("author for %q = %q, want %q", chat.Server, got, unknownAuthor)
+		}
 	}
 }
 
-// Startup reads the persisted device once; nothing is read from the SDK store
-// afterwards. Nil and empty devices report no identity rather than a guessed one.
+// A nil identity serves nothing, so a handler wired without one stores unknown
+// rather than panicking.
+func TestAccountIdentityNilOwnIsEmpty(t *testing.T) {
+	var own *accountIdentity
+	if got := own.Own(jid("123", types.DefaultUserServer)); got != (types.JID{}) {
+		t.Fatalf("nil Own = %q, want empty", got.String())
+	}
+	own.Set(jid("123", types.DefaultUserServer))
+}
+
+// Startup reads the persisted PN once; nothing is read from the SDK store
+// afterwards. The device LID is ignored on purpose, and nil or empty devices
+// report no identity rather than a guessed one.
 func TestSnapshotOwnIDs(t *testing.T) {
 	pn := jidDevice("555", types.DefaultUserServer, 3)
-	lid := jid("555", types.HiddenUserServer)
-	gotPN, gotLID := snapshotOwnIDs(&store.Device{ID: &pn, LID: lid})
-	if gotPN.String() != "555@s.whatsapp.net" || gotLID.String() != "555@lid" {
-		t.Fatalf("snapshot = %q / %q", gotPN.String(), gotLID.String())
+	if got := snapshotOwnIDs(&store.Device{ID: &pn, LID: jid("555", types.HiddenUserServer)}); got.String() != "555@s.whatsapp.net" {
+		t.Fatalf("snapshot = %q, want 555@s.whatsapp.net", got.String())
 	}
-	if pn, lid := snapshotOwnIDs(nil); pn != (types.JID{}) || lid != (types.JID{}) {
-		t.Fatalf("nil device snapshot = %q / %q", pn.String(), lid.String())
+	if got := snapshotOwnIDs(nil); got != (types.JID{}) {
+		t.Fatalf("nil device snapshot = %q, want empty", got.String())
 	}
-	if pn, lid := snapshotOwnIDs(&store.Device{}); pn != (types.JID{}) || lid != (types.JID{}) {
-		t.Fatalf("empty device snapshot = %q / %q", pn.String(), lid.String())
+	if got := snapshotOwnIDs(&store.Device{LID: jid("555", types.HiddenUserServer)}); got != (types.JID{}) {
+		t.Fatalf("LID-only device snapshot = %q, want empty", got.String())
 	}
 }
 
@@ -327,20 +353,20 @@ func TestSnapshotOwnIDs(t *testing.T) {
 // -race to prove the lock keeps it coherent.
 func TestAccountIdentityConcurrentSetAndOwn(t *testing.T) {
 	own := &accountIdentity{}
-	pn, lid := jid("555", types.DefaultUserServer), jid("555", types.HiddenUserServer)
+	pn := jid("555", types.DefaultUserServer)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(2)
-		go func() { defer wg.Done(); own.Set(pn, lid) }()
+		go func() { defer wg.Done(); own.Set(pn) }()
 		go func() {
 			defer wg.Done()
-			if got := own.Own(lid); got != (types.JID{}) && got.String() != "555@lid" {
+			if got := own.Own(pn); got != (types.JID{}) && got.String() != "555@s.whatsapp.net" {
 				t.Errorf("Own during Set = %q", got.String())
 			}
 		}()
 	}
 	wg.Wait()
-	if got := own.Own(lid); got.String() != "555@lid" {
-		t.Fatalf("final own LID = %q", got.String())
+	if got := own.Own(pn); got.String() != "555@s.whatsapp.net" {
+		t.Fatalf("final own PN = %q", got.String())
 	}
 }
