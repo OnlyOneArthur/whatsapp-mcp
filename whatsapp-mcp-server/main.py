@@ -68,7 +68,8 @@ def list_messages(
     page: Page = 0,
     include_context: bool = True,
     context_before: ContextSize = 1,
-    context_after: ContextSize = 1
+    context_after: ContextSize = 1,
+    message_type: Literal["text", "image", "video", "audio", "document"] | None = None
 ) -> str:
     """Get WhatsApp messages matching specified criteria with optional context.
     
@@ -85,6 +86,8 @@ def list_messages(
             ambiguous bare group/LID senders do not match a phone-number query
         chat_jid: Optional chat JID to filter messages by chat
         query: Optional search term to filter messages by content
+        message_type: Optional exact message type filter; `text` includes legacy rows
+            with no media type
         limit: Maximum number of messages to return (default 20)
         page: Page number for pagination (default 0)
         include_context: Whether to include messages before and after matches (default True)
@@ -97,6 +100,7 @@ def list_messages(
         sender_phone_number=sender_phone_number,
         chat_jid=chat_jid,
         query=query,
+        message_type=message_type,
         limit=limit,
         page=page,
         include_context=include_context,

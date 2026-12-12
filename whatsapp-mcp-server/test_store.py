@@ -51,12 +51,13 @@ class StoreTestCase(unittest.TestCase):
                 (jid, name, last_message_time),
             )
 
-    def message(self, message_id, chat_jid, sender, content, timestamp, is_from_me=0):
+    def message(self, message_id, chat_jid, sender, content, timestamp, is_from_me=0, media_type=None):
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute(
-                "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (message_id, chat_jid, sender, content, timestamp, is_from_me),
+                "INSERT INTO messages "
+                "(id, chat_jid, sender, content, timestamp, is_from_me, media_type) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (message_id, chat_jid, sender, content, timestamp, is_from_me, media_type),
             )
 
     def list_text(self, **kwargs):
@@ -475,6 +476,112 @@ class OptionalLatestTests(StoreTestCase):
         self.assertIsNone(chat.last_sender)
         self.assertIsNone(chat.last_is_from_me)
         self.assertIsNone(chats[0].last_message)
+
+
+class MessageTypeFilterTests(StoreTestCase):
+    def setUp(self):
+        super().setUp()
+        self.chat("types@g.us", "Types", "2025-01-01 00:00:00")
+
+    def test_text_includes_legacy_rows_and_excludes_media(self):
+        self.message("text-null", "types@g.us", "1", "Legacy text", "2025-01-01T00:00:01+00:00")
+        self.message("text-empty", "types@g.us", "1", "Empty media text", "2025-01-01T00:00:02+00:00", media_type="")
+        self.message("image", "types@g.us", "1", "Image body", "2025-01-01T00:00:03+00:00", media_type="image")
+
+        text = self.list_text(message_type="text")
+        self.assertIn("Legacy text", text)
+        self.assertIn("Empty media text", text)
+        self.assertNotIn("Image body", text)
+
+    def test_each_media_type_is_exact(self):
+        for media_type in ("image", "video", "audio", "document"):
+            self.message(
+                media_type,
+                "types@g.us",
+                "1",
+                f"Body {media_type}",
+                "2025-01-01T00:00:00+00:00",
+                media_type=media_type,
+            )
+
+        for media_type in ("image", "video", "audio", "document"):
+            text = self.list_text(message_type=media_type, limit=50)
+            self.assertIn(f"Body {media_type}", text)
+            for other in {"image", "video", "audio", "document"} - {media_type}:
+                self.assertNotIn(f"Body {other}", text)
+
+    def test_type_filter_preserves_date_and_pagination_order(self):
+        self.message("image-old", "types@g.us", "1", "Old image", "2025-01-01T00:00:01+00:00", media_type="image")
+        self.message("text-middle", "types@g.us", "1", "Middle text", "2025-01-01T00:00:02+00:00")
+        self.message("image-new", "types@g.us", "1", "New image", "2025-01-01T00:00:03+00:00", media_type="image")
+
+        page = self.list_text(message_type="image", limit=1, page=1)
+        self.assertIn("Old image", page)
+        self.assertNotIn("New image", page)
+        self.assertNotIn("Middle text", page)
+
+        filtered = self.list_text(
+            message_type="image", after="2025-01-01T00:00:02+00:00", limit=50
+        )
+        self.assertIn("New image", filtered)
+        self.assertNotIn("Old image", filtered)
+
+    def test_unknown_type_is_rejected_without_echoing_input(self):
+        with self.assertRaisesRegex(ValueError, "^message_type must be"):
+            self.list_text(message_type="image' OR 1=1")
+
+    def test_unknown_type_is_rejected_before_db_access(self):
+        with (
+            patch.object(whatsapp, "open_message_db") as opened,
+            self.assertRaisesRegex(ValueError, "^message_type must be"),
+        ):
+            whatsapp.list_messages(message_type="sticker")
+        self.assertFalse(opened.called)
+
+
+class NameBatchingTests(StoreTestCase):
+    def setUp(self):
+        super().setUp()
+        self.chat("222@s.whatsapp.net", "Direct Contact", "2025-01-01 00:00:00")
+        self.chat("group@g.us", "Group", "2025-01-01 00:00:00")
+        self.chat("333@lid", "Direct LID", "2025-01-01 00:00:00")
+        self.chat("empty@s.whatsapp.net", "", "2025-01-01 00:00:00")
+        self.message("m1", "222@s.whatsapp.net", "222", "direct bare", "2025-01-01T00:00:01+00:00")
+        self.message("m2", "group@g.us", "222", "group bare", "2025-01-01T00:00:02+00:00")
+        self.message("m3", "group@g.us", "222@s.whatsapp.net", "group full", "2025-01-01T00:00:03+00:00")
+        self.message("m4", "333@lid", "333", "lid bare", "2025-01-01T00:00:04+00:00")
+        self.message("m5", "group@g.us", "333@lid", "lid full", "2025-01-01T00:00:05+00:00")
+        self.message("m6", "222@s.whatsapp.net", "111", "out", "2025-01-01T00:00:06+00:00", 1)
+        self.message("m7", "group@g.us", "999@s.whatsapp.net", "unknown", "2025-01-01T00:00:07+00:00")
+        self.message("m8", "empty@s.whatsapp.net", "444", "empty name", "2025-01-01T00:00:08+00:00")
+
+    def test_list_messages_batches_sender_name_reads(self):
+        queries: list[str] = []
+        original = whatsapp.open_message_db
+
+        def traced_open():
+            conn = original()
+            conn.set_trace_callback(queries.append)
+            return conn
+
+        with patch.object(whatsapp, "open_message_db", side_effect=traced_open), self.store_env():
+            whatsapp.list_messages(include_context=False, limit=20)
+
+        selects = [q for q in queries if q.lstrip().upper().startswith("SELECT")]
+        name_reads = [q for q in selects if " FROM chats" in q and "JOIN chats" not in q]
+        self.assertEqual(len(name_reads), 1, selects)
+        self.assertEqual(len(selects), 2, selects)
+
+    def test_batched_names_preserve_identity_and_fallbacks(self):
+        text = self.list_text(limit=20)
+        self.assertIn("Chat: Direct Contact From: Direct Contact: direct bare", text)
+        self.assertIn("Chat: Group From: 222: group bare", text)
+        self.assertIn("Chat: Group From: Direct Contact: group full", text)
+        self.assertIn("Chat: Direct LID From: 333: lid bare", text)
+        self.assertIn("Chat: Group From: Direct LID: lid full", text)
+        self.assertIn("Chat: Direct Contact From: Me: out", text)
+        self.assertIn("Chat: Group From: 999@s.whatsapp.net: unknown", text)
+        self.assertIn("From: 444: empty name", text)
 
 
 if __name__ == "__main__":

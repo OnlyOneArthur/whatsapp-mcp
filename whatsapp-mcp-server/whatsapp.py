@@ -1,3 +1,4 @@
+import json
 import logging
 import os.path
 import re
@@ -103,6 +104,20 @@ def _parse_date_bound(value: str, field: str) -> str:
     return sort_key
 
 
+_MESSAGE_TYPES = frozenset({"text", "image", "video", "audio", "document"})
+
+
+def _message_type_condition(value: str) -> tuple[str, list[object]]:
+    normalized = value.lower()
+    if normalized not in _MESSAGE_TYPES:
+        raise ValueError(
+            "message_type must be text, image, video, audio, or document"
+        )
+    if normalized == "text":
+        return "(messages.media_type IS NULL OR messages.media_type = '')", []
+    return "messages.media_type = ?", [normalized]
+
+
 def _parse_contact_identifier(value: str) -> tuple[str, str | None] | None:
     match = _NUMERIC_JID.fullmatch(value.strip())
     if not match:
@@ -200,6 +215,39 @@ class MessageContext:
     before: list[Message]
     after: list[Message]
 
+_NAME_LOOKUP_BATCH_SIZE = 500
+
+
+def _sender_lookup_jid(
+    sender_jid: str,
+    chat_jid: str | None = None,
+    is_from_me: bool = False,
+) -> str | None:
+    """Return the exact chats.jid to consult, or None when identity is unresolved.
+
+    Qualified JIDs are exact.  A bare sender is unresolved in groups and LID
+    chats; it can only name an incoming direct PN when the chat JID is that
+    exact non-LID PN.  No substring matching is allowed.
+    """
+    parsed = _parse_contact_identifier(sender_jid)
+    if not parsed:
+        return None
+    user, server = parsed
+
+    if server is not None:
+        return sender_jid
+    if is_from_me or not chat_jid:
+        return None
+    chat_identity = _contact_identity(chat_jid)
+    if (
+        chat_identity is None
+        or chat_identity[0] != "pn"
+        or chat_identity[1] != user
+    ):
+        return None
+    return chat_jid
+
+
 def _get_sender_name(
     cursor: sqlite3.Cursor,
     sender_jid: str,
@@ -212,23 +260,9 @@ def _get_sender_name(
     chats; it can only name an incoming direct PN when the chat JID is that
     exact non-LID PN.  No substring matching is allowed.
     """
-    parsed = _parse_contact_identifier(sender_jid)
-    if not parsed:
+    lookup_jid = _sender_lookup_jid(sender_jid, chat_jid, is_from_me)
+    if lookup_jid is None:
         return sender_jid
-    user, server = parsed
-
-    lookup_jid = sender_jid
-    if server is None:
-        if is_from_me or not chat_jid:
-            return sender_jid
-        chat_identity = _contact_identity(chat_jid)
-        if (
-            chat_identity is None
-            or chat_identity[0] != "pn"
-            or chat_identity[1] != user
-        ):
-            return sender_jid
-        lookup_jid = chat_jid
 
     cursor.execute("SELECT name FROM chats WHERE jid = ? LIMIT 1", (lookup_jid,))
     result = cursor.fetchone()
@@ -250,6 +284,49 @@ def get_sender_name(
     finally:
         if conn is not None:
             conn.close()
+
+
+def _prefetch_sender_names(
+    messages: list[Message], cursor: sqlite3.Cursor
+) -> dict[tuple[str, str | None, bool], str]:
+    """Resolve all list senders with bounded, exact ``IN`` lookups.
+
+    The per-message resolver remains the source of truth for identity rules;
+    this only batches the exact JIDs that would otherwise be queried one by
+    one.  Unresolved or absent names fall back to the original sender string.
+    """
+    name_cache: dict[tuple[str, str | None, bool], str] = {}
+    pending: dict[str, list[tuple[tuple[str, str | None, bool], str]]] = {}
+
+    for message in messages:
+        if message.is_from_me:
+            continue
+        key = (message.sender, message.chat_jid, False)
+        if key in name_cache:
+            continue
+        lookup_jid = _sender_lookup_jid(
+            message.sender, message.chat_jid, False
+        )
+        if lookup_jid is None:
+            name_cache[key] = message.sender
+            continue
+        pending.setdefault(lookup_jid, []).append((key, message.sender))
+
+    lookup_jids = list(pending)
+    for start in range(0, len(lookup_jids), _NAME_LOOKUP_BATCH_SIZE):
+        batch = lookup_jids[start : start + _NAME_LOOKUP_BATCH_SIZE]
+        cursor.execute(
+            "SELECT jid, name FROM chats "
+            "WHERE jid IN (SELECT value FROM json_each(?))",
+            (json.dumps(batch),),
+        )
+        names = {jid: name for jid, name in cursor.fetchall() if name}
+        for jid in batch:
+            fallback = names.get(jid)
+            for key, sender in pending[jid]:
+                name_cache[key] = fallback or sender
+
+    return name_cache
 
 
 def _format_message(
@@ -314,7 +391,7 @@ def format_messages_list(
         if cursor is None:
             conn = open_message_db()
             cursor = conn.cursor()
-        name_cache: dict[tuple[str, str | None, bool], str] = {}
+        name_cache = _prefetch_sender_names(messages, cursor)
         return "".join(
             _format_message(message, show_chat_info, cursor, name_cache)
             for message in messages
@@ -378,7 +455,8 @@ def list_messages(
     page: int = 0,
     include_context: bool = True,
     context_before: int = 1,
-    context_after: int = 1
+    context_after: int = 1,
+    message_type: str | None = None
 ) -> str:
     """Get messages matching the specified criteria with optional context.
 
@@ -389,6 +467,11 @@ def list_messages(
     The UTC-key UDF is evaluated per candidate row and has no expression index;
     output is bounded by limit, and R16 owns benchmark/index work.
     """
+    type_condition = ""
+    type_params: list[object] = []
+    if message_type is not None:
+        type_condition, type_params = _message_type_condition(message_type)
+
     conn = None
     try:
         conn = open_message_db()
@@ -421,6 +504,10 @@ def list_messages(
             where_clauses.append("LOWER(messages.content) LIKE LOWER(?)")
             params.append(f"%{query}%")
 
+        if message_type is not None:
+            where_clauses.append(type_condition)
+            params.extend(type_params)
+
         if where_clauses:
             query_parts.append("WHERE " + " AND ".join(where_clauses))
 
@@ -432,7 +519,7 @@ def list_messages(
         query_parts.append("LIMIT ? OFFSET ?")
         params.extend([limit, offset])
 
-        # pi-lens-ignore: python-sql-injection -- static fragments only; request values are bound
+        # pi-lens-ignore: python-sql-injection -- fixed clauses with bound parameters
         cursor.execute(" ".join(query_parts), tuple(params))
         result = [_message_from_row(row) for row in cursor.fetchall()]
 

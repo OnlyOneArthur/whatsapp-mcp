@@ -1,0 +1,99 @@
+# R16 read batching
+
+Scope: Python MCP server only. No bridge, schema, or migration changes.
+
+## Changes
+
+- `list_messages` prefetches sender names for a page instead of issuing one
+  `chats` lookup per rendered message. The exact `(sender, chat_jid, is_from_me)`
+  identity rules and fallbacks are unchanged, including LID and group sender
+  handling.
+- `list_messages` accepts an optional exact `message_type` filter:
+  `text`, `image`, `video`, `audio`, or `document`. `text` includes legacy rows
+  whose `media_type` is `NULL` or empty. Unknown values are rejected before the
+  database is opened, and the error does not echo the caller's value.
+- Result ordering, pagination, date bounds, context formatting, authorization,
+  and legacy output formatting are unchanged.
+- Bounded same-chat context batching was prototyped with a window query and
+  rejected: on the 20-target synthetic page it exceeded the 3-second SQLite
+  progress-handler deadline (`sqlite3.OperationalError: interrupted`). The
+  original per-target bounded context queries are retained.
+
+## Regression checks
+
+From `whatsapp-mcp-server/`:
+
+```bash
+uv run --locked --no-build python -m unittest test_store -q
+uv run --locked --no-build python smoke_test.py
+```
+
+`test_store.MessageTypeFilterTests` covers exact type matching, legacy text
+rows, date/page composition, and validation. `NameBatchingTests` covers one
+name-read per page and identity/fallback parity.
+
+## Synthetic benchmark
+
+The harness creates a temporary SQLite database only; it never reads a live
+session or writes production data.
+
+```bash
+cd whatsapp-mcp-server
+uv run --locked --no-build python bench_read_paths.py
+```
+
+Optional knobs: `R16_CHATS` (default 64 groups), `R16_PER_CHAT` (default 512),
+`R16_SENDERS` (default 16 contacts). The baseline run used 32,768 messages,
+80 chats, Python 3.11.16, and SQLite 3.53.1.
+
+Baseline query counts for one invocation:
+
+| Path | SELECTs | Old-style name lookups |
+|---|---:|---:|
+| global latest page | 2 | 0 |
+| chat page + context, 20 targets | 62 | 0 |
+| image type page | 2 | 0 |
+| `list_chats` | 1 | 0 |
+| `get_contact_chats` | 1 | 0 |
+
+Representative medians (32,768 messages, temporary fixture):
+
+| Path | Median |
+|---|---:|
+| global latest, 50 | 141.7 ms |
+| global date range, 50 | 216.2 ms |
+| chat + date + page | 108.5 ms |
+| chat + context, 20 | 222.7 ms |
+| sender, 50 | 12.2 ms |
+| substring, 50 | 5.2 ms |
+| image type, 50 | 25.7 ms |
+| `list_chats`, 20 with last message | 256.2 ms |
+| `get_contact_chats`, 20 | 114.7 ms |
+
+These are single-machine synthetic observations, not production SLOs.
+
+## Index evidence (separate from the code change)
+
+Indexes were created only in the temporary benchmark fixture and then dropped.
+No index was added to the bridge, schema, or MCP server.
+
+| Candidate | chat/date page | chat + context | `list_chats` | `get_contact_chats` |
+|---|---:|---:|---:|---:|
+| none | 108.5 ms | 222.7 ms | 256.2 ms | 114.7 ms |
+| `messages(chat_jid)` | 4.0 ms | 143.8 ms | 126.7 ms | 29.2 ms |
+| `messages(sender)` | 97.4 ms | 209.0 ms | 262.0 ms | 67.0 ms |
+| `messages(chat_jid, sender)` | 4.3 ms | 165.5 ms | 143.7 ms | 11.7 ms |
+
+The chat-scoped index materially helps chat/date, context, and chat-list paths;
+the sender-only index does not help chat/date and adds write/storage cost. A
+`media_type` index is not recommended: the column has low selectivity and the
+image query is already a bounded synthetic scan. Bridge/schema owners should
+decide on any real index from bridge-side write costs and migration policy.
+
+## Limitations
+
+- The benchmark is synthetic and deterministic; absolute timings vary by host.
+- Context remains 62 SELECTs for a 20-target page. The all-target batching
+  prototype was slower and is not included.
+- Type filtering is an exact media-type match, not a content classifier or a
+  MIME parser.
