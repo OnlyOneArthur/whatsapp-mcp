@@ -1,0 +1,56 @@
+name: Feature request
+description: Propose a scoped change with security and compatibility impact.
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This project has no release schedule or support commitment. Do not
+        include real WhatsApp sessions, messages, media, databases, credentials,
+        or unredacted logs. Use synthetic examples.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What limitation or user need should change?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: >-
+        Describe the smallest scoped change and the expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Include doing nothing or a narrower option where relevant.
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Compatibility, security, and data impact
+      description: >-
+        Note tool-name or storage changes, permissions, egress, and rollback.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: >-
+            I used synthetic data and removed credentials, personal data, and
+            unredacted logs.
+          required: true
+        - label: >-
+            I understand this proposal does not imply a release date or
+            support commitment.
+          required: true

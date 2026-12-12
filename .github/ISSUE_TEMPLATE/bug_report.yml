@@ -1,0 +1,95 @@
+name: Bug report
+description: Report a reproducible defect using synthetic data only.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include real WhatsApp sessions, QR codes, phone numbers, message
+        content, databases, media, tokens, or unredacted logs. Use synthetic
+        fixtures and redact diagnostics. Report security issues privately per
+        SECURITY.md.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened, and what did you expect?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Go bridge
+        - Python MCP server
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: revision
+    attributes:
+      label: Revision
+      description: Paste the output of `git rev-parse HEAD`.
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, architecture, Go version, Python version, and uv version.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Synthetic reproduction
+      description: >-
+        Minimal steps using temporary stores and a fake WhatsApp transport.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Error text or behavior. Redact secrets and personal data.
+    validations:
+      required: true
+
+  - type: textarea
+    id: checks
+    attributes:
+      label: Checks run
+      description: >-
+        Commands and results; state which relevant checks were not run.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: >-
+            I used synthetic data and removed credentials, personal data, and
+            unredacted logs.
+          required: true
+        - label: >-
+            I have not attached a real session database, message database, QR
+            code, message export, or media file.
+          required: true
+        - label: >-
+            This is not a security vulnerability, or I have reported it
+            privately per SECURITY.md.
+          required: true
