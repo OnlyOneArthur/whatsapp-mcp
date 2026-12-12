@@ -1,0 +1,53 @@
+# Architecture
+
+**Proposal:** Keep Go for WhatsApp connectivity and writes, Python for MCP and read queries. Harden the boundaries and measure the actual bottlenecks before reconsidering the split. No implementation decision is approved by this document.
+
+## Current system
+
+```text
+WhatsApp linked-device service
+              |
+              | whatsmeow: pairing, events, history, media, sending
+              v
+          Go bridge
+          /   |   \
+  session DB  |   messages DB
+              |                 |
+    loopback HTTP POST          | direct SQLite reads
+              |                 |
+              +------ Python MCP server
+                            |
+                      stdio JSON-RPC
+                            |
+                         MCP client
+```
+
+| Component | Responsibility and contract today |
+| --- | --- |
+| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. Both routes on `127.0.0.1:8080` require a bearer token. `/api/send` permits opt-in text to exact allowlisted JIDs; `/api/download` denies all requests after authentication. |
+| WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
+| App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, and media metadata. `PRAGMA user_version = 1` marks the existing layout without rewriting legacy rows. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched. |
+| [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media tools deny without accessing files, FFmpeg, or HTTP. |
+| MCP client | Owns stdio subprocess lifecycle and user-facing confirmation UX. Model instructions and client hints do not constitute authorization at the server. |
+
+Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
+
+## Proposed boundaries
+
+1. **Authorization.** Keep sends off by default and require operator settings, a bridge credential, and exact recipient policy for text sends. Keep media off until confinement and transfer controls pass. Require separate authorization for future sensitive and destructive actions. Filter reads at the Python MCP boundary, where queries happen, not only in Go. A future collection allowlist must gate ingestion and media persistence before data is written; a read filter cannot retroactively uncollect data. Existing stored data stays in place unless the operator explicitly runs a reviewed migration or retention action.
+2. **Untrusted data.** Treat message text, names, attachment metadata, paths and model-supplied arguments as data. Return provenance and bounded fields; never treat retrieved content as approval or config. Read-only mode makes this enforceable at the application boundary. Host review of a mutation is distinct from an allowlist and tool annotations. No bulk unsolicited sends or platform-control workarounds.
+3. **Filesystem and egress.** Separate session DB, message DB, media cache and explicitly staged uploads. Use private, size-bounded paths with containment and symlink protection. Use supported WhatsApp CDN resolution, verified metadata and restricted outbound requests; do not turn a WhatsApp URL or FFmpeg input into general-purpose network access. Same-user process compromise and administrator access are outside a loopback token's protection.
+4. **Storage and identity.** Go owns schema evolution, transactional ingestion, and monotonic chat summaries. Python opens the shared data store read-only and refuses unsupported schemas. Normalize live/history to the same record; retain original protocol IDs, record known PN/LID aliases, reject ambiguous authorizations. Version schema and migration fixtures separately from the SDK-owned session store. Preserve timestamps, counts, relationships, and cached-file ownership; verify restore from snapshot copies, never live data during tests.
+5. **Lifecycle.** One cancellation root and connection state owner; bounded calls and supervised initial connection; do not multiply SDK retries. Readiness reflects pairing, WhatsApp connectivity and store state; liveness only reflects the process. Wait for HTTP drain, close stores and disconnect on shutdown. Never blindly retry a possibly delivered send.
+6. **MCP surface.** Preserve existing tool names where safe. Add structured contracts using verified SDK features, explicit schemas, stable errors, output budgets, deterministic pagination and actionable descriptions. Log on stderr; stdout is protocol only. Use annotations as hints. Test initialize/version negotiation, discovery, calls and errors. Keep HTTP behind a separate gate: [current stable spec](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/2026-07-28/docs/specification/2026-07-28), [stdio](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/2026-07-28/docs/specification/2026-07-28/basic/transports/stdio.mdx), [Streamable HTTP](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/2026-07-28/docs/specification/2026-07-28/basic/transports/streamable-http.mdx). Test actual clients before promising compatibility. Remote deployment needs authenticated principals, per-request authorization, Origin validation, rate limits and deployment-aware HTTPS. Do not expose the Go bridge publicly.
+
+## Alternatives and decision gates
+
+| Option | Upside | Cost / gate |
+| --- | --- | --- |
+| **Retain Go + Python; tighten contracts** | Smallest change, keeps native WhatsApp integration and existing tool entry point, independently testable. | Two runtimes and a shared schema. Version the boundary; initially keep direct read-only SQLite. |
+| Go owns all reads via a private API | Python no longer needs DB access; safe way to enforce policy across a container boundary and preserve storage abstraction. | Extra API and compatibility overhead. Reconsider when per-principal isolation, separate deployment, or breakage from schema coordination is demonstrated. |
+| Unified Go MCP server | Potential single artifact, one data/permission boundary, fewer runtime hops. | MCP parity, packaging/CGO, two-store migration, rewrite risk. Require measured install/startup/latency advantage and protocol/data parity on synthetic fixtures before an ADR. |
+| Replace WhatsApp backend or adopt a larger fork | Features sooner if its threat model and data format fit. | New session compatibility and trust boundary; existing users may need to re-pair, change tooling, or migrate data. Compare scoped components first. |
+
+Record an ADR for accepted changes to public transport, store format, or runtime split. Do not preempt those decisions with scaffolding. [Roadmap](../ROADMAP.md) owns sequencing and approval gates.

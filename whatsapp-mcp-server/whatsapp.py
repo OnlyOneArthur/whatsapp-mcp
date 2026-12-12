@@ -1,14 +1,33 @@
-import sqlite3
-from datetime import datetime
-from dataclasses import dataclass
-from typing import Optional, List, Tuple
+import logging
 import os.path
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from time import monotonic
+from typing import Optional
+
 import requests
-import json
-import audio
 
 MESSAGES_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db')
 WHATSAPP_API_BASE_URL = "http://127.0.0.1:8080/api"
+logger = logging.getLogger(__name__)
+
+
+class MessageStoreError(RuntimeError):
+    pass
+
+
+def open_message_db() -> sqlite3.Connection:
+    data_dir = os.environ.get("WHATSAPP_MCP_DATA_DIR")
+    path = Path(data_dir) / "messages.db" if data_dir else Path(MESSAGES_DB_PATH)
+    if not path.is_absolute():
+        raise sqlite3.OperationalError("WHATSAPP_MCP_DATA_DIR must be absolute")
+    deadline = monotonic() + 3
+    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)
+    conn.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+    return conn
 
 @dataclass
 class Message:
@@ -44,12 +63,13 @@ class Contact:
 @dataclass
 class MessageContext:
     message: Message
-    before: List[Message]
-    after: List[Message]
+    before: list[Message]
+    after: list[Message]
 
 def get_sender_name(sender_jid: str) -> str:
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         # First try matching by exact JID
@@ -84,14 +104,14 @@ def get_sender_name(sender_jid: str) -> str:
         else:
             return sender_jid
         
-    except sqlite3.Error as e:
-        print(f"Database error while getting sender name: {e}")
-        return sender_jid
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
-def format_message(message: Message, show_chat_info: bool = True) -> None:
+def format_message(message: Message, show_chat_info: bool = True) -> str:
     """Print a single message with consistent formatting."""
     output = ""
     
@@ -104,14 +124,10 @@ def format_message(message: Message, show_chat_info: bool = True) -> None:
     if hasattr(message, 'media_type') and message.media_type:
         content_prefix = f"[{message.media_type} - Message ID: {message.id} - Chat JID: {message.chat_jid}] "
     
-    try:
-        sender_name = get_sender_name(message.sender) if not message.is_from_me else "Me"
-        output += f"From: {sender_name}: {content_prefix}{message.content}\n"
-    except Exception as e:
-        print(f"Error formatting message: {e}")
-    return output
+    sender_name = get_sender_name(message.sender) if not message.is_from_me else "Me"
+    return output + f"From: {sender_name}: {content_prefix}{message.content}\n"
 
-def format_messages_list(messages: List[Message], show_chat_info: bool = True) -> None:
+def format_messages_list(messages: list[Message], show_chat_info: bool = True) -> str:
     output = ""
     if not messages:
         output += "No messages to display."
@@ -132,10 +148,11 @@ def list_messages(
     include_context: bool = True,
     context_before: int = 1,
     context_after: int = 1
-) -> List[Message]:
+) -> str:
     """Get messages matching the specified criteria with optional context."""
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         # Build base query
@@ -147,21 +164,21 @@ def list_messages(
         # Add filters
         if after:
             try:
-                after = datetime.fromisoformat(after)
+                after_date = datetime.fromisoformat(after)
             except ValueError:
                 raise ValueError(f"Invalid date format for 'after': {after}. Please use ISO-8601 format.")
             
             where_clauses.append("messages.timestamp > ?")
-            params.append(after)
+            params.append(after_date)
 
         if before:
             try:
-                before = datetime.fromisoformat(before)
+                before_date = datetime.fromisoformat(before)
             except ValueError:
                 raise ValueError(f"Invalid date format for 'before': {before}. Please use ISO-8601 format.")
             
             where_clauses.append("messages.timestamp < ?")
-            params.append(before)
+            params.append(before_date)
 
         if sender_phone_number:
             where_clauses.append("messages.sender = ?")
@@ -215,11 +232,11 @@ def list_messages(
         # Format and display messages without context
         return format_messages_list(result, show_chat_info=True)    
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return []
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
 
@@ -229,8 +246,9 @@ def get_message_context(
     after: int = 5
 ) -> MessageContext:
     """Get context around a specific message."""
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         # Get the target message first
@@ -308,11 +326,11 @@ def get_message_context(
             after=after_messages
         )
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        raise
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
 
@@ -322,10 +340,11 @@ def list_chats(
     page: int = 0,
     include_last_message: bool = True,
     sort_by: str = "last_active"
-) -> List[Chat]:
+) -> list[Chat]:
     """Get chats matching the specified criteria."""
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         # Build base query
@@ -382,18 +401,19 @@ def list_chats(
             
         return result
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return []
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
 
-def search_contacts(query: str) -> List[Contact]:
+def search_contacts(query: str) -> list[Contact]:
     """Search contacts by name or phone number."""
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         # Split query into characters to support partial matching
@@ -424,15 +444,15 @@ def search_contacts(query: str) -> List[Contact]:
             
         return result
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return []
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
 
-def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
+def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[Chat]:
     """Get all chats involving the contact.
     
     Args:
@@ -440,8 +460,9 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
         limit: Maximum number of chats to return (default 20)
         page: Page number for pagination (default 0)
     """
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         cursor.execute("""
@@ -475,18 +496,19 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
             
         return result
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return []
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
 
-def get_last_interaction(jid: str) -> str:
+def get_last_interaction(jid: str) -> str | None:
     """Get most recent message involving the contact."""
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         cursor.execute("""
@@ -524,18 +546,19 @@ def get_last_interaction(jid: str) -> str:
         
         return format_message(message)
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return None
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
 
 def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]:
     """Get chat metadata by JID."""
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         query = """
@@ -572,18 +595,19 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
             last_is_from_me=chat_data[5]
         )
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return None
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
 
 def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
     """Get chat metadata by sender phone number."""
+    conn = None
     try:
-        conn = sqlite3.connect(MESSAGES_DB_PATH)
+        conn = open_message_db()
         cursor = conn.cursor()
         
         cursor.execute("""
@@ -615,153 +639,58 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
             last_is_from_me=chat_data[5]
         )
         
-    except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return None
+    except sqlite3.Error:
+        logger.warning("Message database read failed")
+        raise MessageStoreError("Message database read failed") from None
     finally:
-        if 'conn' in locals():
+        if conn is not None:
             conn.close()
 
-def send_message(recipient: str, message: str) -> Tuple[bool, str]:
-    try:
-        # Validate input
-        if not recipient:
-            return False, "Recipient must be provided"
-        
-        url = f"{WHATSAPP_API_BASE_URL}/send"
-        payload = {
-            "recipient": recipient,
-            "message": message,
-        }
-        
-        response = requests.post(url, json=payload)
-        
-        # Check if the request was successful
-        if response.status_code == 200:
-            result = response.json()
-            return result.get("success", False), result.get("message", "Unknown response")
-        else:
-            return False, f"Error: HTTP {response.status_code} - {response.text}"
-            
-    except requests.RequestException as e:
-        return False, f"Request error: {str(e)}"
-    except json.JSONDecodeError:
-        return False, f"Error parsing response: {response.text}"
-    except Exception as e:
-        return False, f"Unexpected error: {str(e)}"
+def send_message(recipient: str, message: str) -> tuple[bool, str]:
+    if os.getenv("WHATSAPP_MCP_ENABLE_TEXT_SEND") != "1":
+        return False, "Text sending is disabled"
+    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
+    if not re.fullmatch(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient) or not any(
+        recipient == entry.strip() for entry in allowed
+    ):
+        return False, "Recipient is not allowed"
+    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+        return False, "Bridge credential is not configured"
+    if not message.strip():
+        return False, "Message is required"
 
-def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
     try:
-        # Validate input
-        if not recipient:
-            return False, "Recipient must be provided"
-        
-        if not media_path:
-            return False, "Media path must be provided"
-        
-        if not os.path.isfile(media_path):
-            return False, f"Media file not found: {media_path}"
-        
-        url = f"{WHATSAPP_API_BASE_URL}/send"
-        payload = {
-            "recipient": recipient,
-            "media_path": media_path
-        }
-        
-        response = requests.post(url, json=payload)
-        
-        # Check if the request was successful
-        if response.status_code == 200:
-            result = response.json()
-            return result.get("success", False), result.get("message", "Unknown response")
-        else:
-            return False, f"Error: HTTP {response.status_code} - {response.text}"
-            
-    except requests.RequestException as e:
-        return False, f"Request error: {str(e)}"
-    except json.JSONDecodeError:
-        return False, f"Error parsing response: {response.text}"
-    except Exception as e:
-        return False, f"Unexpected error: {str(e)}"
-
-def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
+        with requests.Session() as session:
+            session.trust_env = False  # The loopback credential must not go through a proxy.
+            response = session.post(
+                f"{WHATSAPP_API_BASE_URL}/send",
+                json={"recipient": recipient, "message": message},
+                headers={"Authorization": f"Bearer {token}"},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+    except requests.RequestException:
+        return False, "Bridge request failed; delivery may be unknown"
+    if 400 <= response.status_code < 500:
+        return False, f"Bridge rejected the send (HTTP {response.status_code})"
+    if response.status_code != 200:
+        return False, f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown"
     try:
-        # Validate input
-        if not recipient:
-            return False, "Recipient must be provided"
-        
-        if not media_path:
-            return False, "Media path must be provided"
-        
-        if not os.path.isfile(media_path):
-            return False, f"Media file not found: {media_path}"
+        result = response.json()
+    except ValueError:
+        return False, "Invalid bridge response; delivery may be unknown"
+    if isinstance(result, dict) and result.get("success") is True:
+        return True, "Message sent"
+    return False, "Bridge did not confirm the send; delivery may be unknown"
 
-        if not media_path.endswith(".ogg"):
-            try:
-                media_path = audio.convert_to_opus_ogg_temp(media_path)
-            except Exception as e:
-                return False, f"Error converting file to opus ogg. You likely need to install ffmpeg: {str(e)}"
-        
-        url = f"{WHATSAPP_API_BASE_URL}/send"
-        payload = {
-            "recipient": recipient,
-            "media_path": media_path
-        }
-        
-        response = requests.post(url, json=payload)
-        
-        # Check if the request was successful
-        if response.status_code == 200:
-            result = response.json()
-            return result.get("success", False), result.get("message", "Unknown response")
-        else:
-            return False, f"Error: HTTP {response.status_code} - {response.text}"
-            
-    except requests.RequestException as e:
-        return False, f"Request error: {str(e)}"
-    except json.JSONDecodeError:
-        return False, f"Error parsing response: {response.text}"
-    except Exception as e:
-        return False, f"Unexpected error: {str(e)}"
+def send_file(recipient: str, media_path: str) -> tuple[bool, str]:
+    return False, "Media is disabled"
+
+
+def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
+    return False, "Media is disabled"
+
 
 def download_media(message_id: str, chat_jid: str) -> Optional[str]:
-    """Download media from a message and return the local file path.
-    
-    Args:
-        message_id: The ID of the message containing the media
-        chat_jid: The JID of the chat containing the message
-    
-    Returns:
-        The local file path if download was successful, None otherwise
-    """
-    try:
-        url = f"{WHATSAPP_API_BASE_URL}/download"
-        payload = {
-            "message_id": message_id,
-            "chat_jid": chat_jid
-        }
-        
-        response = requests.post(url, json=payload)
-        
-        if response.status_code == 200:
-            result = response.json()
-            if result.get("success", False):
-                path = result.get("path")
-                print(f"Media downloaded successfully: {path}")
-                return path
-            else:
-                print(f"Download failed: {result.get('message', 'Unknown error')}")
-                return None
-        else:
-            print(f"Error: HTTP {response.status_code} - {response.text}")
-            return None
-            
-    except requests.RequestException as e:
-        print(f"Request error: {str(e)}")
-        return None
-    except json.JSONDecodeError:
-        print(f"Error parsing response: {response.text}")
-        return None
-    except Exception as e:
-        print(f"Unexpected error: {str(e)}")
-        return None
+    return None

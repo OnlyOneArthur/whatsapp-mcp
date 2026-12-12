@@ -2,36 +2,30 @@
 
 This is a Model Context Protocol (MCP) server for WhatsApp.
 
-With this you can search and read your personal Whatsapp messages (including images, videos, documents, and audio messages), search your contacts and send messages to either individuals or groups. You can also send media files including images, videos, documents, and audio messages.
+Search WhatsApp messages and contacts through MCP. Tools are read-only by default. Text sending is opt-in; media transfers are disabled.
 
-It connects to your **personal WhatsApp account** directly via the Whatsapp web multidevice API (using the [whatsmeow](https://github.com/tulir/whatsmeow) library). All your messages are stored locally in a SQLite database and only sent to an LLM (such as Claude) when the agent accesses them through tools (which you control).
+This independent fork of [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) uses the unofficial [whatsmeow](https://github.com/tulir/whatsmeow) linked-device integration. It is not affiliated with WhatsApp or Meta. Message history is stored locally; your MCP client or model provider may receive content returned by reads.
 
 Here's an example of what you can do when it's connected to Claude.
 
 ![WhatsApp MCP](./example-use.png)
 
-> To get updates on this and other projects I work on [enter your email here](https://docs.google.com/forms/d/1rTF9wMBTN0vPfzWuQa2BjfGKdKIpTbyeKxhPMcEzgyI/preview)
-
-> *Caution:* as with many MCP servers, the WhatsApp MCP is subject to [the lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/). This means that project injection could lead to private data exfiltration.
+> Treat retrieved text as untrusted. Read-only mode blocks this server's outbound actions; it does not prevent your agent from sharing chat content through other tools.
 
 ## Installation
 
 ### Prerequisites
 
-- Go
-- Python 3.6+
-- Anthropic Claude Desktop app (or Cursor)
-- UV (Python package manager), install with `curl -LsSf https://astral.sh/uv/install.sh | sh`
-- FFmpeg (_optional_) - Only needed for audio messages. If you want to send audio files as playable WhatsApp voice messages, they must be in `.ogg` Opus format. With FFmpeg installed, the MCP server will automatically convert non-Opus audio files. Without FFmpeg, you can still send raw audio files using the `send_file` tool.
+- Go 1.26 or newer (use a current patch release; [`go.mod`](whatsapp-bridge/go.mod) recommends 1.26.12), CGO enabled, and a C compiler
+- Python 3.11+
+- An MCP client with stdio support, such as Claude Desktop or Cursor
+- [uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ### Steps
 
-1. **Clone this repository**
+1. **Clone this fork**
 
-   ```bash
-   git clone https://github.com/lharries/whatsapp-mcp.git
-   cd whatsapp-mcp
-   ```
+   Use this repository's clone URL, not the original upstream URL. Open the cloned project directory.
 
 2. **Run the WhatsApp bridge**
 
@@ -54,11 +48,12 @@ Here's an example of what you can do when it's connected to Claude.
    {
      "mcpServers": {
        "whatsapp": {
-         "command": "{{PATH_TO_UV}}", // Run `which uv` and place the output here
+         "command": "{{PATH_TO_UV}}",
          "args": [
            "--directory",
-           "{{PATH_TO_SRC}}/whatsapp-mcp/whatsapp-mcp-server", // cd into the repo, run `pwd` and enter the output here + "/whatsapp-mcp-server"
+           "{{PATH_TO_SRC}}/whatsapp-mcp/whatsapp-mcp-server",
            "run",
+           "--locked",
            "main.py"
          ]
        }
@@ -114,7 +109,7 @@ This application consists of two main components:
 
 2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
 
-The bridge API listens on `127.0.0.1:8080`. Run the bridge and MCP server on the same host and in the same network namespace if using containers. Loopback binding does not authenticate local callers.
+The bridge API listens on `127.0.0.1:8080`. Both routes require a bearer token; reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
 
 ### Data Storage
 
@@ -138,28 +133,40 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_contact_chats**: List all chats involving a specific contact
 - **get_last_interaction**: Get the most recent message with a contact
 - **get_message_context**: Retrieve context around a specific message
-- **send_message**: Send a WhatsApp message to a specified phone number or group JID
-- **send_file**: Send a file (image, video, raw audio, document) to a specified recipient
-- **send_audio_message**: Send an audio file as a WhatsApp voice message (requires the file to be an .ogg opus file or ffmpeg must be installed)
-- **download_media**: Download media from a WhatsApp message and get the local file path
+- **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID
+- **send_file**, **send_audio_message**, **download_media**: Retain their names for client compatibility but return `Media is disabled`. Incoming media metadata may still appear in reads.
 
-### Media Handling Features
+Read tools accept page sizes 1–50, pages 0–1000, and up to five adjacent messages on each side. Results over the 64 KiB content budget return an error; narrow the search or reduce the page size or context. An unavailable message database returns an error, not empty history.
 
-The MCP server supports both sending and receiving various media types:
+### Enable text sending (optional)
 
-#### Media Sending
+Read-only usage needs no credential or recipient list. To enable text sending, supply these environment variables to **both** the bridge and the MCP subprocess:
 
-You can send various media types to your WhatsApp contacts:
+| Variable | Required value |
+| --- | --- |
+| `WHATSAPP_MCP_BRIDGE_TOKEN` | Same private 64-character hex token in both processes. Generate with `openssl rand -hex 32` in a private terminal. |
+| `WHATSAPP_MCP_ENABLE_TEXT_SEND` | Exactly `1`. |
+| `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Comma-separated exact JIDs, e.g. `123456789@s.whatsapp.net,123456789@g.us`. Phone-only aliases, LIDs, and wildcards are not accepted. |
 
-- **Images, Videos, Documents**: Use the `send_file` tool to share any supported media type.
-- **Voice Messages**: Use the `send_audio_message` tool to send audio files as playable WhatsApp voice messages.
-  - For optimal compatibility, audio files should be in `.ogg` Opus format.
-  - With FFmpeg installed, the system will automatically convert other audio formats (MP3, WAV, etc.) to the required format.
-  - Without FFmpeg, you can still send raw audio files using the `send_file` tool, but they won't appear as playable voice messages.
+Use your launcher's private environment configuration; never commit or share the token. Start the bridge first, then restart the MCP client so its subprocess sees the settings. Confirm sends in the client where supported: the allowlist limits destinations, not whether each send was intended. A timeout can mean delivery is unknown; verify before retrying. The offline tests use a fake transport, not live delivery.
 
-#### Media Downloading
+To return to read-only mode, remove `WHATSAPP_MCP_ENABLE_TEXT_SEND` from both launch environments and restart both processes. No database migration is needed. If reverting to an earlier revision, stop both processes first and do not restart the legacy unauthenticated bridge.
 
-By default, just the metadata of the media is stored in the local database. The message will indicate that media was sent. To access this media you need to use the download_media tool which takes the `message_id` and `chat_jid` (which are shown when printing messages containing the meda), this downloads the media and then returns the file path which can be then opened or passed to another tool.
+### Local storage and recovery
+
+Set `WHATSAPP_MCP_DATA_DIR` to the same absolute directory in both launch environments, or leave it unset to retain the legacy layout. Without it, run the bridge from `whatsapp-bridge/` so both processes use `whatsapp-bridge/store/`. Changing the path does not migrate anything. Python opens only `messages.db`, read-only; it never opens `whatsapp.db` (the linked-device credentials). Legacy media files stay where they were; media operations remain disabled.
+
+Use a private directory outside the checkout. New directories and databases have Unix modes `0700` and `0600`, subject to umask; existing permissions are not changed. Restrict access with your OS permissions (ACLs on Windows), including journal files and backups. Pair only in a private terminal; do not capture the QR in logs.
+
+1. Stop the MCP client and bridge before copying. Copy the entire data directory, including both databases and any SQLite sidecars, to a new private backup location. Protect the copy like the original: it contains message data and linked-device credentials.
+2. To restore, copy that snapshot into a **different** empty private directory. With both processes stopped, point both environments at the restored directory. Check history and linked-device state after startup; a backup cannot reactivate a session revoked by WhatsApp.
+3. Roll back a path change by stopping both processes and restoring the previous environment values. Keep both directories; do not replace, delete, or merge live database files.
+
+The bridge adopts the existing `messages.db` schema as version 1 in a transaction without rewriting legacy rows. New messages and chat summaries commit together. Replayed `(id, chat_jid)` pairs keep the original row; older events cannot move the chat summary backward. Historical timestamp ordering and existing inconsistent summaries are not repaired by this upgrade.
+
+**Before upgrading Whatsmeow:** stop both processes, keep an untouched private snapshot, and point both processes at a separate working copy. Starting the new bridge can automatically upgrade the SDK-owned `whatsapp.db` (legacy schema 6 to 16 in the synthetic test). Never open an upgraded session database with the old bridge. To roll back, stop both processes, restore the prior authenticated build and Python lockfile, and point both processes at a fresh copy of the pre-upgrade snapshot. Keep the upgraded copy: messages received after the snapshot will not appear in the restored one. Do not restart the original unauthenticated bridge.
+
+If either migration fails, stop both processes and preserve both copies. The tests cover a synthetic session store and stdio tool calls, not live pairing, session reuse, or delivery. See [R07 verification](docs/AUDIT.md#r07-dependency-upgrade-verification).
 
 ## Technical Details
 
@@ -180,6 +187,6 @@ By default, just the metadata of the media is stored in the local database. The 
 - **WhatsApp Already Logged In**: If your session is already active, the Go bridge will automatically reconnect without showing a QR code.
 - **Device Limit Reached**: WhatsApp limits the number of linked devices. If you reach this limit, you'll need to remove an existing device from WhatsApp on your phone (Settings > Linked Devices).
 - **No Messages Loading**: After initial authentication, it can take several minutes for your message history to load, especially if you have many chats.
-- **WhatsApp Out of Sync**: If your WhatsApp messages get out of sync with the bridge, delete both database files (`whatsapp-bridge/store/messages.db` and `whatsapp-bridge/store/whatsapp.db`) and restart the bridge to re-authenticate.
+- **WhatsApp Out of Sync**: Keep both databases. Check the bridge is running from `whatsapp-bridge/` and that the linked device is still active. If investigating a storage issue, stop both processes and back up `whatsapp-bridge/store/` privately before any recovery action.
 
 For additional Claude Desktop integration troubleshooting, see the [MCP documentation](https://modelcontextprotocol.io/quickstart/server#claude-for-desktop-integration-issues). The documentation includes helpful tips for checking logs and resolving common issues.

@@ -1,9 +1,233 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"database/sql"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
+)
+
+const fixtureToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestRESTRoutesRequireAuthenticationBeforeDecoding(t *testing.T) {
+	t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", fixtureToken)
+	server := newRESTServer(8080, nil)
+	for _, route := range []string{"/api/send", "/api/download"} {
+		for _, auth := range []string{"", "Bearer " + strings.Repeat("0", 64)} {
+			req := httptest.NewRequest(http.MethodPost, route, strings.NewReader("not JSON"))
+			if auth != "" {
+				req.Header.Set("Authorization", auth)
+			}
+			res := httptest.NewRecorder()
+			server.Handler.ServeHTTP(res, req)
+			if res.Code != http.StatusUnauthorized {
+				t.Errorf("%s: status = %d, want %d", route, res.Code, http.StatusUnauthorized)
+			}
+		}
+	}
+}
+
+func TestRESTTextPolicy(t *testing.T) {
+	const allowed = `{"recipient":"100@g.us","message":"Fixture"}`
+	for _, tc := range []struct {
+		name, token, enabled, route, body string
+		status                            int
+	}{
+		{"no token configured", "", "1", "/api/send", allowed, http.StatusUnauthorized},
+		{"invalid token config", "invalid", "1", "/api/send", allowed, http.StatusUnauthorized},
+		{"read only", fixtureToken, "", "/api/send", allowed, http.StatusForbidden},
+		{"unknown recipient", fixtureToken, "1", "/api/send", `{"recipient":"200@g.us","message":"Fixture"}`, http.StatusForbidden},
+		{"no alias", fixtureToken, "1", "/api/send", `{"recipient":"100","message":"Fixture"}`, http.StatusForbidden},
+		{"media send", fixtureToken, "1", "/api/send", `{"recipient":"100@g.us","message":"Fixture","media_path":"fixture.png"}`, http.StatusForbidden},
+		{"media download", fixtureToken, "1", "/api/download", `{"message_id":"fixture-message","chat_jid":"100@g.us"}`, http.StatusForbidden},
+		{"unknown field", fixtureToken, "1", "/api/send", `{"recipient":"100@g.us","message":"Fixture","extra":true}`, http.StatusBadRequest},
+		{"oversized request", fixtureToken, "1", "/api/send", strings.Repeat(" ", 64<<10) + allowed, http.StatusRequestEntityTooLarge},
+		{"empty message", fixtureToken, "1", "/api/send", `{"recipient":"100@g.us","message":" "}`, http.StatusBadRequest},
+		{"allowed text", fixtureToken, "1", "/api/send", allowed, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", tc.token)
+			t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", tc.enabled)
+			t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", " 100@g.us , 300@s.whatsapp.net, 100 ")
+			calls := 0
+			server := newRESTServer(8080, func(_ context.Context, recipient, text string) (bool, string) {
+				calls++
+				if recipient != "100@g.us" || text != "Fixture" {
+					t.Errorf("unexpected send: %q, %q", recipient, text)
+				}
+				return true, "Sent"
+			})
+			req := httptest.NewRequest(http.MethodPost, tc.route, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+fixtureToken)
+			res := httptest.NewRecorder()
+			server.Handler.ServeHTTP(res, req)
+			wantCalls := 0
+			if tc.status == http.StatusOK {
+				wantCalls = 1
+			}
+			if res.Code != tc.status || calls != wantCalls {
+				t.Fatalf("status/calls = %d/%d, want %d/%d", res.Code, calls, tc.status, wantCalls)
+			}
+		})
+	}
+}
+
+func TestRESTSendCancellation(t *testing.T) {
+	t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", fixtureToken)
+	t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", "1")
+	t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "100@g.us")
+	started, finished := make(chan struct{}), make(chan struct{})
+	server := newRESTServer(8080, func(ctx context.Context, _, _ string) (bool, string) {
+		defer close(finished)
+		defer close(started)
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
+			t.Error("send has no bridge deadline")
+		}
+		select {
+		case <-ctx.Done():
+			return false, "Delivery unknown"
+		case <-time.After(time.Second):
+			t.Error("request cancellation did not reach the send")
+			return false, "Delivery unknown"
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(`{"recipient":"100@g.us","message":"Fixture"}`)).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+fixtureToken)
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		server.Handler.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	cancel()
+	select {
+	case <-handled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("request handler did not return")
+	}
+	<-started
+	<-finished
+}
+
+func TestPrivateStoreAndOfflineRestore(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "store % #")
+	t.Setenv("WHATSAPP_MCP_DATA_DIR", data)
+	for _, tc := range []struct {
+		file, value string
+	}{{"messages.db", "synthetic message"}, {"whatsapp.db", "synthetic session"}} {
+		dsn, err := storeDSN(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite3", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec("CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES (?)", tc.value); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		for _, path := range []string{data, filepath.Join(data, "messages.db"), filepath.Join(data, "whatsapp.db")} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm()&0077 != 0 {
+				t.Fatalf("new path is not private: %v", info.Mode())
+			}
+		}
+	}
+	restored := t.TempDir()
+	for _, name := range []string{"messages.db", "whatsapp.db"} {
+		contents, err := os.ReadFile(filepath.Join(data, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(restored, name), contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("WHATSAPP_MCP_DATA_DIR", restored)
+	for _, tc := range []struct {
+		file, want string
+	}{{"messages.db", "synthetic message"}, {"whatsapp.db", "synthetic session"}} {
+		dsn, err := storeDSN(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite3", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, integrity string
+		err = db.QueryRow("SELECT value FROM fixture").Scan(&got)
+		check := db.QueryRow("PRAGMA integrity_check").Scan(&integrity)
+		db.Close()
+		if err != nil || check != nil || integrity != "ok" || got != tc.want {
+			t.Fatalf("restored %s: value=%q, integrity=%q, errors=%v/%v", tc.file, got, integrity, err, check)
+		}
+	}
+}
+
+func TestIngestionDoesNotLogContent(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("WHATSAPP_MCP_DATA_DIR", root)
+	store, err := NewMessageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	output, err := os.CreateTemp(root, "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	stdout := os.Stdout
+	os.Stdout = output
+	defer func() { os.Stdout = stdout }()
+	const text = "private-fixture-content"
+	jid := types.NewJID("100", types.DefaultUserServer)
+	if _, err := store.db.Exec("INSERT INTO chats VALUES (?, ?, ?)", jid.String(), "private-fixture-name", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	handleMessage(nil, store, &events.Message{
+		Info:    types.MessageInfo{ID: "fixture", Timestamp: time.Now(), MessageSource: types.MessageSource{Chat: jid, Sender: jid}},
+		Message: &waProto.Message{Conversation: proto.String(text)},
+	}, waLog.Stdout("test", "INFO", false))
+	var stored string
+	if err := store.db.QueryRow("SELECT content FROM messages WHERE id='fixture'").Scan(&stored); err != nil || stored != text {
+		t.Fatalf("fixture not stored: %v", err)
+	}
+	logs, err := os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logs), text) || strings.Contains(string(logs), jid.String()) || strings.Contains(string(logs), "private-fixture-name") {
+		t.Fatal("ingestion logged private fixture data")
+	}
+}
 
 func TestRESTServerBindsIPv4Loopback(t *testing.T) {
-	server := newRESTServer(nil, nil, 8080)
+	server := newRESTServer(8080, nil)
 	if server.Addr != "127.0.0.1:8080" {
 		t.Fatalf("REST server bind address = %q, want 127.0.0.1:8080", server.Addr)
 	}
