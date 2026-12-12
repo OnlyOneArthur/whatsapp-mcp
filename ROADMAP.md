@@ -1,6 +1,6 @@
 # Revival roadmap
 
-**v0.1.0-A, local safety and data preservation:** R01–R06 implemented and verified offline. **v0.1.0-B:** R07 dependency upgrade [verified offline](docs/AUDIT.md#r07-dependency-upgrade-verification). Next: R08 connection lifecycle. Neither milestone requires a rewrite, a public HTTP listener, or access to a real account in CI.
+**v0.1.0-A, local safety and data preservation:** R01–R06 implemented and verified offline. **v0.1.0-B:** R07 dependency upgrade [verified offline](docs/AUDIT.md#r07-dependency-upgrade-verification). R08 remains open; see [offline progress and gates](#offline-progress-and-gates) for completed slices and remaining prerequisites. Neither milestone requires a rewrite, a public HTTP listener, or access to a real account in CI.
 
 Evidence: [audit](docs/AUDIT.md), [architecture](docs/ARCHITECTURE.md), [upstream review](docs/UPSTREAM_REVIEW.md). Priorities: P0 critical security/data/functionality; P1 stability/compatibility; P2 feature or developer experience; P3 optional. Complexity: S focused change, M multi-path change, L cross-boundary or multi-PR change. Dependencies are task IDs, not promises to ship every task. Acceptance requires observable evidence, not just merged code.
 
@@ -48,6 +48,27 @@ Evidence: [audit](docs/AUDIT.md), [architecture](docs/ARCHITECTURE.md), [upstrea
 | v0.4 · R22 · P3 · M | Evaluate FTS, optional local semantic search, and resources/prompts; prefer FTS first, no remote embedding of chats by default. | R11, R16, R20; measured need | Sensitive derived data, storage growth, prompt injection. | Benchmark/search-quality comparison; policy applies to index and retrieval; retention removes derived data as scoped; explicit opt-in for nonlocal data handling. |
 | v1.0 · R23 · P1 · L | Stabilize documented public APIs, support policy and release procedure. Review security, performance and portability against published targets. | R12, R17, R18; only accepted later features | Freezing an unstable contract or unsupported claims. | Compatibility matrix, migration/restore tests, threat review, load/race checks, client conformance, live/fixture evidence split and repeatable release built before tagging. |
 | Any · R24 · P3 · S | Delete confirmed unused helpers and stale help; reduce repetition only while touching responsible code. | R01, evidence of no callers | Accidental removal of behavior. | Tests guard public behavior; no unrelated refactor or new abstraction. |
+
+## Offline progress and gates
+
+Local integrations and fixture evidence only. No new release, platform support,
+or live WhatsApp compatibility claim.
+
+| Items | Status and evidence |
+| --- | --- |
+| R08 | Partial. Bounded post-dial QR scan wait, interactive-terminal-only QR, and sanitized lifecycle records integrated. Authenticated readiness needs an SDK signal tied to the active socket; startup retry, terminal logout and full lifecycle acceptance remain open. See [connection lifecycle](docs/ARCHITECTURE.md#connection-lifecycle-r08). |
+| R09 | Open. Media stays disabled. The SDK learns CDN hosts at runtime; the guard prototype does not establish an authoritative egress policy, safe metadata persistence, or full transfer/cleanup coverage. |
+| R10 | Verified offline. Synthetic ingestion and retrieval cover PN/LID separation, unresolved identity, cross-chat IDs, stable latest rows and UTC date bounds. Existing rows and exact-recipient authorization are unchanged. |
+| R11 | Verified offline against Python MCP 1.30.0 and TypeScript MCP SDK 1.32.2 over stdio. All 12 names and legacy text remain; structured and legacy content share the result budget. No desktop-client compatibility claim. |
+| R12 | Verified from a clean Linux amd64 checkout. Installation, recovery and contribution docs plus locked Linux CI checks are in place. Hosted CI and macOS/Windows build and launch are unverified. |
+| R13 | Open. Reactions remain a bridge-only local prototype. Before exposing another mutation, prove authenticated admission through reconnect/shutdown, then typed MCP policy and exact target contracts. Quotes and mentions were not added. |
+| R14 | Open pending R09. No new media or contact egress. |
+| R15 | Open. The SDK participant source is a network request that can also update local LID mappings; the app store has no authoritative participant records. Define access policy and verify the source before exposing it. |
+| R16 | Verified offline for batched name and context reads and exact message types. Batched context keeps whole-output parity, caps temp-store work, and falls back above its caps or on concurrent growth; a writer can commit while the page runs. Query counts, plans, and before/after measurements are [reproducible](whatsapp-mcp-server/docs/R16_READ_BATCHING.md). No production index or schema change. |
+| R17 | Open pending R08 and validated private container topology, build environment, and fresh/restored-volume proof. A sibling container cannot reach a loopback-only bridge by default. |
+| R18–R20 | Open. R18 requires R17 and a threat model; R19 and R20 require R18. No HTTP MCP, webhooks, export or retention changes. |
+| R21–R23 | Open. R21 needs R18/R20 and demonstrated demand; R22 needs R20 and measured search need; R23 needs R17/R18 and release-grade verification. |
+| R24 | Verified offline. Removed unused Go store/history helpers and stale startup claims; no public tool removed. |
 
 ## Capability inventory at baseline
 

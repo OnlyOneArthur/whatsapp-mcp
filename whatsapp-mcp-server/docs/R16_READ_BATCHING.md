@@ -170,8 +170,8 @@ that scan by the target count and hit the progress-handler deadline at 20
 targets. The temp-store tables are per-connection and read-only with respect
 to the app database. The 50-chat and 100,000-ranked-row caps bound temp-store
 size; pages above either cap, or containing legacy NULL message IDs, fall back
-to the original path. The preflight count adds one SELECT (four total for a
-batched page). The insert is limited to `cap + 1` and its rowcount is rechecked
+to the original path. The preflight count adds one SELECT, so a batched page
+issues at most four SELECTs; the fourth is the sender-name batch, when present. The insert is limited to `cap + 1` and its rowcount is rechecked
 so concurrent growth between the preflight count and ranking also falls back
 instead of silently truncating output.
 
@@ -231,7 +231,7 @@ policy.
 - A single window query for all context targets: interrupted after the
   3-second SQLite progress-handler deadline on the 20-target synthetic page.
   Replaced with one rank per affected chat plus a bounded join; pages touching
-  more than 50 chats or 100,000 messages keep the original per-target path.
+  more than 50 chats or 100,000 ranked rows keep the original per-target path.
 - A production index: not added here because bridge/schema ownership, write
   cost, and migration policy are outside this Python slice. The chat-scoped
   index is the best measured candidate if owners pursue one.
@@ -248,9 +248,12 @@ traditional 999-variable limit; JSON1 is not required.
 - On the 80-chat reference fixture, the global-latest page drops from 41
   SELECTs to 2, but the separate timing runs show no material wall-clock
   improvement; per-JID primary-key lookups are already cheap at this scale.
-- Context batching covers pages with 2 or more targets, at most 500 affected
+- Context batching covers pages with 2 or more targets, at most 50 affected
   chats, and non-negative context limits. Single-target pages and negative
   limits intentionally retain the original path. The direct
   `get_message_context` path is unchanged.
+- Parity between batched and per-target context is verified for TEXT message
+  ids, the only form the bridge writes. Legacy non-TEXT `id` values could order
+  differently across SQLite storage classes; NULL ids already fall back.
 - Type filtering is an exact media-type match, not a content classifier or a
   MIME parser.
