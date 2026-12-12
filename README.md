@@ -17,7 +17,7 @@ Here's an example of what you can do when it's connected to Claude.
 ### Prerequisites
 
 - Go 1.26 or newer (use a current patch release; [`go.mod`](whatsapp-bridge/go.mod) recommends 1.26.12), CGO enabled, and a C compiler
-- Python 3.11+
+- Python 3.11+ (3.11 is the fixture baseline)
 - An MCP client with stdio support, such as Claude Desktop or Cursor
 - [uv](https://docs.astral.sh/uv/getting-started/installation/)
 
@@ -27,18 +27,24 @@ Here's an example of what you can do when it's connected to Claude.
 
    Use this repository's clone URL, not the original upstream URL. Open the cloned project directory.
 
-2. **Run the WhatsApp bridge**
+2. **Build and verify from the checkout**
 
-   Navigate to the whatsapp-bridge directory and run the Go application:
+   From the repository root, run these checks without connecting to WhatsApp:
+
+   ```bash
+   (cd whatsapp-bridge && CGO_ENABLED=1 go build -mod=readonly ./...)
+   (cd whatsapp-mcp-server && uv sync --locked --no-build --python 3.11 &&
+     uv run --locked --no-build --python 3.11 python smoke_test.py)
+   ```
+
+   The smoke test uses synthetic data. When you intend to connect a dedicated account, start the bridge in a private terminal:
 
    ```bash
    cd whatsapp-bridge
-   go run main.go
+   CGO_ENABLED=1 go run -mod=readonly .
    ```
 
-   The first time you run it, you will be prompted to scan a QR code. Scan the QR code with your WhatsApp mobile app to authenticate.
-
-   After approximately 20 days, you will might need to re-authenticate.
+   On a fresh store, scan the QR code with the WhatsApp mobile app. Do not capture or share the QR code. See [local storage and recovery](#local-storage-and-recovery) before reusing a store.
 
 3. **Connect to the MCP server**
 
@@ -54,6 +60,9 @@ Here's an example of what you can do when it's connected to Claude.
            "{{PATH_TO_SRC}}/whatsapp-mcp/whatsapp-mcp-server",
            "run",
            "--locked",
+           "--no-build",
+           "--python",
+           "3.11",
            "main.py"
          ]
        }
@@ -73,33 +82,19 @@ Here's an example of what you can do when it's connected to Claude.
    ~/.cursor/mcp.json
    ```
 
-4. **Restart Claude Desktop / Cursor**
+4. **Restart the MCP client**
 
-   Open Claude Desktop and you should now see WhatsApp as an available integration.
+   Check that the client discovers the WhatsApp tools. The example configuration is not a GUI-client compatibility test.
 
-   Or restart Cursor.
+### Compatibility
 
-### Windows Compatibility
+| Platform | Evidence and limits |
+| --- | --- |
+| Linux amd64 | Clean checkout build and synthetic stdio checks with Go 1.26.12, CGO, Python 3.11.16, and uv 0.13.10. |
+| macOS | Build and launch unverified. A working C toolchain and CGO are required. |
+| Windows | Build and launch unverified. A compatible C compiler and CGO are required. The shell examples above use POSIX syntax. |
 
-If you're running this project on Windows, be aware that `go-sqlite3` requires **CGO to be enabled** in order to compile and work properly. By default, **CGO is disabled on Windows**, so you need to explicitly enable it and have a C compiler installed.
-
-#### Steps to get it working:
-
-1. **Install a C compiler**  
-   We recommend using [MSYS2](https://www.msys2.org/) to install a C compiler for Windows. After installing MSYS2, make sure to add the `ucrt64\bin` folder to your `PATH`.  
-   → A step-by-step guide is available [here](https://code.visualstudio.com/docs/cpp/config-mingw).
-
-2. **Enable CGO and run the app**
-
-   ```bash
-   cd whatsapp-bridge
-   go env -w CGO_ENABLED=1
-   go run main.go
-   ```
-
-Without this setup, you'll likely run into errors like:
-
-> `Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 requires cgo to work.`
+No current pairing, reconnect, message delivery, or GUI-client compatibility claim follows from the offline checks. Install from source; no binary, container, or Python package is published.
 
 ## Architecture Overview
 

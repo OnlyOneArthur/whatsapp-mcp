@@ -46,7 +46,7 @@ Add a focused test for the behavior you change.
 ```bash
 cd whatsapp-mcp-server
 uv lock --check --offline
-uv run --locked --no-build python smoke_test.py
+uv run --locked --no-build --python 3.11 python smoke_test.py
 ```
 
 `smoke_test.py` is protocol discovery, not end-to-end verification. Add a
@@ -56,8 +56,8 @@ When dependencies change, run the audit commands against current advisory data:
 
 ```bash
 cd whatsapp-bridge
-go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan=source ./...
-go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan=module ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan=module
 
 cd ../whatsapp-mcp-server
 uv audit --locked
