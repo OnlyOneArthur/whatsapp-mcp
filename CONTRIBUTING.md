@@ -46,11 +46,13 @@ Add a focused test for the behavior you change.
 ```bash
 cd whatsapp-mcp-server
 uv lock --check --offline
+uv run --locked --no-build --python 3.11 python -m unittest -q test_store
 uv run --locked --no-build --python 3.11 python smoke_test.py
 ```
 
-`smoke_test.py` is protocol discovery, not end-to-end verification. Add a
-fixture or contract test for changed tools.
+`smoke_test.py` checks stdio discovery and calls against synthetic fixtures. It
+cannot establish live WhatsApp behavior. Add a fixture or contract test for
+changed tools.
 
 When dependencies change, run the audit commands against current advisory data:
 

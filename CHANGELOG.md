@@ -14,6 +14,8 @@ WhatsApp or Meta.
   transport policy.
 - Environment-based data directory selection and documented backup/restore and
   rollback paths.
+- Typed output schemas and structured results for all 12 stdio tools. Legacy
+  text blocks remain available.
 
 ### Changed
 
@@ -22,4 +24,8 @@ WhatsApp or Meta.
 - The Go bridge binds to loopback and requires bearer authentication on both
   HTTP routes.
 - File, audio, and download operations are disabled.
+- Message reads use deterministic ordering and UTC date filters. Duplicate
+  message IDs require a chat JID for unambiguous context lookup.
+- The 64 KiB tool-result budget counts both legacy and structured content.
+  Requests that no longer fit can use smaller pages or less context.
 - Go and Python dependencies are pinned by the checked-in module and lock files.
