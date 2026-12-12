@@ -1,4 +1,3 @@
-import calendar
 import logging
 import os.path
 import re
@@ -7,7 +6,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
-from typing import Optional
 
 import requests
 
@@ -27,15 +25,24 @@ def open_message_db() -> sqlite3.Connection:
         raise sqlite3.OperationalError("WHATSAPP_MCP_DATA_DIR must be absolute")
     deadline = monotonic() + 3
     conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)
-    conn.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
-    conn.create_function("whatsapp_epoch_ns", 1, _whatsapp_epoch_ns)
+    conn.set_progress_handler(lambda: 1 if monotonic() >= deadline else 0, 1000)
+    conn.create_function("whatsapp_utc_key", 1, _whatsapp_utc_key)
     return conn
 
 
 _PN_SERVERS = frozenset({"s.whatsapp.net", "c.us"})
 _LID_SERVER = "lid"
 _NUMERIC_JID = re.compile(r"([0-9]+)(?:@([A-Za-z0-9.-]+))?\Z")
-_FRACTION = re.compile(r"[.,]([0-9]+)")
+# A fractional part belongs to the wall-clock time only when it follows the
+# time-of-day seconds.  Do not scan the whole string: an offset such as
+# +05:30.5 is not a time fraction.
+_TIME_FRACTION = re.compile(
+    r"(?:[Tt]|\s)[0-9]{2}:[0-9]{2}(?::[0-9]{2})?[.,]([0-9]+)"
+)
+# Accept only whole-minute numeric offsets (and Z).  Offsets with seconds or a
+# fraction cannot be represented exactly by this sort key; reject them before
+# they reach SQL instead of silently using the local wall time.
+_OFFSET_SUFFIX = re.compile(r"(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})\Z")
 
 
 def _normalize_utc(value: datetime) -> datetime:
@@ -44,47 +51,54 @@ def _normalize_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def _epoch_ns(value: datetime) -> int:
-    """Return an exact integer key for UTC nanoseconds.
-
-    A datetime object carries microseconds; ISO text may carry a finer fraction,
-    which _whatsapp_epoch_ns parses without losing digits.
-    """
-    utc = _normalize_utc(value)
-    return calendar.timegm(utc.utctimetuple()) * 1_000_000_000 + utc.microsecond * 1_000
+def _format_utc_key(utc: datetime, nanos: int) -> str:
+    """Return a fixed-width UTC key that sorts chronologically as text."""
+    return (
+        f"{utc.year:04d}-{utc.month:02d}-{utc.day:02d}T"
+        f"{utc.hour:02d}:{utc.minute:02d}:{utc.second:02d}.{nanos:09d}Z"
+    )
 
 
-def _whatsapp_epoch_ns(value: object) -> int | None:
-    """Parse SQLite/bridge ISO text into a UTC nanosecond key.
+def _whatsapp_utc_key(value: object) -> str | None:
+    """Parse SQLite/bridge ISO text into an exact, sortable UTC text key.
 
-    The Go bridge can store nanosecond timestamps. Python's datetime parser
-    truncates text after microseconds, so the original fractional digits are
-    read separately; this keeps ordering and filters exact for stored data.
+    A text key avoids SQLite's signed 64-bit integer limit while preserving
+    nanosecond ordering across the ISO year range 0001-9999.  The Go bridge can
+    store nanosecond timestamps; Python's datetime parser truncates text after
+    microseconds, so the original fractional digits are read separately.
     """
     if value is None:
         return None
     if isinstance(value, datetime):
-        return _epoch_ns(value)
+        try:
+            utc = _normalize_utc(value)
+        except (OverflowError, ValueError):
+            return None
+        return _format_utc_key(utc, utc.microsecond * 1_000)
     text = str(value)
     try:
         parsed = datetime.fromisoformat(text)
-    except (TypeError, ValueError):
+        if parsed.tzinfo is not None and _OFFSET_SUFFIX.search(text) is None:
+            return None
+        utc = _normalize_utc(parsed)
+    except (TypeError, ValueError, OverflowError):
         return None
-    fraction = _FRACTION.search(text)
-    nanos = int((fraction.group(1) + "000000000")[:9]) if fraction else 0
-    seconds = calendar.timegm(_normalize_utc(parsed).utctimetuple())
-    return seconds * 1_000_000_000 + nanos
+    fraction = _TIME_FRACTION.search(text)
+    try:
+        nanos = int((fraction.group(1) + "000000000")[:9]) if fraction else 0
+    except (AttributeError, ValueError):
+        return None
+    return _format_utc_key(utc, nanos)
 
 
-def _parse_date_bound(value: str, field: str) -> int:
-    epoch = _whatsapp_epoch_ns(value)
-    if epoch is None:
-        raise ValueError(
-            f"Invalid date format for '{field}': {value}. Please use ISO-8601 format."
-        )
+def _parse_date_bound(value: str, field: str) -> str:
+    sort_key = _whatsapp_utc_key(value)
+    if sort_key is None:
+        # Do not echo the raw value: callers (including the MCP SDK) may log it.
+        raise ValueError(f"Invalid ISO-8601 date for '{field}'")
     # Naive values, including date-only values, are UTC. Date-only means
     # midnight at the start of that UTC day; filters remain strict.
-    return epoch
+    return sort_key
 
 
 def _parse_contact_identifier(value: str) -> tuple[str, str | None] | None:
@@ -151,17 +165,17 @@ class Message:
     is_from_me: bool
     chat_jid: str
     id: str
-    chat_name: Optional[str] = None
-    media_type: Optional[str] = None
+    chat_name: str | None = None
+    media_type: str | None = None
 
 @dataclass
 class Chat:
     jid: str
-    name: Optional[str]
-    last_message_time: Optional[datetime]
-    last_message: Optional[str] = None
-    last_sender: Optional[str] = None
-    last_is_from_me: Optional[bool] = None
+    name: str | None
+    last_message_time: datetime | None
+    last_message: str | None = None
+    last_sender: str | None = None
+    last_is_from_me: bool | None = None
 
     @property
     def is_group(self) -> bool:
@@ -171,7 +185,7 @@ class Chat:
 @dataclass
 class Contact:
     phone_number: str
-    name: Optional[str]
+    name: str | None
     jid: str
 
 @dataclass
@@ -308,48 +322,10 @@ def format_messages_list(
         if conn is not None:
             conn.close()
 
-_MESSAGE_COLUMNS = (
-    "messages.timestamp, messages.sender, chats.name, messages.content, "
-    "messages.is_from_me, messages.chat_jid, messages.id, messages.media_type"
-)
 _MESSAGE_SELECT = (
     "SELECT messages.timestamp, messages.sender, chats.name, messages.content, "
     "messages.is_from_me, messages.chat_jid, messages.id, messages.media_type "
     "FROM messages JOIN chats ON messages.chat_jid = chats.jid"
-)
-_TARGET_MESSAGE_SELECT = (
-    "SELECT messages.timestamp, messages.sender, chats.name, messages.content, "
-    "messages.is_from_me, messages.chat_jid, messages.id, messages.media_type, "
-    "messages.chat_jid AS target_chat_jid "
-    "FROM messages JOIN chats ON messages.chat_jid = chats.jid "
-    "WHERE messages.id = ? LIMIT 2"
-)
-_TARGET_MESSAGE_SELECT_CHAT = (
-    "SELECT messages.timestamp, messages.sender, chats.name, messages.content, "
-    "messages.is_from_me, messages.chat_jid, messages.id, messages.media_type, "
-    "messages.chat_jid AS target_chat_jid "
-    "FROM messages JOIN chats ON messages.chat_jid = chats.jid "
-    "WHERE messages.id = ? AND messages.chat_jid = ? LIMIT 2"
-)
-_CONTEXT_BEFORE_SQL = (
-    "SELECT messages.timestamp, messages.sender, chats.name, messages.content, "
-    "messages.is_from_me, messages.chat_jid, messages.id, messages.media_type "
-    "FROM messages JOIN chats ON messages.chat_jid = chats.jid "
-    "WHERE messages.chat_jid = ? "
-    "AND (whatsapp_epoch_ns(messages.timestamp) < ? "
-    "OR (whatsapp_epoch_ns(messages.timestamp) = ? AND messages.id < ?)) "
-    "ORDER BY whatsapp_epoch_ns(messages.timestamp) DESC, messages.id DESC "
-    "LIMIT ?"
-)
-_CONTEXT_AFTER_SQL = (
-    "SELECT messages.timestamp, messages.sender, chats.name, messages.content, "
-    "messages.is_from_me, messages.chat_jid, messages.id, messages.media_type "
-    "FROM messages JOIN chats ON messages.chat_jid = chats.jid "
-    "WHERE messages.chat_jid = ? "
-    "AND (whatsapp_epoch_ns(messages.timestamp) > ? "
-    "OR (whatsapp_epoch_ns(messages.timestamp) = ? AND messages.id > ?)) "
-    "ORDER BY whatsapp_epoch_ns(messages.timestamp) ASC, messages.id ASC "
-    "LIMIT ?"
 )
 
 
@@ -380,17 +356,20 @@ def _chat_from_row(row: tuple) -> Chat:
 _LATEST_MESSAGE_JOIN = """
     LEFT JOIN messages m ON m.chat_jid = c.jid AND m.id = (
         SELECT m2.id FROM messages m2 WHERE m2.chat_jid = c.jid
-        ORDER BY whatsapp_epoch_ns(m2.timestamp) DESC, m2.id DESC LIMIT 1
+        ORDER BY whatsapp_utc_key(m2.timestamp) DESC, m2.id DESC LIMIT 1
     )
 """
+# Cost note: the correlated lookup re-evaluates the UTC-key UDF for each
+# chat's candidate rows.  Results are bounded by the caller's limit, but there
+# is no expression index; R16 owns query-plan, benchmark and index work.
 
 
 def list_messages(
-    after: Optional[str] = None,
-    before: Optional[str] = None,
-    sender_phone_number: Optional[str] = None,
-    chat_jid: Optional[str] = None,
-    query: Optional[str] = None,
+    after: str | None = None,
+    before: str | None = None,
+    sender_phone_number: str | None = None,
+    chat_jid: str | None = None,
+    query: str | None = None,
     limit: int = 20,
     page: int = 0,
     include_context: bool = True,
@@ -402,6 +381,9 @@ def list_messages(
     Dates are compared as UTC instants (naive/date-only values mean UTC) and
     the result order is deterministic for equal timestamps.  Context is always
     restricted to each message's own chat.
+
+    The UTC-key UDF is evaluated per candidate row and has no expression index;
+    output is bounded by limit, and R16 owns benchmark/index work.
     """
     conn = None
     try:
@@ -413,11 +395,11 @@ def list_messages(
         params: list[object] = []
 
         if after:
-            where_clauses.append("whatsapp_epoch_ns(messages.timestamp) > ?")
+            where_clauses.append("whatsapp_utc_key(messages.timestamp) > ?")
             params.append(_parse_date_bound(after, "after"))
 
         if before:
-            where_clauses.append("whatsapp_epoch_ns(messages.timestamp) < ?")
+            where_clauses.append("whatsapp_utc_key(messages.timestamp) < ?")
             params.append(_parse_date_bound(before, "before"))
 
         if sender_phone_number:
@@ -440,7 +422,7 @@ def list_messages(
 
         offset = page * limit
         query_parts.append(
-            "ORDER BY whatsapp_epoch_ns(messages.timestamp) DESC, "
+            "ORDER BY whatsapp_utc_key(messages.timestamp) DESC, "
             "messages.id DESC, messages.chat_jid DESC"
         )
         query_parts.append("LIMIT ? OFFSET ?")
@@ -476,7 +458,7 @@ def list_messages(
             conn.close()
 
 
-def _load_message_context(  # noqa: python-sql-injection
+def _load_message_context(
     conn: sqlite3.Connection,
     message_id: str,
     before: int,
@@ -521,8 +503,8 @@ def _load_message_context(  # noqa: python-sql-injection
 
     target_row = rows[0]
     target = _message_from_row(target_row)
-    target_epoch = _whatsapp_epoch_ns(target_row[0])
-    if target_epoch is None:
+    target_key = _whatsapp_utc_key(target_row[0])
+    if target_key is None:
         raise ValueError(f"Message with ID {message_id} has an invalid timestamp")
     target_chat_jid = target.chat_jid
 
@@ -532,12 +514,12 @@ def _load_message_context(  # noqa: python-sql-injection
                messages.is_from_me, messages.chat_jid, messages.id, messages.media_type
         FROM messages JOIN chats ON messages.chat_jid = chats.jid
         WHERE messages.chat_jid = ?
-          AND (whatsapp_epoch_ns(messages.timestamp) < ?
-               OR (whatsapp_epoch_ns(messages.timestamp) = ? AND messages.id < ?))
-        ORDER BY whatsapp_epoch_ns(messages.timestamp) DESC, messages.id DESC
+          AND (whatsapp_utc_key(messages.timestamp) < ?
+               OR (whatsapp_utc_key(messages.timestamp) = ? AND messages.id < ?))
+        ORDER BY whatsapp_utc_key(messages.timestamp) DESC, messages.id DESC
         LIMIT ?
         """,
-        (target_chat_jid, target_epoch, target_epoch, target.id, before),
+        (target_chat_jid, target_key, target_key, target.id, before),
     )
     before_messages = [_message_from_row(row) for row in cursor.fetchall()]
 
@@ -547,12 +529,12 @@ def _load_message_context(  # noqa: python-sql-injection
                messages.is_from_me, messages.chat_jid, messages.id, messages.media_type
         FROM messages JOIN chats ON messages.chat_jid = chats.jid
         WHERE messages.chat_jid = ?
-          AND (whatsapp_epoch_ns(messages.timestamp) > ?
-               OR (whatsapp_epoch_ns(messages.timestamp) = ? AND messages.id > ?))
-        ORDER BY whatsapp_epoch_ns(messages.timestamp) ASC, messages.id ASC
+          AND (whatsapp_utc_key(messages.timestamp) > ?
+               OR (whatsapp_utc_key(messages.timestamp) = ? AND messages.id > ?))
+        ORDER BY whatsapp_utc_key(messages.timestamp) ASC, messages.id ASC
         LIMIT ?
         """,
-        (target_chat_jid, target_epoch, target_epoch, target.id, after),
+        (target_chat_jid, target_key, target_key, target.id, after),
     )
     after_messages = [_message_from_row(row) for row in cursor.fetchall()]
 
@@ -585,7 +567,7 @@ def get_message_context(
 
 
 def list_chats(
-    query: Optional[str] = None,
+    query: str | None = None,
     limit: int = 20,
     page: int = 0,
     include_last_message: bool = True,
@@ -633,11 +615,11 @@ def list_chats(
         if sort_by == "last_active":
             if include_last_message:
                 order_by = (
-                    "whatsapp_epoch_ns(COALESCE(m.timestamp, c.last_message_time)) "
+                    "whatsapp_utc_key(COALESCE(m.timestamp, c.last_message_time)) "
                     "DESC, c.jid ASC"
                 )
             else:
-                order_by = "whatsapp_epoch_ns(c.last_message_time) DESC, c.jid ASC"
+                order_by = "whatsapp_utc_key(c.last_message_time) DESC, c.jid ASC"
         else:
             order_by = "c.name ASC, c.jid ASC"
         query_parts.append("ORDER BY " + order_by)
@@ -712,6 +694,8 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[Chat]:
 
         conn = open_message_db()
         cursor = conn.cursor()
+        # Cost note: same bounded, unindexed UDF cost as list_chats; R16 owns
+        # the benchmark and any index/query-plan change.
         query = """
             SELECT c.jid, c.name,
                    COALESCE(m.timestamp, c.last_message_time) AS last_message_time,
@@ -720,7 +704,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[Chat]:
             FROM chats c
             LEFT JOIN messages m ON m.chat_jid = c.jid AND m.id = (
                 SELECT m2.id FROM messages m2 WHERE m2.chat_jid = c.jid
-                ORDER BY whatsapp_epoch_ns(m2.timestamp) DESC, m2.id DESC LIMIT 1
+                ORDER BY whatsapp_utc_key(m2.timestamp) DESC, m2.id DESC LIMIT 1
             )
             WHERE c.jid = ?
                OR (c.jid LIKE '%@g.us' AND EXISTS (
@@ -729,7 +713,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[Chat]:
                       AND (gm.sender = ?
                            OR (gm.sender = ? AND gm.chat_jid = ? AND gm.is_from_me = 0))
                ))
-            ORDER BY whatsapp_epoch_ns(COALESCE(m.timestamp, c.last_message_time)) DESC,
+            ORDER BY whatsapp_utc_key(COALESCE(m.timestamp, c.last_message_time)) DESC,
                      c.jid ASC
             LIMIT ? OFFSET ?
         """
@@ -771,7 +755,7 @@ def get_last_interaction(jid: str) -> str | None:
                OR (c.jid LIKE '%@g.us'
                    AND (m.sender = ?
                         OR (m.sender = ? AND m.chat_jid = ? AND m.is_from_me = 0)))
-            ORDER BY whatsapp_epoch_ns(m.timestamp) DESC, m.id DESC, m.chat_jid DESC
+            ORDER BY whatsapp_utc_key(m.timestamp) DESC, m.id DESC, m.chat_jid DESC
             LIMIT 1
             """,
             (direct_jid, direct_jid, legacy_user, legacy_chat),
@@ -790,7 +774,7 @@ def get_last_interaction(jid: str) -> str | None:
             conn.close()
 
 
-def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]:
+def get_chat(chat_jid: str, include_last_message: bool = True) -> Chat | None:
     """Get chat metadata by JID."""
     conn = None
     try:
@@ -806,7 +790,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
                 FROM chats c
                 LEFT JOIN messages m ON m.chat_jid = c.jid AND m.id = (
                     SELECT m2.id FROM messages m2 WHERE m2.chat_jid = c.jid
-                    ORDER BY whatsapp_epoch_ns(m2.timestamp) DESC, m2.id DESC LIMIT 1
+                    ORDER BY whatsapp_utc_key(m2.timestamp) DESC, m2.id DESC LIMIT 1
                 )
                 WHERE c.jid = ?
                 """,
@@ -835,7 +819,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
             conn.close()
 
 
-def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
+def get_direct_chat_by_contact(sender_phone_number: str) -> Chat | None:
     """Get the exact direct chat for a contact identifier."""
     conn = None
     try:
@@ -854,7 +838,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
             FROM chats c
             LEFT JOIN messages m ON m.chat_jid = c.jid AND m.id = (
                 SELECT m2.id FROM messages m2 WHERE m2.chat_jid = c.jid
-                ORDER BY whatsapp_epoch_ns(m2.timestamp) DESC, m2.id DESC LIMIT 1
+                ORDER BY whatsapp_utc_key(m2.timestamp) DESC, m2.id DESC LIMIT 1
             )
             WHERE c.jid = ?
             LIMIT 1
@@ -920,5 +904,5 @@ def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
     return False, "Media is disabled"
 
 
-def download_media(message_id: str, chat_jid: str) -> Optional[str]:
+def download_media(message_id: str, chat_jid: str) -> str | None:
     return None

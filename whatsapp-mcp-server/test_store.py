@@ -116,6 +116,113 @@ class DateTimeAndOrderingTests(StoreTestCase):
         self.assertIn("Content m0", second)
 
 
+class ExtremeTimestampAndOffsetTests(StoreTestCase):
+    def test_year_bounds_and_extreme_timestamps_do_not_overflow(self):
+        self.chat("extreme@g.us", "Extreme", "9999-12-31T23:59:59.999999999Z")
+        self.message(
+            "ancient",
+            "extreme@g.us",
+            "1",
+            "Ancient",
+            "0001-01-01T00:00:00.000000001Z",
+        )
+        self.message(
+            "modern",
+            "extreme@g.us",
+            "1",
+            "Modern",
+            "2025-01-01T00:00:00Z",
+        )
+        self.message(
+            "future",
+            "extreme@g.us",
+            "1",
+            "Future",
+            "9999-12-31T23:59:59.999999999Z",
+        )
+
+        text = self.list_text(chat_jid="extreme@g.us", limit=10)
+        self.assertLess(text.index("Future"), text.index("Modern"))
+        self.assertLess(text.index("Modern"), text.index("Ancient"))
+
+        # Date-only and explicit bounds at the representable ISO limits must
+        # become SQL parameters without narrowing through a signed 64-bit int.
+        text = self.list_text(chat_jid="extreme@g.us", after="0001-01-01", limit=10)
+        self.assertIn("Future", text)
+        self.assertIn("Modern", text)
+        self.assertIn("Ancient", text)
+
+        text = self.list_text(
+            chat_jid="extreme@g.us",
+            after="0001-01-01T00:00:00.000000002Z",
+            limit=10,
+        )
+        self.assertNotIn("Ancient", text)
+        self.assertIn("Modern", text)
+        self.assertIn("Future", text)
+
+        text = self.list_text(
+            chat_jid="extreme@g.us",
+            before="9999-12-31T23:59:59.999999999Z",
+            limit=10,
+        )
+        self.assertIn("Ancient", text)
+        self.assertIn("Modern", text)
+        self.assertNotIn("Future", text)
+
+    def test_offset_fraction_orders_by_utc_instant(self):
+        self.chat("fraction@g.us", "Fraction", "2024-12-31T22:30:00Z")
+        # Local wall time is +02:00; the fraction belongs to the UTC instant,
+        # not to the local wall-clock second alone.
+        self.message(
+            "offset",
+            "fraction@g.us",
+            "1",
+            "Fraction offset",
+            "2025-01-01T00:30:00.123456789+02:00",
+        )
+        self.message(
+            "utc-before",
+            "fraction@g.us",
+            "1",
+            "Fraction before",
+            "2024-12-31T22:30:00.123456788Z",
+        )
+        self.message(
+            "utc-after",
+            "fraction@g.us",
+            "1",
+            "Fraction after",
+            "2024-12-31T22:30:00.123456790Z",
+        )
+
+        text = self.list_text(chat_jid="fraction@g.us", limit=10)
+        self.assertLess(text.index("Fraction after"), text.index("Fraction offset"))
+        self.assertLess(text.index("Fraction offset"), text.index("Fraction before"))
+
+        text = self.list_text(
+            chat_jid="fraction@g.us",
+            after="2024-12-31T22:30:00.123456789Z",
+            limit=10,
+        )
+        self.assertIn("Fraction after", text)
+        self.assertNotIn("Fraction offset", text)
+        self.assertNotIn("Fraction before", text)
+
+    def test_invalid_dates_do_not_echo_raw_input(self):
+        for bound in (
+            "not-a-date-7f3a",
+            "2025-01-01T00:00:00+05:30.5",
+            "0001-01-01T00:00:00+01:00",
+        ):
+            with self.subTest(bound=bound):
+                with self.assertRaises(ValueError) as raised:
+                    self.list_text(after=bound)
+                message = str(raised.exception)
+                self.assertIn("after", message)
+                self.assertNotIn(bound, message)
+
+
 class ConnectionReuseTests(StoreTestCase):
     def test_retrieval_opens_one_connection_per_operation(self):
         self.chat("reuse@g.us", "Reuse", "2025-01-01 00:00:00")

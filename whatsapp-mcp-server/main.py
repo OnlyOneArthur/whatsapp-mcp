@@ -57,9 +57,12 @@ def list_messages(
     Args:
         after: Optional ISO-8601 string; only messages with an instant after this value.
             Naive values and date-only values are interpreted as UTC (date-only means
-            midnight at the start of that UTC day).
+            midnight at the start of that UTC day). Offsets must be Z or whole-minute
+            +/-HH:MM; second/fractional offsets and UTC instants outside years
+            0001-9999 are rejected.
         before: Optional ISO-8601 string; only messages with an instant before this value.
-            Naive values and date-only values are interpreted as UTC.
+            Naive values and date-only values are interpreted as UTC, with the same
+            offset and year-range restrictions as after.
         sender_phone_number: Optional phone number or exact JID to filter messages by sender;
             ambiguous bare group/LID senders do not match a phone-number query
         chat_jid: Optional chat JID to filter messages by chat
