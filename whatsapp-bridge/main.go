@@ -403,13 +403,14 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 }
 
 // Handle regular incoming messages with media support
-func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *events.Message, logger waLog.Logger) {
+func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, msg *events.Message, logger waLog.Logger) {
 	// Save message to database
 	chatJID := msg.Info.Chat.String()
-	sender := msg.Info.Sender.User
+	sender := authorFromLiveMessage(&msg.Info, own.Own(msg.Info.Chat))
 
-	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages)
-	name := GetChatName(client, messageStore, msg.Info.Chat, chatJID, nil, sender, logger)
+	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages).
+	// The fallback name stays the sender's user part, as before this change.
+	name := GetChatName(client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
 
 	// Extract text content
 	content := extractTextContent(msg.Message)
@@ -789,16 +790,27 @@ func main() {
 	}
 	defer messageStore.Close()
 
+	// Own account identity is snapshotted from the persisted device before
+	// Connect so ingestion never reads the SDK's mutable Store fields.
+	own := &accountIdentity{}
+	own.Set(snapshotOwnIDs(deviceStore))
+
 	// Setup event handling for messages and history sync
 	client.AddEventHandler(func(evt interface{}) {
 		switch v := evt.(type) {
 		case *events.Message:
 			// Process regular messages
-			handleMessage(client, messageStore, v, logger)
+			handleMessage(client, messageStore, own, v, logger)
 
 		case *events.HistorySync:
 			// Process history sync events
-			handleHistorySync(client, messageStore, v, logger)
+			handleHistorySync(client, messageStore, own, v, logger)
+
+		case *events.PairSuccess:
+			// Pairing completes on the SDK's goroutine; the event payload is
+			// immutable, so it is the only authenticated source the bridge
+			// copies into its own snapshot.
+			own.Set(v.ID, v.LID)
 
 		case *events.Connected:
 			logger.Infof("Connected to WhatsApp")
@@ -956,7 +968,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 }
 
 // Handle history sync events
-func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, historySync *events.HistorySync, logger waLog.Logger) {
+func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, historySync *events.HistorySync, logger waLog.Logger) {
 	conversations := historySync.Data.GetConversations()
 	fmt.Printf("Received history sync event with %d conversations\n", len(conversations))
 
@@ -989,12 +1001,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 			if content == "" && mediaType == "" {
 				continue
 			}
-			sender := jid.User
-			if key.GetFromMe() {
-				sender = client.Store.ID.User
-			} else if participant := key.GetParticipant(); participant != "" {
-				sender = participant
-			}
+			sender := authorFromHistoryMessage(jid, msg, own.Own(jid))
 			if err := messageStore.StoreMessage(key.GetID(), chatJID, name, sender, content,
 				time.Unix(int64(ts), 0), key.GetFromMe(), mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength); err != nil {
 				logger.Warnf("Failed to store history message")

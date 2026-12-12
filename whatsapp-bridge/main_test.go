@@ -209,7 +209,7 @@ func TestIngestionDoesNotLogContent(t *testing.T) {
 	if _, err := store.db.Exec("INSERT INTO chats VALUES (?, ?, ?)", jid.String(), "private-fixture-name", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	handleMessage(nil, store, &events.Message{
+	handleMessage(nil, store, ownAccount(types.JID{}, types.JID{}), &events.Message{
 		Info:    types.MessageInfo{ID: "fixture", Timestamp: time.Now(), MessageSource: types.MessageSource{Chat: jid, Sender: jid}},
 		Message: &waProto.Message{Conversation: proto.String(text)},
 	}, waLog.Stdout("test", "INFO", false))
