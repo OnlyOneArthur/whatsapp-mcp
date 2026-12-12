@@ -13,7 +13,11 @@ Scope: Python MCP server only. No bridge, schema, or migration changes.
   whose `media_type` is `NULL` or empty. Unknown values are rejected before the
   database is opened, and the error does not echo the caller's value.
 - Result ordering, pagination, date bounds, context formatting, authorization,
-  and legacy output formatting are unchanged.
+  legacy output formatting, UTC structured timestamps, and the combined encoded
+  result budget are unchanged.
+- `smoke_test.py` covers the stdio schema for `message_type`, exact type
+  selection, and context exclusion; `test_r16_contract.py` adds the same
+  contract at the store boundary plus deterministic query counts.
 - Bounded same-chat context batching was prototyped with a window query and
   rejected: on the 20-target synthetic page it exceeded the 3-second SQLite
   progress-handler deadline (`sqlite3.OperationalError: interrupted`). The
@@ -24,13 +28,15 @@ Scope: Python MCP server only. No bridge, schema, or migration changes.
 From `whatsapp-mcp-server/`:
 
 ```bash
-uv run --locked --no-build python -m unittest test_store -q
+uv run --locked --no-build python -m unittest -q test_store test_r16_contract
 uv run --locked --no-build python smoke_test.py
 ```
 
 `test_store.MessageTypeFilterTests` covers exact type matching, legacy text
 rows, date/page composition, and validation. `NameBatchingTests` covers one
-name-read per page and identity/fallback parity.
+name-read per page and identity/fallback parity. `test_r16_contract` asserts
+the type filter keeps surrounding context, excludes non-matching targets, and
+uses 2 SELECTs for a page and 5 for one target with one message on each side.
 
 ## Synthetic benchmark
 
@@ -46,7 +52,8 @@ Optional knobs: `R16_CHATS` (default 64 groups), `R16_PER_CHAT` (default 512),
 `R16_SENDERS` (default 16 contacts). The baseline run used 32,768 messages,
 80 chats, Python 3.11.16, and SQLite 3.53.1.
 
-Baseline query counts for one invocation:
+Baseline query counts for one invocation (R16 cherry-picked onto the R11
+candidate; counts are unchanged by the integration):
 
 | Path | SELECTs | Old-style name lookups |
 |---|---:|---:|
