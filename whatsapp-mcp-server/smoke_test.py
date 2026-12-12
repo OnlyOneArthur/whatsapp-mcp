@@ -120,11 +120,21 @@ async def check_stdio(app: Path) -> None:
         chat_block = chat.content[0]
         assert chat_block.type == "text"
         assert json.loads(chat_block.text) == {
-            "jid": "100@g.us", "name": "Fixture chat", "last_message_time": "2025-01-02T03:04:05",
-            "last_message": "Synthetic text", "last_sender": "200", "last_is_from_me": 1,
+            "jid": "100@g.us", "name": "Fixture chat", "last_message_time": "2025-01-02T03:04:06",
+            "last_message": "Unrelated text", "last_sender": "200", "last_is_from_me": 1,
         }
         missing_chat = await session.call_tool("get_chat", {"chat_jid": "missing@g.us"})
         assert not missing_chat.isError and missing_chat.content == [], missing_chat.content
+        context = await session.call_tool(
+            "get_message_context",
+            {"message_id": "fixture-message", "chat_jid": "100@g.us", "before": 0, "after": 0},
+        )
+        assert not context.isError and len(context.content) == 1, context.content
+        context_block = context.content[0]
+        assert context_block.type == "text"
+        context_text = context_block.text
+        assert "Synthetic text" in context_text, context_text
+        assert "Unrelated text" not in context_text, context_text
         result = await session.call_tool(
             "list_messages",
             {"query": "Synthetic", "chat_jid": "100@g.us", "include_context": False},

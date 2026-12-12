@@ -55,9 +55,13 @@ def list_messages(
     """Get WhatsApp messages matching specified criteria with optional context.
     
     Args:
-        after: Optional ISO-8601 formatted string to only return messages after this date
-        before: Optional ISO-8601 formatted string to only return messages before this date
-        sender_phone_number: Optional phone number to filter messages by sender
+        after: Optional ISO-8601 string; only messages with an instant after this value.
+            Naive values and date-only values are interpreted as UTC (date-only means
+            midnight at the start of that UTC day).
+        before: Optional ISO-8601 string; only messages with an instant before this value.
+            Naive values and date-only values are interpreted as UTC.
+        sender_phone_number: Optional phone number or exact JID to filter messages by sender;
+            ambiguous bare group/LID senders do not match a phone-number query
         chat_jid: Optional chat JID to filter messages by chat
         query: Optional search term to filter messages by content
         limit: Maximum number of messages to return (default 20)
@@ -119,10 +123,11 @@ def get_chat(chat_jid: Identifier, include_last_message: bool = True) -> Chat | 
 
 @mcp.tool(structured_output=False)
 def get_direct_chat_by_contact(sender_phone_number: Identifier) -> Chat | None:
-    """Get WhatsApp chat metadata by sender phone number.
+    """Get exact WhatsApp chat metadata by phone number or LID JID.
     
     Args:
-        sender_phone_number: The phone number to search for
+        sender_phone_number: A phone number, PN JID, or LID JID; bare lookups use
+            the exact WhatsApp PN JID, never substring matching
     """
     chat = whatsapp.get_direct_chat_by_contact(sender_phone_number)
     return bounded(chat)
@@ -153,7 +158,8 @@ def get_last_interaction(jid: Identifier) -> str | None:
 def get_message_context(
     message_id: Identifier,
     before: ContextSize = 5,
-    after: ContextSize = 5
+    after: ContextSize = 5,
+    chat_jid: Identifier | None = None,
 ) -> MessageContext:
     """Get context around a specific WhatsApp message.
     
@@ -161,8 +167,9 @@ def get_message_context(
         message_id: The ID of the message to get context for
         before: Number of messages to include before the target message (default 5)
         after: Number of messages to include after the target message (default 5)
+        chat_jid: Chat JID, required when the message ID is not globally unique
     """
-    context = whatsapp.get_message_context(message_id, before, after)
+    context = whatsapp.get_message_context(message_id, before, after, chat_jid)
     return bounded(context)
 
 @mcp.tool(structured_output=False)

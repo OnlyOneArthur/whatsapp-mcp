@@ -1,0 +1,374 @@
+"""Synthetic regression tests for the read-only message store.
+
+These tests deliberately exercise the Python query layer directly.  They never
+open a live WhatsApp session and every database is created below a temporary
+directory.
+"""
+
+import os
+import sqlite3
+import unittest
+from contextlib import closing, contextmanager
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, cast
+from unittest.mock import patch
+
+import whatsapp
+
+SCHEMA = """
+CREATE TABLE chats (jid TEXT PRIMARY KEY, name TEXT, last_message_time TIMESTAMP);
+CREATE TABLE messages (
+    id TEXT, chat_jid TEXT, sender TEXT, content TEXT, timestamp TIMESTAMP,
+    is_from_me BOOLEAN, media_type TEXT, filename TEXT, url TEXT, media_key BLOB,
+    file_sha256 BLOB, file_enc_sha256 BLOB, file_length INTEGER,
+    PRIMARY KEY (id, chat_jid), FOREIGN KEY (chat_jid) REFERENCES chats(jid)
+);
+"""
+
+
+class StoreTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.data_dir = Path(self._tmp.name)
+        self.db_path = self.data_dir / "messages.db"
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executescript(SCHEMA)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    @contextmanager
+    def store_env(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_DATA_DIR": str(self.data_dir)}):
+            yield
+
+    def chat(self, jid, name, last_message_time):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute(
+                "INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)",
+                (jid, name, last_message_time),
+            )
+
+    def message(self, message_id, chat_jid, sender, content, timestamp, is_from_me=0):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute(
+                "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (message_id, chat_jid, sender, content, timestamp, is_from_me),
+            )
+
+    def list_text(self, **kwargs):
+        with self.store_env():
+            return whatsapp.list_messages(include_context=False, **kwargs)
+
+    def get_context(self, message_id: str, **kwargs: Any) -> whatsapp.MessageContext:
+        with self.store_env():
+            return cast(Any, whatsapp.get_message_context)(message_id, **kwargs)
+
+
+class DateTimeAndOrderingTests(StoreTestCase):
+    def test_filters_compare_instants_not_text(self):
+        self.chat("offset@g.us", "Offset", "2025-01-01 00:00:00")
+        # 2025-01-01 00:00 at +02:00 is 2024-12-31 22:00 UTC.
+        self.message("offset", "offset@g.us", "1", "Offset before UTC midnight", "2025-01-01T00:00:00+02:00")
+        self.message("utc", "offset@g.us", "1", "UTC after midnight", "2025-01-01T00:00:01+00:00")
+
+        text = self.list_text(chat_jid="offset@g.us", after="2025-01-01")
+        self.assertNotIn("Offset before UTC midnight", text)
+        self.assertIn("UTC after midnight", text)
+
+    def test_ordering_uses_instants_then_ids(self):
+        self.chat("tie@g.us", "Tie", "2025-01-01 00:00:00")
+        self.message("tie-a", "tie@g.us", "1", "Tie A", "2025-01-01T00:30:00+00:00")
+        self.message("tie-z", "tie@g.us", "1", "Tie Z", "2025-01-01T02:30:00+02:00")
+        self.message("early", "tie@g.us", "1", "Early", "2025-01-01T00:15:00+00:00")
+
+        text = self.list_text(chat_jid="tie@g.us", limit=10)
+        # The first two messages are the same instant.  The id breaks the tie
+        # deterministically, regardless of database insertion order.
+        self.assertLess(text.index("Tie Z"), text.index("Tie A"))
+        self.assertLess(text.index("Tie A"), text.index("Early"))
+
+    def test_sub_millisecond_timestamps_are_not_text_sorted(self):
+        self.chat("micro@g.us", "Micro", "2025-01-01 00:00:00")
+        self.message("micro-old", "micro@g.us", "1", "Micro old", "2025-01-01T00:00:00.123456700+00:00")
+        self.message("micro-new", "micro@g.us", "1", "Micro new", "2025-01-01T00:00:00.123456800+00:00")
+
+        text = self.list_text(chat_jid="micro@g.us")
+        self.assertLess(text.index("Micro new"), text.index("Micro old"))
+        text = self.list_text(chat_jid="micro@g.us", after="2025-01-01T00:00:00.123456750+00:00")
+        self.assertNotIn("Micro old", text)
+        self.assertIn("Micro new", text)
+
+    def test_page_boundaries_are_stable_for_equal_timestamps(self):
+        self.chat("page@g.us", "Page", "2025-01-01 00:00:00")
+        for message_id in ("m3", "m2", "m1", "m0"):
+            self.message(message_id, "page@g.us", "1", f"Content {message_id}", "2025-01-01T00:00:00+00:00")
+
+        first = self.list_text(chat_jid="page@g.us", limit=2, page=0)
+        second = self.list_text(chat_jid="page@g.us", limit=2, page=1)
+        self.assertIn("Content m3", first)
+        self.assertIn("Content m2", first)
+        self.assertNotIn("Content m1", first)
+        self.assertIn("Content m1", second)
+        self.assertIn("Content m0", second)
+
+
+class ConnectionReuseTests(StoreTestCase):
+    def test_retrieval_opens_one_connection_per_operation(self):
+        self.chat("reuse@g.us", "Reuse", "2025-01-01 00:00:00")
+        self.message("reuse-1", "reuse@g.us", "1@s.whatsapp.net", "First", "2025-01-01 00:00:00")
+        self.message("reuse-2", "reuse@g.us", "1@s.whatsapp.net", "Second", "2025-01-01 00:01:00")
+
+        original = whatsapp.open_message_db
+        calls = []
+
+        def counting_open():
+            calls.append(1)
+            return original()
+
+        with self.store_env(), patch.object(
+            whatsapp, "open_message_db", side_effect=counting_open
+        ):
+            whatsapp.list_messages(chat_jid="reuse@g.us", limit=2)
+            self.assertEqual(len(calls), 1)
+            whatsapp.list_chats()
+            self.assertEqual(len(calls), 2)
+            whatsapp.get_last_interaction("1@s.whatsapp.net")
+            self.assertEqual(len(calls), 3)
+
+
+class LatestRowTests(StoreTestCase):
+    def test_latest_fields_use_the_actual_latest_row(self):
+        self.chat("latest@g.us", "Latest", "2025-01-01 00:00:00")
+        self.message("old", "latest@g.us", "7", "Old text", "2025-01-01T00:00:00+00:00")
+        self.message("new", "latest@g.us", "8", "New text", "2025-01-02T00:00:00+00:00")
+
+        with self.store_env():
+            chats = whatsapp.list_chats(limit=10)
+            chat = whatsapp.get_chat("latest@g.us")
+        self.assertEqual(len(chats), 1)
+        assert chat is not None
+        self.assertEqual(chats[0].last_message, "New text")
+        self.assertEqual(chats[0].last_sender, "8")
+        self.assertEqual(chats[0].last_message_time, datetime.fromisoformat("2025-01-02T00:00:00+00:00"))
+        self.assertEqual(chat.last_message, "New text")
+        self.assertEqual(chat.last_message_time, datetime.fromisoformat("2025-01-02T00:00:00+00:00"))
+
+    def test_equal_timestamps_use_the_id_tie_break(self):
+        self.chat("tied@g.us", "Tied", "2025-01-01 00:00:00")
+        self.message("a-old", "tied@g.us", "1", "Tie old", "2025-01-01T00:00:00+00:00")
+        self.message("z-new", "tied@g.us", "1", "Tie new", "2025-01-01T00:00:00+00:00")
+
+        with self.store_env():
+            chat = whatsapp.get_chat("tied@g.us")
+        assert chat is not None
+        self.assertEqual(chat.last_message, "Tie new")
+
+    def test_chat_order_has_a_deterministic_tie_break(self):
+        self.chat("b@g.us", "B", "2025-01-01 00:00:00")
+        self.chat("a@g.us", "A", "2025-01-01 00:00:00")
+
+        with self.store_env():
+            chats = whatsapp.list_chats(limit=10)
+        self.assertEqual([chat.jid for chat in chats], ["a@g.us", "b@g.us"])
+
+    def test_contact_chats_are_deduplicated(self):
+        self.chat("group-one@g.us", "Group one", "2025-01-01 05:00:00")
+        self.chat("group-two@g.us", "Group two", "2025-01-02 05:00:00")
+        self.message("g1-a", "group-one@g.us", "222@s.whatsapp.net", "First", "2025-01-01 05:00:00")
+        self.message("g1-b", "group-one@g.us", "222@s.whatsapp.net", "Second", "2025-01-01 04:00:00")
+        self.message("g2-a", "group-two@g.us", "222@s.whatsapp.net", "Third", "2025-01-02 05:00:00")
+
+        with self.store_env():
+            chats = whatsapp.get_contact_chats("222")
+        self.assertEqual([chat.jid for chat in chats], ["group-two@g.us", "group-one@g.us"])
+        self.assertEqual([chat.last_message for chat in chats], ["Third", "First"])
+
+
+class IdentityTests(StoreTestCase):
+    def setUp(self):
+        super().setUp()
+        self.chat("1222@s.whatsapp.net", "Substring Trap", "2025-01-01 00:30:00")
+        self.chat("222@s.whatsapp.net", "Direct Contact", "2025-01-01 03:00:00")
+        self.chat("333@lid", "Direct LID", "2025-01-01 02:30:00")
+        self.chat("222@lid", "Wrong LID", "2025-01-01 01:00:00")
+        self.chat("group-full@g.us", "Group Full", "2025-01-01 05:00:00")
+        self.chat("group-bare@g.us", "Group Bare", "2025-01-01 06:00:00")
+        self.chat("group-lid@g.us", "Group LID", "2025-01-01 04:00:00")
+        self.chat("group-lid-bare@g.us", "Group LID Bare", "2025-01-01 07:00:00")
+
+        self.message("d-in", "222@s.whatsapp.net", "222", "Direct bare inbound", "2025-01-01 02:00:00")
+        self.message("d-out", "222@s.whatsapp.net", "111", "Direct outbound", "2025-01-01 03:00:00", 1)
+        self.message("lid-in", "333@lid", "333", "LID bare inbound", "2025-01-01 02:30:00")
+        self.message("wrong-lid", "222@lid", "222", "LID numeric cross", "2025-01-01 01:00:00")
+        self.message("g-full", "group-full@g.us", "222@s.whatsapp.net", "Group full PN", "2025-01-01 05:00:00")
+        self.message("g-bare", "group-bare@g.us", "222", "Group bare", "2025-01-01 06:00:00")
+        self.message("g-lid", "group-lid@g.us", "333@lid", "Group LID", "2025-01-01 04:00:00")
+        self.message("g-lid-bare", "group-lid-bare@g.us", "333", "Group LID bare", "2025-01-01 07:00:00")
+
+    def test_pn_contact_chats_ignore_ambiguous_group_bare_senders(self):
+        with self.store_env():
+            chats = whatsapp.get_contact_chats("222")
+        jids = [chat.jid for chat in chats]
+        self.assertEqual(jids, ["group-full@g.us", "222@s.whatsapp.net"])
+        self.assertNotIn("group-bare@g.us", jids)
+        self.assertNotIn("222@lid", jids)
+
+    def test_full_pn_contact_chats_have_the_same_scope(self):
+        with self.store_env():
+            chats = whatsapp.get_contact_chats("222@s.whatsapp.net")
+        self.assertEqual([chat.jid for chat in chats], ["group-full@g.us", "222@s.whatsapp.net"])
+
+    def test_lid_contact_chats_only_use_qualified_lid_senders(self):
+        with self.store_env():
+            chats = whatsapp.get_contact_chats("333@lid")
+        jids = [chat.jid for chat in chats]
+        self.assertEqual(jids, ["group-lid@g.us", "333@lid"])
+        self.assertNotIn("group-lid-bare@g.us", jids)
+        self.assertNotIn("222@s.whatsapp.net", jids)
+
+    def test_last_interaction_ignores_ambiguous_group_bare_sender(self):
+        with self.store_env():
+            text = whatsapp.get_last_interaction("222")
+        assert text is not None
+        self.assertIn("Group full PN", text)
+        self.assertNotIn("Group bare", text)
+
+    def test_sender_filter_recovers_only_direct_incoming_bare_pn(self):
+        with self.store_env():
+            text = whatsapp.list_messages(sender_phone_number="222", include_context=False, limit=50)
+        self.assertIn("Direct bare inbound", text)
+        self.assertIn("Group full PN", text)
+        self.assertNotIn("Group bare", text)
+        self.assertNotIn("LID bare inbound", text)
+        self.assertNotIn("LID numeric cross", text)
+
+        with self.store_env():
+            full_text = whatsapp.list_messages(
+                sender_phone_number="222@s.whatsapp.net", include_context=False, limit=50
+            )
+        self.assertIn("Direct bare inbound", full_text)
+        self.assertIn("Group full PN", full_text)
+
+    def test_bare_group_sender_remains_visible_but_unresolved(self):
+        with self.store_env():
+            group_text = whatsapp.list_messages(
+                chat_jid="group-bare@g.us", include_context=False
+            )
+            direct_text = whatsapp.list_messages(
+                chat_jid="222@s.whatsapp.net", include_context=False
+            )
+            lid_text = whatsapp.list_messages(chat_jid="333@lid", include_context=False)
+        self.assertIn("From: 222: Group bare", group_text)
+        self.assertNotIn("Direct Contact", group_text)
+        self.assertIn("From: Direct Contact: Direct bare inbound", direct_text)
+        # LID recovery was not authorized by the PN-specific legacy rule.
+        self.assertIn("From: 333: LID bare inbound", lid_text)
+        self.assertNotIn("From: Direct LID", lid_text)
+
+    def test_lid_contacts_never_expose_a_numeric_phone_number(self):
+        with self.store_env():
+            contacts = whatsapp.search_contacts("Direct LID")
+        self.assertEqual(len(contacts), 1)
+        self.assertEqual(contacts[0].phone_number, "")
+        self.assertEqual(contacts[0].jid, "333@lid")
+
+    def test_direct_lookup_is_exact_and_lid_aware(self):
+        with self.store_env():
+            bare = whatsapp.get_direct_chat_by_contact("222")
+            full = whatsapp.get_direct_chat_by_contact("222@s.whatsapp.net")
+            lid = whatsapp.get_direct_chat_by_contact("333@lid")
+            invalid = whatsapp.get_direct_chat_by_contact("222@example.com")
+        assert bare is not None and full is not None and lid is not None
+        self.assertEqual(bare.jid, "222@s.whatsapp.net")
+        self.assertEqual(full.jid, "222@s.whatsapp.net")
+        self.assertEqual(lid.jid, "333@lid")
+        self.assertIsNone(invalid)
+
+    def test_explicit_lid_interaction_does_not_guess_bare_senders(self):
+        with self.store_env():
+            text = whatsapp.get_last_interaction("333@lid")
+            filtered = whatsapp.list_messages(
+                sender_phone_number="333@lid", include_context=False, limit=50
+            )
+        assert text is not None
+        self.assertIn("Group LID", text)
+        self.assertNotIn("LID bare inbound", text)
+        self.assertIn("Group LID", filtered)
+        self.assertNotIn("LID bare inbound", filtered)
+        self.assertNotIn("Group LID bare", filtered)
+
+
+class ContextTests(StoreTestCase):
+    def setUp(self):
+        super().setUp()
+        self.chat("context-a@g.us", "Context A", "2025-01-01 00:00:00")
+        self.chat("context-b@g.us", "Context B", "2025-01-01 00:00:00")
+        timestamp = "2025-01-01T00:00:00+00:00"
+        self.message("a-older", "context-a@g.us", "1", "A older", "2024-12-31T23:59:59+00:00")
+        self.message("a-before", "context-a@g.us", "1", "A same-time before", timestamp)
+        self.message("dup", "context-a@g.us", "1", "A target", timestamp)
+        self.message("z-after", "context-a@g.us", "1", "A same-time after", timestamp)
+        self.message("a-newer", "context-a@g.us", "1", "A newer", "2025-01-01T00:00:01+00:00")
+        self.message("dup", "context-b@g.us", "2", "B duplicate target", timestamp)
+        self.message("b-only", "context-b@g.us", "2", "B only", "2025-01-01T00:00:01+00:00")
+
+    def test_duplicate_ids_require_an_explicit_chat(self):
+        context = self.get_context("dup", chat_jid="context-a@g.us")
+        with self.store_env(), self.assertRaises(ValueError):
+            whatsapp.get_message_context("dup")
+
+        self.assertEqual(context.message.content, "A target")
+        self.assertNotIn("B duplicate target", [message.content for message in context.before + context.after])
+
+    def test_context_tie_breaks_at_the_boundaries(self):
+        context = self.get_context(
+            "dup", before=5, after=5, chat_jid="context-a@g.us"
+        )
+        self.assertEqual(
+            [message.content for message in context.before],
+            ["A same-time before", "A older"],
+        )
+        self.assertEqual(
+            [message.content for message in context.after],
+            ["A same-time after", "A newer"],
+        )
+
+    def test_list_context_never_injects_another_chat(self):
+        with self.store_env():
+            text = whatsapp.list_messages(
+                chat_jid="context-a@g.us",
+                limit=1,
+                include_context=True,
+                context_before=5,
+                context_after=5,
+            )
+        self.assertIn("A target", text)
+        self.assertNotIn("B duplicate target", text)
+        self.assertNotIn("B only", text)
+
+    def test_unknown_message_and_chat_fail_cleanly(self):
+        with self.assertRaises(ValueError):
+            self.get_context("missing", chat_jid="context-a@g.us")
+        with self.assertRaises(ValueError):
+            self.get_context("dup", chat_jid="missing@g.us")
+
+
+class OptionalLatestTests(StoreTestCase):
+    def test_omitting_latest_fields_preserves_none(self):
+        self.chat("empty@g.us", "Empty", None)
+        with self.store_env():
+            chat = whatsapp.get_chat("empty@g.us", include_last_message=False)
+            chats = whatsapp.list_chats(include_last_message=False)
+        assert chat is not None
+        self.assertIsNone(chat.last_message)
+        self.assertIsNone(chat.last_sender)
+        self.assertIsNone(chat.last_is_from_me)
+        self.assertIsNone(chats[0].last_message)
+
+
+if __name__ == "__main__":
+    unittest.main()
