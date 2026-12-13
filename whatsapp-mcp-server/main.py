@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict, cast
 
 from mcp.server.fastmcp import FastMCP
@@ -5,8 +7,12 @@ from mcp.server.lowlevel.server import CombinationContent
 from mcp.types import CallToolResult, ToolAnnotations
 from pydantic import Field
 
-import whatsapp
-from whatsapp import Chat, Contact, MessageContext
+if __package__:
+    from . import whatsapp
+    from .whatsapp import Chat, Contact, MessageContext
+else:
+    import whatsapp
+    from whatsapp import Chat, Contact, MessageContext
 
 
 class BudgetedFastMCP(FastMCP):
@@ -219,5 +225,6 @@ def download_media(message_id: Identifier, chat_jid: Identifier) -> ActionResult
     return {"success": False, "message": "Media is disabled"}
 
 if __name__ == "__main__":
-    # Initialize and run the server
-    mcp.run(transport='stdio')
+    if __package__ and not Path(os.environ.get("WHATSAPP_MCP_DATA_DIR", "")).is_absolute():
+        raise SystemExit("WHATSAPP_MCP_DATA_DIR must be absolute")
+    mcp.run(transport="stdio")

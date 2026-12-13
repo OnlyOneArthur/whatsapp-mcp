@@ -94,9 +94,28 @@ Here's an example of what you can do when it's connected to Claude.
 | macOS | Build and launch unverified. A working C toolchain and CGO are required. |
 | Windows | Build and launch unverified. A compatible C compiler and CGO are required. The shell examples above use POSIX syntax. |
 
-The supported install runs from the source checkout. `uv sync --locked --no-build` installs dependencies without building this project. Standalone Python distributions are unsupported: the default `uv build` cannot auto-discover the flat-layout modules. No binary, container, or Python package is published.
+The source checkout is the default install. Local Python wheel and source distribution builds were also verified on Linux amd64. Neither includes the Go bridge. No binary, container, or Python package is published. The offline checks do not establish current pairing, reconnect, message delivery, or GUI-client compatibility.
 
-The offline checks do not establish current pairing, reconnect, message delivery, or GUI-client compatibility.
+### Optional local Python wheel
+
+From `whatsapp-mcp-server/`, build the package, sync its locked dependencies
+into a separate environment, and install without re-resolving those dependencies:
+
+```bash
+out="$(mktemp -d)"
+uv build --no-sources --python 3.11 --out-dir "$out/dist"
+UV_PROJECT_ENVIRONMENT="$out/venv" uv sync --locked --no-build --python 3.11
+uv pip install --no-deps --python "$out/venv/bin/python" "$out"/dist/*.whl
+uv run --locked --no-build --python 3.11 python smoke_test.py \
+  --installed-python "$out/venv/bin/python"
+```
+
+For stdio, use that environment’s absolute Python path as the client command
+and `["-I", "-m", "whatsapp_mcp_server.main"]` as its arguments. Set
+`WHATSAPP_MCP_DATA_DIR` to the bridge’s absolute data directory in the client’s
+server environment. The installed server refuses missing or relative roots;
+launching `main.py` from a checkout retains its existing fallback. Switching
+launch methods does not move or modify your stores.
 
 ## Architecture Overview
 

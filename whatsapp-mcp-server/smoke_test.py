@@ -1,9 +1,11 @@
+import argparse
 import asyncio
 import json
 import logging
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing, redirect_stdout
 from io import StringIO
@@ -90,20 +92,36 @@ def create_fixture(root: Path) -> Path:
     return app
 
 
-async def check_stdio(app: Path) -> None:
+async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
+    data_dir = app.parent / "whatsapp-bridge" / "store"
+    if installed_python:
+        for environment in ({}, {"WHATSAPP_MCP_DATA_DIR": "relative"}):
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [str(installed_python), "-I", "-m", "whatsapp_mcp_server.main"],
+                cwd=app.parent,
+                env=environment,
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False,
+            )
+            assert result.returncode == 1 and not result.stdout, result
+            assert result.stderr.strip() == "WHATSAPP_MCP_DATA_DIR must be absolute", result
+    entry = (
+        "runpy.run_module('whatsapp_mcp_server.main', run_name='__main__')"
+        if installed_python else "runpy.run_path('main.py', run_name='__main__')"
+    )
     server = StdioServerParameters(
-        command=sys.executable,
-        args=["-c", (
+        command=str(installed_python) if installed_python else sys.executable,
+        args=(["-I"] if installed_python else []) + ["-c", (
             "import runpy; from unittest.mock import patch; "
             "patch('requests.sessions.Session.request', side_effect=AssertionError('bridge I/O')).start(); "
-            "runpy.run_path('main.py', run_name='__main__')"
+            + entry
         )],
-        cwd=app,
+        cwd=app.parent if installed_python else app,
         env={
             "WHATSAPP_MCP_BRIDGE_TOKEN": "",
             "WHATSAPP_MCP_ENABLE_TEXT_SEND": "",
             "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "",
-            "WHATSAPP_MCP_DATA_DIR": "",
+            "WHATSAPP_MCP_DATA_DIR": str(data_dir) if installed_python else "",
         },
     )
     async with (
@@ -272,7 +290,7 @@ async def check_stdio(app: Path) -> None:
         empty = await session.call_tool("list_messages", {"query": "no matching fixture"})
         assert not empty.isError and empty.content[0].type == "text"
         assert empty.content[0].text == "No messages to display."
-        db_path = app.parent / "whatsapp-bridge" / "store" / "messages.db"
+        db_path = data_dir / "messages.db"
         for body, should_fit in (("a" * 30_000, True), ("a" * 50_000, False), ("👍" * 20_000, False)):
             with closing(sqlite3.connect(db_path)) as db, db:
                 db.execute("UPDATE messages SET content = ? WHERE id = 'fixture-message'", (body,))
@@ -373,14 +391,16 @@ def check_text_send_policy() -> None:
         assert client.post.call_count == 3
 
 
-async def main() -> None:
+async def main(installed_python: Path | None = None) -> None:
     check_text_send_policy()
     with TemporaryDirectory(prefix="whatsapp-mcp-smoke-") as directory:
         app = create_fixture(Path(directory))
         await check_enabled_stdio_policy(app)
-        await check_stdio(app)
+        await check_stdio(app, installed_python)
         check_read_only_store(Path(directory))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--installed-python", type=lambda path: Path(path).absolute())
+    asyncio.run(main(parser.parse_args().installed_python))

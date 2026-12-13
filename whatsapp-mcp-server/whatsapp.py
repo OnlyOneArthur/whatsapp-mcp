@@ -23,7 +23,7 @@ class MessageStoreError(RuntimeError):
 def open_message_db() -> sqlite3.Connection:
     data_dir = os.environ.get("WHATSAPP_MCP_DATA_DIR")
     path = Path(data_dir) / "messages.db" if data_dir else Path(MESSAGES_DB_PATH)
-    if not path.is_absolute():
+    if (__package__ and not data_dir) or not path.is_absolute():
         raise sqlite3.OperationalError("WHATSAPP_MCP_DATA_DIR must be absolute")
     deadline = monotonic() + 3
     conn = sqlite3.connect(
