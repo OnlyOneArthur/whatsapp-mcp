@@ -118,7 +118,7 @@ pre-R16 `fcd52b9` with this change and no index:
 | Path | Before | After |
 |---|---:|---:|
 | global latest page | 41 SELECTs (40 name) | 2 (0 name) |
-| chat page + context, 20 targets | 62 SELECTs (1 name) | 4 (1 name) |
+| chat page + context, 20 targets | 62 SELECTs (1 name) | 4 (0 name) |
 | image type page | not available | 2 (0 name) |
 | `list_chats` | 1 (0 name) | 1 (0 name) |
 | `get_contact_chats` | 1 (0 name) | 1 (0 name) |
