@@ -15,6 +15,8 @@ from tempfile import TemporaryDirectory
 from typing import Any, cast
 from unittest.mock import patch
 
+from pydantic import TypeAdapter
+
 import whatsapp
 
 SCHEMA = """
@@ -755,6 +757,75 @@ class LikePatternEscapingTests(StoreTestCase):
 
         self.assertEqual([contact.jid for contact in underscore], ["ann_100@s.whatsapp.net"])
         self.assertEqual([contact.jid for contact in percent], ["ann_100@s.whatsapp.net"])
+
+
+class MalformedStoredTimestampTests(StoreTestCase):
+    """Malformed stored timestamps fail closed without leaking raw values."""
+
+    # All four values are legal under the bridge DDL: the column has no NOT
+    # NULL constraint and SQLite does not type-check TIMESTAMP text.
+    BAD_TIMESTAMPS = (
+        None,
+        "not-a-date-secret",
+        20260101,
+        "0001-01-01T00:00:00+02:00",
+    )
+
+    def setUp(self):
+        super().setUp()
+        for index, value in enumerate(self.BAD_TIMESTAMPS):
+            jid = self.jid(index)
+            self.chat(jid, f"Bad {index}", value)
+            self.message(f"bad-{index}", jid, "1", "Bad row", value)
+
+    @staticmethod
+    def jid(index: int) -> str:
+        return f"1555000{index}@s.whatsapp.net"
+
+    def test_context_reports_bad_target_timestamp_without_echoing_it(self):
+        for index, value in enumerate(self.BAD_TIMESTAMPS):
+            with self.subTest(value=value):
+                with self.store_env(), self.assertRaises(ValueError) as raised:
+                    whatsapp.get_message_context(f"bad-{index}")
+                message = str(raised.exception)
+                self.assertIn("has an invalid timestamp", message)
+                self.assertNotIn("not-a-date-secret", message)
+
+    def test_message_reads_fail_closed_on_bad_rows(self):
+        for index, value in enumerate(self.BAD_TIMESTAMPS):
+            with self.subTest(value=value):
+                with self.store_env(), self.assertRaises(
+                    whatsapp.MessageStoreError
+                ) as raised:
+                    whatsapp.list_messages(
+                        chat_jid=self.jid(index), include_context=False
+                    )
+                self.assertNotIn("not-a-date-secret", str(raised.exception))
+                with self.store_env(), self.assertRaises(whatsapp.MessageStoreError):
+                    whatsapp.get_last_interaction(self.jid(index))
+
+    def test_chat_reads_tolerate_bad_summary_timestamps(self):
+        adapter: TypeAdapter[Any] = TypeAdapter(whatsapp.Chat)
+        for index, value in enumerate(self.BAD_TIMESTAMPS):
+            with self.subTest(value=value):
+                jid = self.jid(index)
+                contact = f"1555000{index}"
+                with self.store_env():
+                    chats = whatsapp.list_chats(limit=20)
+                    chat = whatsapp.get_chat(jid)
+                    direct = whatsapp.get_direct_chat_by_contact(contact)
+                    contact_chats = whatsapp.get_contact_chats(contact)
+
+                listed = {item.jid: item for item in chats}[jid]
+                self.assertIsNone(listed.last_message_time)
+                assert chat is not None
+                self.assertIsNone(chat.last_message_time)
+                assert direct is not None
+                self.assertIsNone(direct.last_message_time)
+                self.assertIn(jid, [item.jid for item in contact_chats])
+                for payload in (listed, chat, direct):
+                    encoded = adapter.dump_json(payload).decode()
+                    self.assertNotIn("not-a-date-secret", encoded)
 
 
 if __name__ == "__main__":

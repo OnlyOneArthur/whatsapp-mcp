@@ -78,15 +78,16 @@ def _whatsapp_utc_key(value: object) -> str | None:
         except (OverflowError, ValueError):
             return None
         return _format_utc_key(utc, utc.microsecond * 1_000)
-    text = str(value)
-    match = _ISO_DATE_TIME.fullmatch(text)
+    if not isinstance(value, str):
+        return None
+    match = _ISO_DATE_TIME.fullmatch(value)
     if match is None:
         return None
     digits = match[1] or ""
     if digits[9:].rstrip("0"):
         return None  # Do not round a bound that cannot be represented exactly.
     try:
-        utc = _normalize_utc(datetime.fromisoformat(text))
+        utc = _normalize_utc(datetime.fromisoformat(value))
     except (ValueError, OverflowError):
         return None
     return _format_utc_key(utc, int(digits[:9].ljust(9, "0")))
@@ -418,6 +419,47 @@ def format_messages_list(
         if conn is not None:
             conn.close()
 
+
+def _parse_stored_timestamp(value: object) -> datetime:
+    """Parse a stored timestamp or fail closed without echoing the value.
+
+    The bridge writes RFC 3339 text, but the column has no NOT NULL constraint
+    and legacy stores can hold NULL, numeric or UTC-unrepresentable values.
+    The raw value is never included in the error because callers may log it.
+    """
+    parsed: datetime | None
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            parsed = None
+    else:
+        parsed = None
+    if parsed is None:
+        raise MessageStoreError(
+            "Message database contains an invalid timestamp"
+        ) from None
+    try:
+        _normalize_utc(parsed)
+    except (OverflowError, ValueError):
+        raise MessageStoreError(
+            "Message database contains an invalid timestamp"
+        ) from None
+    return parsed
+
+
+def _parse_optional_timestamp(value: object) -> datetime | None:
+    """Store an unusable summary timestamp as absent instead of failing."""
+    if value is None or value == "":
+        return None
+    try:
+        return _parse_stored_timestamp(value)
+    except MessageStoreError:
+        return None
+
+
 _MESSAGE_SELECT = (
     "SELECT messages.timestamp, messages.sender, chats.name, messages.content, "
     "messages.is_from_me, messages.chat_jid, messages.id, messages.media_type "
@@ -427,7 +469,7 @@ _MESSAGE_SELECT = (
 
 def _message_from_row(row: tuple) -> Message:
     return Message(
-        timestamp=datetime.fromisoformat(row[0]),
+        timestamp=_parse_stored_timestamp(row[0]),
         sender=row[1],
         chat_name=row[2],
         content=row[3],
@@ -442,7 +484,7 @@ def _chat_from_row(row: tuple) -> Chat:
     return Chat(
         jid=row[0],
         name=row[1],
-        last_message_time=datetime.fromisoformat(row[2]) if row[2] else None,
+        last_message_time=_parse_optional_timestamp(row[2]),
         last_message=row[3],
         last_sender=row[4],
         last_is_from_me=row[5],
@@ -629,10 +671,10 @@ def _load_message_context(
         )
 
     target_row = rows[0]
-    target = _message_from_row(target_row)
     target_key = _whatsapp_utc_key(target_row[0])
     if target_key is None:
         raise ValueError(f"Message with ID {message_id} has an invalid timestamp")
+    target = _message_from_row(target_row)
     target_chat_jid = target.chat_jid
 
     cursor.execute(
