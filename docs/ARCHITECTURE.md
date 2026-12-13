@@ -40,6 +40,18 @@ loopback HTTP, its app store and process shutdown. Bridge startup retries, if
 added, must cover only transient initial dial failures with SDK initial retries
 disabled. Never dial in response to an SDK disconnect event or retry a send.
 
+SIGINT and SIGTERM cancel store setup, the initial socket dial and QR wait.
+The running socket is detached from that signal context after startup so
+admitted work can finish on normal shutdown. The bridge stops admitting HTTP
+requests and app callbacks, then drains both under one 10-second budget. If
+that budget expires, it cancels admitted work, closes HTTP connections, and
+does not start store cleanup. After a successful drain it cancels the socket
+context before calling SDK Disconnect, so a reconnect holding the SDK lock
+can unwind. It closes the app store after admitted work returns. After any
+dial attempt the process leaves final session-store handles to process exit:
+SDK Disconnect does not join all SDK-internal store users. A timed-out stop
+logs `shutdown_incomplete`; it is not proof of SDK quiescence.
+
 The current bridge does not expose authenticated readiness. With pinned
 Whatsmeow, the socket may be replaced before login succeeds, the login flag
 can remain true across a disconnect, and `Connected` events are dispatched

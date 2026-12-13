@@ -41,7 +41,7 @@ func TestMessageStoreMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		store, err := NewMessageStore()
+		store, err := NewMessageStore(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +67,7 @@ func TestMessageStoreMigration(t *testing.T) {
 	if _, err := legacy.Exec("PRAGMA user_version=99"); err != nil {
 		t.Fatal(err)
 	}
-	if store, err := NewMessageStore(); err == nil {
+	if store, err := NewMessageStore(t.Context()); err == nil {
 		store.Close()
 		t.Fatal("accepted a future schema version")
 	}
@@ -90,7 +90,7 @@ func TestMessageStoreMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("WHATSAPP_MCP_DATA_DIR", restoreDir)
-	restored, err := NewMessageStore()
+	restored, err := NewMessageStore(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestMessageStoreMigrationRollback(t *testing.T) {
 	if _, err := db.Exec("CREATE TABLE fixture (x); CREATE INDEX messages ON fixture(x)"); err != nil {
 		t.Fatal(err)
 	}
-	if store, err := NewMessageStore(); err == nil {
+	if store, err := NewMessageStore(t.Context()); err == nil {
 		store.Close()
 		t.Fatal("expected incompatible schema to fail")
 	}
@@ -133,7 +133,7 @@ func TestMessageStoreMigrationRollback(t *testing.T) {
 func TestMessageIngestionReplayAndAtomicity(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("WHATSAPP_MCP_DATA_DIR", dir)
-	store, err := NewMessageStore()
+	store, err := NewMessageStore(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestMessageIngestionReplayAndAtomicity(t *testing.T) {
 	latest := time.Date(2025, 1, 1, 12, 0, 0, 0, time.FixedZone("fixture", -5*3600))
 	older := latest.UTC().Add(-time.Hour)
 	write := func(id, chat, text string, ts time.Time) error {
-		return store.StoreMessage(id, chat, "Fixture", "sender", text, ts, false, "", "", "", nil, nil, nil, 0)
+		return store.StoreMessage(t.Context(), id, chat, "Fixture", "sender", text, ts, false, "", "", "", nil, nil, nil, 0)
 	}
 	// Simulate a legacy local-offset summary and a replay with (wrong) newer metadata.
 	if _, err := store.db.Exec("INSERT INTO chats VALUES (?, ?, ?)", "chat", "Legacy", latest); err != nil {
@@ -197,7 +197,7 @@ func TestMessageIngestionReplayAndAtomicity(t *testing.T) {
 
 func TestHistoryIngestionSkipsInvalidEntries(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_DATA_DIR", t.TempDir())
-	store, err := NewMessageStore()
+	store, err := NewMessageStore(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestHistoryIngestionSkipsInvalidEntries(t *testing.T) {
 			Message: &waProto.Message{Conversation: proto.String("history fixture")},
 		}}
 	}
-	handleHistorySync(nil, store, ownAccount(types.JID{}), &events.HistorySync{Data: &waProto.HistorySync{Conversations: []*waProto.Conversation{{
+	handleHistorySync(t.Context(), nil, store, ownAccount(types.JID{}), &events.HistorySync{Data: &waProto.HistorySync{Conversations: []*waProto.Conversation{{
 		ID: proto.String(jid.String()), Messages: []*waProto.HistorySyncMsg{nil, entry("", 200), entry("latest", 30), entry("older", 20)},
 	}}}}, waLog.Stdout("test", "INFO", false))
 	var count int

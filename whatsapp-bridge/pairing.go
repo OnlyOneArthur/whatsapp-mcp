@@ -38,12 +38,16 @@ var (
 // the dial returns. Arming it earlier would let a slow dial consume the scan
 // window and leave no time to scan.
 func pairNewClient(
+	ctx context.Context,
 	openQR func(context.Context) (<-chan whatsmeow.QRChannelItem, error),
 	connect func() error,
 	timeout time.Duration,
 	render func(code string),
 ) error {
-	qrCtx, stopQR := context.WithCancel(context.Background())
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	qrCtx, stopQR := context.WithCancel(ctx)
 	defer stopQR()
 
 	qrChan, err := openQR(qrCtx)

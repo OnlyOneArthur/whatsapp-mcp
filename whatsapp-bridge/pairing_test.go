@@ -179,7 +179,7 @@ func TestPairWithQRIgnoresNonTerminalEvents(t *testing.T) {
 func runPairNewClient(t *testing.T, openQR func(context.Context) (<-chan whatsmeow.QRChannelItem, error), connect func() error, timeout time.Duration, render func(string)) error {
 	t.Helper()
 	result := make(chan error, 1)
-	go func() { result <- pairNewClient(openQR, connect, timeout, render) }()
+	go func() { result <- pairNewClient(t.Context(), openQR, connect, timeout, render) }()
 	select {
 	case err := <-result:
 		return err

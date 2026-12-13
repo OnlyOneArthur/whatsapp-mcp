@@ -22,7 +22,7 @@ import (
 func newIngestFixture(t *testing.T, chatJIDs ...string) *MessageStore {
 	t.Helper()
 	t.Setenv("WHATSAPP_MCP_DATA_DIR", t.TempDir())
-	messageStore, err := NewMessageStore()
+	messageStore, err := NewMessageStore(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,14 +72,14 @@ func historyEntryFromSelf(id string, seconds uint64, selfAuthor, text string) *w
 
 func ingestHistory(t *testing.T, messageStore *MessageStore, own *accountIdentity, chat types.JID, entries ...*waProto.HistorySyncMsg) {
 	t.Helper()
-	handleHistorySync(nil, messageStore, own, &events.HistorySync{Data: &waProto.HistorySync{
+	handleHistorySync(t.Context(), nil, messageStore, own, &events.HistorySync{Data: &waProto.HistorySync{
 		Conversations: []*waProto.Conversation{{ID: proto.String(chat.String()), Messages: entries}},
 	}}, waLog.Stdout("test", "INFO", false))
 }
 
 func ingestLive(t *testing.T, messageStore *MessageStore, own *accountIdentity, info types.MessageInfo, text string) {
 	t.Helper()
-	handleMessage(nil, messageStore, own, &events.Message{
+	handleMessage(t.Context(), nil, messageStore, own, &events.Message{
 		Info:    info,
 		Message: &waProto.Message{Conversation: proto.String(text)},
 	}, waLog.Stdout("test", "INFO", false))

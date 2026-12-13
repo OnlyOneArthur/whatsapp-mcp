@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -79,7 +80,7 @@ func storeDSN(name string) (string, error) {
 	return "file:" + uri.EscapedPath() + "?" + uri.RawQuery, nil
 }
 
-func NewMessageStore() (*MessageStore, error) {
+func NewMessageStore(ctx context.Context) (*MessageStore, error) {
 	dsn, err := storeDSN("messages.db")
 	if err != nil {
 		return nil, err
@@ -89,22 +90,22 @@ func NewMessageStore() (*MessageStore, error) {
 		return nil, fmt.Errorf("failed to open message database: %v", err)
 	}
 
-	if err := migrateMessages(db); err != nil {
+	if err := migrateMessages(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize message schema: %w", err)
 	}
 	return &MessageStore{db: db}, nil
 }
 
-func migrateMessages(db *sql.DB) error {
-	tx, err := db.Begin()
+func migrateMessages(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
 	var version int
-	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
 	switch version {
@@ -115,7 +116,7 @@ func migrateMessages(db *sql.DB) error {
 	default:
 		return fmt.Errorf("unsupported message schema version %d", version)
 	}
-	if _, err := tx.Exec(`
+	if _, err := tx.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS chats (
 			jid TEXT PRIMARY KEY,
 			name TEXT,
@@ -142,7 +143,7 @@ func migrateMessages(db *sql.DB) error {
 	`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -154,21 +155,21 @@ func (store *MessageStore) Close() error {
 }
 
 // StoreMessage inserts a new message and advances its chat summary atomically.
-func (store *MessageStore) StoreMessage(id, chatJID, chatName, sender, content string, timestamp time.Time, isFromMe bool,
+func (store *MessageStore) StoreMessage(ctx context.Context, id, chatJID, chatName, sender, content string, timestamp time.Time, isFromMe bool,
 	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
 	if id == "" || chatJID == "" || timestamp.IsZero() || (content == "" && mediaType == "") {
 		return nil
 	}
-	tx, err := store.db.Begin()
+	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
 		ON CONFLICT(jid) DO NOTHING`, chatJID, chatName, timestamp); err != nil {
 		return err
 	}
-	result, err := tx.Exec(`INSERT INTO messages
+	result, err := tx.ExecContext(ctx, `INSERT INTO messages
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO NOTHING`,
@@ -180,7 +181,7 @@ func (store *MessageStore) StoreMessage(id, chatJID, chatName, sender, content s
 		return err // Duplicate replay cannot change the summary or original row.
 	}
 	// Compare instants, not text: legacy messages use the bridge's local offset.
-	if _, err := tx.Exec(`UPDATE chats SET
+	if _, err := tx.ExecContext(ctx, `UPDATE chats SET
 		name = COALESCE(NULLIF(name, ''), ?),
 		last_message_time = CASE WHEN julianday(last_message_time) IS NULL OR julianday(last_message_time) < julianday(?)
 			THEN ? ELSE last_message_time END
@@ -402,14 +403,14 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 }
 
 // Handle regular incoming messages with media support
-func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, msg *events.Message, logger waLog.Logger) {
+func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, msg *events.Message, logger waLog.Logger) {
 	// Save message to database
 	chatJID := msg.Info.Chat.String()
 	sender := authorFromLiveMessage(&msg.Info, own.Own(msg.Info.Chat))
 
 	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages).
 	// The fallback name stays the sender's user part, as before this change.
-	name := GetChatName(client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
+	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
 
 	// Extract text content
 	content := extractTextContent(msg.Message)
@@ -424,6 +425,7 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, own *ac
 
 	// Store message in database
 	err := messageStore.StoreMessage(
+		ctx,
 		msg.Info.ID,
 		chatJID,
 		name,
@@ -729,26 +731,10 @@ func newRESTServer(port int, sendText func(context.Context, string, string) (boo
 	}
 }
 
-// Start REST API server to expose WhatsApp client functionality
-func startRESTServer(client *whatsmeow.Client, port int) {
-	server := newRESTServer(port, func(ctx context.Context, recipient, text string) (bool, string) {
-		jid, err := types.ParseJID(recipient)
-		if err != nil {
-			return false, "Invalid recipient JID"
-		}
-		return sendWhatsAppMessage(ctx, client, jid, text, "")
-	})
-	fmt.Printf("Starting REST API server on %s...\n", server.Addr)
-
-	// Run server in a goroutine so it doesn't block
-	go func() {
-		if err := server.ListenAndServe(); err != nil {
-			fmt.Printf("REST API server error: %v\n", err)
-		}
-	}()
-}
-
 func main() {
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
 	// Lifecycle records go to stderr as one JSON object per line; stdout keeps
 	// the interactive QR output and status lines.
 	lifecycle := newLifecycleLogger(os.Stderr)
@@ -757,6 +743,9 @@ func main() {
 	// Set up logger
 	logger := waLog.Stdout("Client", "INFO", true)
 	logger.Infof("Starting WhatsApp client...")
+	if ctx.Err() != nil {
+		return
+	}
 
 	dsn, err := storeDSN("whatsapp.db")
 	if err != nil {
@@ -764,13 +753,19 @@ func main() {
 		return
 	}
 	// SDK logs are not a redaction boundary.
-	ctx := context.Background()
 	container, err := sqlstore.New(ctx, "sqlite3", dsn, waLog.Noop)
 	if err != nil {
 		logger.Errorf("Failed to open session store")
 		return
 	}
-	defer container.Close()
+	dialed := false
+	defer func() {
+		// ponytail: after dialing, only process exit owns the final session
+		// handles. The pin's Disconnect does not join every SDK store writer.
+		if !dialed {
+			_ = container.Close()
+		}
+	}()
 
 	// GetFirstDevice supplies an unsaved device for a fresh store.
 	deviceStore, err := container.GetFirstDevice(ctx)
@@ -786,29 +781,52 @@ func main() {
 		return
 	}
 
-	// Initialize message store
-	messageStore, err := NewMessageStore()
+	messageStore, err := NewMessageStore(ctx)
 	if err != nil {
 		logger.Errorf("Failed to initialize message store")
 		return
 	}
-	defer messageStore.Close()
+
+	work := newBridgeWork()
+	workCtx, cancelWork := context.WithCancel(context.Background())
+	socketCtx, cancelSocket := context.WithCancel(context.Background())
+	defer cancelSocket()
+	client.BackgroundEventCtx = socketCtx
+	var server *http.Server
+	defer func() {
+		if ctx.Err() != nil {
+			lifecycle.Info(eventShutdownRequested)
+		}
+		budget, cancelBudget := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancelBudget()
+		err := drainBridge(budget, server, work, cancelWork, func() error {
+			return closeBridge(budget, cancelSocket, func() {
+				if dialed {
+					client.Disconnect()
+				}
+			}, messageStore.Close)
+		})
+		if err != nil {
+			lifecycle.Warn(eventShutdownIncomplete)
+		}
+	}()
 
 	// Own account identity is snapshotted from the persisted device before
 	// Connect so ingestion never reads the SDK's mutable Store fields.
 	own := &accountIdentity{}
 	own.Set(snapshotOwnIDs(deviceStore))
 
-	// Setup event handling for messages and history sync
 	client.AddEventHandler(func(evt interface{}) {
+		if !work.begin() {
+			return
+		}
+		defer work.end()
 		switch v := evt.(type) {
 		case *events.Message:
-			// Process regular messages
-			handleMessage(client, messageStore, own, v, logger)
+			handleMessage(workCtx, client, messageStore, own, v, logger)
 
 		case *events.HistorySync:
-			// Process history sync events
-			handleHistorySync(client, messageStore, own, v, logger)
+			handleHistorySync(workCtx, client, messageStore, own, v, logger)
 
 		case *events.PairSuccess:
 			// Pairing completes on the SDK's goroutine; the event payload is
@@ -824,79 +842,100 @@ func main() {
 		}
 	})
 
-	// Connect to WhatsApp
-	if client.Store.ID == nil {
-		// No ID stored, this is a new client, so pair with the phone. The QR
-		// channel gets a cancelable context so the SDK can tear it down on
-		// failure, while the dial runs on the client's long-lived context:
-		// the SDK reuses that context for the socket read loop, so a deadline
-		// there would drop a healthy session. The scan deadline starts only
-		// after the dial returns, so a slow dial cannot consume the scan
-		// window. A dial that stalls is therefore interrupted only by its
-		// transport timeouts or by exiting the process.
-		if !stdoutIsInteractive() {
-			// QR bytes stay off non-terminal stdout; this notice is a plain
-			// line on stderr so a piped run still says why nothing appeared.
-			fmt.Fprintln(os.Stderr, "stdout is not an interactive terminal; QR codes will not be displayed")
+	connect := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-
-		lifecycle.Info(eventPairingStart)
-		if err := pairNewClient(client.GetQRChannel, client.Connect, qrPairingTimeout, renderQRCode); err != nil {
-			emitPairingFailure(lifecycle, err)
-			switch {
-			case errors.Is(err, errQRSetup):
-				logger.Errorf("Failed to start QR pairing")
-			case errors.Is(err, errQRDial):
-				logger.Errorf("Failed to connect to WhatsApp")
-			default:
-				logger.Errorf("QR pairing did not complete: %v", err)
+		dialed = true
+		return client.Connect()
+	}
+	pairing := deviceStore.ID == nil
+	var connected bool
+	if err := withStartupCancellation(ctx, cancelSocket, func() error {
+		if pairing {
+			if !stdoutIsInteractive() {
+				fmt.Fprintln(os.Stderr, "stdout is not an interactive terminal; QR codes will not be displayed")
 			}
+			lifecycle.Info(eventPairingStart)
+			if err := pairNewClient(ctx, client.GetQRChannel, connect, qrPairingTimeout, renderQRCode); err != nil {
+				return err
+			}
+			lifecycle.Info(eventPairingSucceeded)
+			fmt.Println("\nQR scan accepted; checking the socket.")
+		} else if err := connect(); err != nil {
+			return err
+		}
+		// Preserve the startup socket check; it is not authenticated readiness.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+		// IsConnected takes the SDK's socket lock; a reconnect can hold it
+		// during a dial. Keep startup cancellation linked until this returns.
+		connected = client.IsConnected()
+		return nil
+	}); err != nil {
+		if ctx.Err() != nil {
 			return
 		}
-		lifecycle.Info(eventPairingSucceeded)
-		fmt.Println("\nQR scan accepted; verifying the connection.")
-	} else {
-		// Already logged in, just connect
-		if err := client.Connect(); err != nil {
+		if pairing {
+			emitPairingFailure(lifecycle, err)
+			logger.Errorf("QR pairing did not complete")
+		} else {
 			lifecycle.Error(eventConnectFailed, "reason", reasonConnectError)
 			logger.Errorf("Failed to connect to WhatsApp")
-			return
 		}
+		return
 	}
-
-	// Wait a moment for connection to stabilize
-	time.Sleep(2 * time.Second)
-
-	if !client.IsConnected() {
+	if !connected {
 		logger.Errorf("Failed to establish stable connection")
 		return
 	}
+	if ctx.Err() != nil {
+		return
+	}
 
-	fmt.Println("\n✓ Connected to WhatsApp.")
-
-	// Start REST API server
-	startRESTServer(client, 8080)
-
-	// Create a channel to keep the main goroutine alive
-	exitChan := make(chan os.Signal, 1)
-	signal.Notify(exitChan, syscall.SIGINT, syscall.SIGTERM)
-
-	fmt.Println("Press Ctrl+C to disconnect and exit.")
-
-	// Wait for termination signal
-	<-exitChan
-	lifecycle.Info(eventShutdownRequested)
-
-	fmt.Println("Disconnecting...")
-	// Disconnect client
-	client.Disconnect()
+	server = newRESTServer(8080, func(ctx context.Context, recipient, text string) (bool, string) {
+		jid, err := types.ParseJID(recipient)
+		if err != nil {
+			return false, "Invalid recipient JID"
+		}
+		return sendWhatsAppMessage(ctx, client, jid, text, "")
+	})
+	server.Handler = work.admitHTTP(server.Handler)
+	server.BaseContext = func(net.Listener) context.Context { return workCtx }
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", server.Addr)
+	if err != nil {
+		if ctx.Err() == nil {
+			logger.Errorf("Failed to listen on loopback for bridge HTTP")
+		}
+		return
+	}
+	if ctx.Err() != nil {
+		_ = listener.Close()
+		return
+	}
+	serveResult := make(chan error, 1)
+	go func() { serveResult <- server.Serve(listener) }()
+	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
+	select {
+	case <-ctx.Done():
+	case err := <-serveResult:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Errorf("Bridge HTTP server stopped unexpectedly")
+		}
+	}
 }
 
 // GetChatName determines the appropriate name for a chat based on JID and other info
-func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types.JID, chatJID string, conversation interface{}, sender string, logger waLog.Logger) string {
+func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, jid types.JID, chatJID string, conversation interface{}, sender string, logger waLog.Logger) string {
 	// First, check if chat already exists in database with a name
 	var existingName string
-	err := messageStore.db.QueryRow("SELECT name FROM chats WHERE jid = ?", chatJID).Scan(&existingName)
+	err := messageStore.db.QueryRowContext(ctx, "SELECT name FROM chats WHERE jid = ?", chatJID).Scan(&existingName)
+	if ctx.Err() != nil {
+		return ""
+	}
 	if err == nil && existingName != "" {
 		// Chat exists with a name, use that
 		return existingName
@@ -941,7 +980,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 
 		// If we didn't get a name, try group info
 		if name == "" {
-			groupInfo, err := client.GetGroupInfo(context.Background(), jid)
+			groupInfo, err := client.GetGroupInfo(ctx, jid)
 			if err == nil && groupInfo.Name != "" {
 				name = groupInfo.Name
 			} else {
@@ -954,7 +993,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 		// This is an individual contact
 
 		// Just use contact info (full name)
-		contact, err := client.Store.Contacts.GetContact(context.Background(), jid)
+		contact, err := client.Store.Contacts.GetContact(ctx, jid)
 		if err == nil && contact.FullName != "" {
 			name = contact.FullName
 		} else if sender != "" {
@@ -971,12 +1010,15 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 }
 
 // Handle history sync events
-func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, historySync *events.HistorySync, logger waLog.Logger) {
+func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, historySync *events.HistorySync, logger waLog.Logger) {
 	conversations := historySync.Data.GetConversations()
 	fmt.Printf("Received history sync event with %d conversations\n", len(conversations))
 
 	syncedCount := 0
 	for _, conversation := range conversations {
+		if ctx.Err() != nil {
+			return
+		}
 		chatJID := conversation.GetID()
 		if chatJID == "" {
 			continue
@@ -990,9 +1032,12 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, own
 		}
 
 		// Get appropriate chat name by passing the history sync conversation directly
-		name := GetChatName(client, messageStore, jid, chatJID, conversation, "", logger)
+		name := GetChatName(ctx, client, messageStore, jid, chatJID, conversation, "", logger)
 
 		for _, entry := range conversation.GetMessages() {
+			if ctx.Err() != nil {
+				return
+			}
 			msg := entry.GetMessage()
 			key := msg.GetKey()
 			ts := msg.GetMessageTimestamp()
@@ -1005,7 +1050,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, own
 				continue
 			}
 			sender := authorFromHistoryMessage(jid, msg, own.Own(jid))
-			if err := messageStore.StoreMessage(key.GetID(), chatJID, name, sender, content,
+			if err := messageStore.StoreMessage(ctx, key.GetID(), chatJID, name, sender, content,
 				time.Unix(int64(ts), 0), key.GetFromMe(), mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength); err != nil {
 				logger.Warnf("Failed to store history message")
 			} else {

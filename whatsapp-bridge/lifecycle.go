@@ -12,12 +12,13 @@ import (
 // They describe what this process did, not whether WhatsApp is healthy: a
 // socket can connect and still be unusable, so no event claims readiness.
 const (
-	eventBridgeStart       = "bridge_start"
-	eventPairingStart      = "pairing_start"
-	eventPairingSucceeded  = "pairing_succeeded"
-	eventPairingFailed     = "pairing_failed"
-	eventConnectFailed     = "connect_failed"
-	eventShutdownRequested = "shutdown_requested"
+	eventBridgeStart        = "bridge_start"
+	eventPairingStart       = "pairing_start"
+	eventPairingSucceeded   = "pairing_succeeded"
+	eventPairingFailed      = "pairing_failed"
+	eventConnectFailed      = "connect_failed"
+	eventShutdownRequested  = "shutdown_requested"
+	eventShutdownIncomplete = "shutdown_incomplete"
 )
 
 // Failure reasons are fixed codes derived from our own sentinels and context

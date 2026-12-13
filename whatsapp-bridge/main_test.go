@@ -191,7 +191,7 @@ func TestPrivateStoreAndOfflineRestore(t *testing.T) {
 func TestIngestionDoesNotLogContent(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("WHATSAPP_MCP_DATA_DIR", root)
-	store, err := NewMessageStore()
+	store, err := NewMessageStore(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestIngestionDoesNotLogContent(t *testing.T) {
 	if _, err := store.db.Exec("INSERT INTO chats VALUES (?, ?, ?)", jid.String(), "private-fixture-name", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	handleMessage(nil, store, ownAccount(types.JID{}), &events.Message{
+	handleMessage(t.Context(), nil, store, ownAccount(types.JID{}), &events.Message{
 		Info:    types.MessageInfo{ID: "fixture", Timestamp: time.Now(), MessageSource: types.MessageSource{Chat: jid, Sender: jid}},
 		Message: &waProto.Message{Conversation: proto.String(text)},
 	}, waLog.Stdout("test", "INFO", false))
