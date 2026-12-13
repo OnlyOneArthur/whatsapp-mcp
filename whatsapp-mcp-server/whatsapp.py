@@ -37,16 +37,14 @@ def open_message_db() -> sqlite3.Connection:
 _PN_SERVERS = frozenset({"s.whatsapp.net", "c.us"})
 _LID_SERVER = "lid"
 _NUMERIC_JID = re.compile(r"([0-9]+)(?:@([A-Za-z0-9.-]+))?\Z")
-# A fractional part belongs to the wall-clock time only when it follows the
-# time-of-day seconds.  Do not scan the whole string: an offset such as
-# +05:30.5 is not a time fraction.
-_TIME_FRACTION = re.compile(
-    r"(?:[Tt]|\s)[0-9]{2}:[0-9]{2}(?::[0-9]{2})?[.,]([0-9]+)"
+# Match the date and clock boundary before capturing decimal digits. In
+# particular, a date/time separator can itself be '.' or ','; extra clock
+# digits without a decimal separator are not a fraction.
+_ISO_DATE_TIME = re.compile(
+    r"[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|[0-9]{4}|-W[0-9]{2}(?:-[0-9])?|W[0-9]{2}[0-9]?)"
+    r"(?:[^0-9][0-9]{2}(?::?[0-9]{2}){0,2}(?:[.,]([0-9]+))?"
+    r"(?:Z|[+-][0-9]{2}:?[0-9]{2})?)?"
 )
-# Accept only whole-minute numeric offsets (and Z).  Offsets with seconds or a
-# fraction cannot be represented exactly by this sort key; reject them before
-# they reach SQL instead of silently using the local wall time.
-_OFFSET_SUFFIX = re.compile(r"(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})\Z")
 
 
 def _normalize_utc(value: datetime) -> datetime:
@@ -80,19 +78,17 @@ def _whatsapp_utc_key(value: object) -> str | None:
             return None
         return _format_utc_key(utc, utc.microsecond * 1_000)
     text = str(value)
-    try:
-        parsed = datetime.fromisoformat(text)
-        if parsed.tzinfo is not None and _OFFSET_SUFFIX.search(text) is None:
-            return None
-        utc = _normalize_utc(parsed)
-    except (TypeError, ValueError, OverflowError):
+    match = _ISO_DATE_TIME.fullmatch(text)
+    if match is None:
         return None
-    fraction = _TIME_FRACTION.search(text)
+    digits = match[1] or ""
+    if digits[9:].rstrip("0"):
+        return None  # Do not round a bound that cannot be represented exactly.
     try:
-        nanos = int((fraction.group(1) + "000000000")[:9]) if fraction else 0
-    except (AttributeError, ValueError):
+        utc = _normalize_utc(datetime.fromisoformat(text))
+    except (ValueError, OverflowError):
         return None
-    return _format_utc_key(utc, nanos)
+    return _format_utc_key(utc, int(digits[:9].ljust(9, "0")))
 
 
 def _parse_date_bound(value: str, field: str) -> str:

@@ -80,6 +80,29 @@ class DateTimeAndOrderingTests(StoreTestCase):
         self.assertNotIn("Offset before UTC midnight", text)
         self.assertIn("UTC after midnight", text)
 
+    def test_basic_time_bounds_preserve_milliseconds(self):
+        self.chat("basic@g.us", "Basic", "2025-01-01T12:34:56.750Z")
+        self.message("below", "basic@g.us", "1", "Below the bound", "2025-01-01T12:34:56.250Z")
+        self.message("above", "basic@g.us", "1", "Above the bound", "2025-01-01T12:34:56.750Z")
+
+        for bound in (
+            "2025-01-01T123456.500Z",
+            "20250101T143456,500+0200",
+            "2025-01-01.123456.500Z",
+            "2025-W01-3,123456.500Z",
+        ):
+            with self.subTest(bound=bound):
+                after = self.list_text(chat_jid="basic@g.us", after=bound)
+                before = self.list_text(chat_jid="basic@g.us", before=bound)
+                self.assertIn("Above the bound", after)
+                self.assertNotIn("Below the bound", after)
+                self.assertIn("Below the bound", before)
+                self.assertNotIn("Above the bound", before)
+
+        after = self.list_text(chat_jid="basic@g.us", after="2025-01-01.123456Z")
+        self.assertIn("Below the bound", after)
+        self.assertIn("Above the bound", after)
+
     def test_ordering_uses_instants_then_ids(self):
         self.chat("tie@g.us", "Tie", "2025-01-01 00:00:00")
         self.message("tie-a", "tie@g.us", "1", "Tie A", "2025-01-01T00:30:00+00:00")
@@ -201,19 +224,31 @@ class ExtremeTimestampAndOffsetTests(StoreTestCase):
         self.assertLess(text.index("Fraction after"), text.index("Fraction offset"))
         self.assertLess(text.index("Fraction offset"), text.index("Fraction before"))
 
-        text = self.list_text(
-            chat_jid="fraction@g.us",
-            after="2024-12-31T22:30:00.123456789Z",
-            limit=10,
-        )
-        self.assertIn("Fraction after", text)
-        self.assertNotIn("Fraction offset", text)
-        self.assertNotIn("Fraction before", text)
+        for bound in (
+            "2024-12-31T22:30:00.123456789Z",
+            "2025-W01-2T2230.123456789Z",
+            "20250101.003000,123456789+0200",
+            "2024-12-31T22:30:00.1234567890Z",
+        ):
+            with self.subTest(bound=bound):
+                after = self.list_text(chat_jid="fraction@g.us", after=bound)
+                before = self.list_text(chat_jid="fraction@g.us", before=bound)
+                self.assertIn("Fraction after", after)
+                self.assertNotIn("Fraction offset", after)
+                self.assertNotIn("Fraction before", after)
+                self.assertIn("Fraction before", before)
+                self.assertNotIn("Fraction offset", before)
+                self.assertNotIn("Fraction after", before)
 
     def test_invalid_dates_do_not_echo_raw_input(self):
         for bound in (
             "not-a-date-7f3a",
             "2025-01-01T00:00:00+05:30.5",
+            "2025-01-01T00:00:00.0000000001Z",
+            # No decimal separator before the extra clock digits.
+            "2025-01-01.12345678",
+            "20250101,123456000000001Z",
+            "2025-W01-3T1234560000000001+0200",
             "0001-01-01T00:00:00+01:00",
         ):
             with self.subTest(bound=bound):
