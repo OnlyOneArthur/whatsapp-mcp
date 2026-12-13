@@ -125,7 +125,7 @@ This application consists of two main components:
 
 2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
 
-The bridge API listens on `127.0.0.1:8080`. Both routes require a bearer token; reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
+The bridge API listens on `127.0.0.1:8080`. The `/api/send` and `/api/download` routes require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
 
 ### Data Storage
 

@@ -23,7 +23,8 @@ const fixtureToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789
 
 func TestRESTRoutesRequireAuthenticationBeforeDecoding(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", fixtureToken)
-	server := newRESTServer(8080, nil)
+	mux := http.NewServeMux()
+	registerRESTRoutes(mux, nil)
 	for _, route := range []string{"/api/send", "/api/download"} {
 		for _, auth := range []string{"", "Bearer " + strings.Repeat("0", 64)} {
 			req := httptest.NewRequest(http.MethodPost, route, strings.NewReader("not JSON"))
@@ -31,7 +32,7 @@ func TestRESTRoutesRequireAuthenticationBeforeDecoding(t *testing.T) {
 				req.Header.Set("Authorization", auth)
 			}
 			res := httptest.NewRecorder()
-			server.Handler.ServeHTTP(res, req)
+			mux.ServeHTTP(res, req)
 			if res.Code != http.StatusUnauthorized {
 				t.Errorf("%s: status = %d, want %d", route, res.Code, http.StatusUnauthorized)
 			}
@@ -62,7 +63,8 @@ func TestRESTTextPolicy(t *testing.T) {
 			t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", tc.enabled)
 			t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", " 100@g.us , 300@s.whatsapp.net, 100 ")
 			calls := 0
-			server := newRESTServer(8080, func(_ context.Context, recipient, text string) (bool, string) {
+			mux := http.NewServeMux()
+			registerRESTRoutes(mux, func(_ context.Context, recipient, text string) (bool, string) {
 				calls++
 				if recipient != "100@g.us" || text != "Fixture" {
 					t.Errorf("unexpected send: %q, %q", recipient, text)
@@ -72,7 +74,7 @@ func TestRESTTextPolicy(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, tc.route, strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer "+fixtureToken)
 			res := httptest.NewRecorder()
-			server.Handler.ServeHTTP(res, req)
+			mux.ServeHTTP(res, req)
 			wantCalls := 0
 			if tc.status == http.StatusOK {
 				wantCalls = 1
@@ -89,7 +91,8 @@ func TestRESTSendCancellation(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", "1")
 	t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "100@g.us")
 	started, finished := make(chan struct{}), make(chan struct{})
-	server := newRESTServer(8080, func(ctx context.Context, _, _ string) (bool, string) {
+	mux := http.NewServeMux()
+	registerRESTRoutes(mux, func(ctx context.Context, _, _ string) (bool, string) {
 		defer close(finished)
 		defer close(started)
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
@@ -110,7 +113,7 @@ func TestRESTSendCancellation(t *testing.T) {
 	handled := make(chan struct{})
 	go func() {
 		defer close(handled)
-		server.Handler.ServeHTTP(httptest.NewRecorder(), req)
+		mux.ServeHTTP(httptest.NewRecorder(), req)
 	}()
 	cancel()
 	select {
@@ -227,7 +230,7 @@ func TestIngestionDoesNotLogContent(t *testing.T) {
 }
 
 func TestRESTServerBindsIPv4Loopback(t *testing.T) {
-	server := newRESTServer(8080, nil)
+	server := newRESTServer(8080, http.NewServeMux())
 	if server.Addr != "127.0.0.1:8080" {
 		t.Fatalf("REST server bind address = %q, want 127.0.0.1:8080", server.Addr)
 	}

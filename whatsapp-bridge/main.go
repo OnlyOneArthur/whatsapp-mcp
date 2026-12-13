@@ -643,7 +643,23 @@ func extractDirectPathFromURL(url string) string {
 // Allow only exact phone-number and group JIDs until alias resolution is verified.
 var textRecipientJID = regexp.MustCompile(`^(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)$`)
 
-func newRESTServer(port int, sendText func(context.Context, string, string) (bool, string)) *http.Server {
+func newRESTServer(port int, mux *http.ServeMux) *http.Server {
+	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return &http.Server{
+		Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: mux,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+	}
+}
+
+func registerRESTRoutes(mux *http.ServeMux, sendText func(context.Context, string, string) (bool, string)) {
 	token := os.Getenv("WHATSAPP_MCP_BRIDGE_TOKEN")
 	_, tokenErr := hex.DecodeString(token)
 	auth := []byte("Bearer " + token)
@@ -656,7 +672,6 @@ func newRESTServer(port int, sendText func(context.Context, string, string) (boo
 		}
 	}
 
-	mux := http.NewServeMux()
 	protect := func(handler http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			values := r.Header.Values("Authorization")
@@ -724,16 +739,13 @@ func newRESTServer(port int, sendText func(context.Context, string, string) (boo
 		// ponytail: keep media off until filesystem and transfer checks are verified.
 		http.Error(w, "Media is disabled", http.StatusForbidden)
 	}))
-
-	return &http.Server{
-		Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: mux,
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-	}
 }
 
 func main() {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	ctx, cancelBridge := context.WithCancel(ctx)
+	defer cancelBridge()
 
 	// Lifecycle records go to stderr as one JSON object per line; stdout keeps
 	// the interactive QR output and status lines.
@@ -743,9 +755,33 @@ func main() {
 	// Set up logger
 	logger := waLog.Stdout("Client", "INFO", true)
 	logger.Infof("Starting WhatsApp client...")
+
+	// Serve only process liveness until the existing socket startup check.
+	work := newBridgeWork()
+	workCtx, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
+	mux := http.NewServeMux()
+	server := newRESTServer(8080, mux)
+	server.Handler = work.admitHTTP(server.Handler)
+	server.BaseContext = func(net.Listener) context.Context { return workCtx }
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", server.Addr)
+	if err != nil {
+		if ctx.Err() == nil {
+			logger.Errorf("Failed to listen on loopback for bridge HTTP")
+		}
+		return
+	}
+	defer listener.Close()
+	defer server.Close() // Also covers failures before the app drain is installed.
 	if ctx.Err() != nil {
 		return
 	}
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Errorf("Bridge HTTP server stopped unexpectedly")
+			cancelBridge()
+		}
+	}()
 
 	dsn, err := storeDSN("whatsapp.db")
 	if err != nil {
@@ -787,12 +823,9 @@ func main() {
 		return
 	}
 
-	work := newBridgeWork()
-	workCtx, cancelWork := context.WithCancel(context.Background())
 	socketCtx, cancelSocket := context.WithCancel(context.Background())
 	defer cancelSocket()
 	client.BackgroundEventCtx = socketCtx
-	var server *http.Server
 	defer func() {
 		if ctx.Err() != nil {
 			lifecycle.Info(eventShutdownRequested)
@@ -896,36 +929,15 @@ func main() {
 		return
 	}
 
-	server = newRESTServer(8080, func(ctx context.Context, recipient, text string) (bool, string) {
+	registerRESTRoutes(mux, func(ctx context.Context, recipient, text string) (bool, string) {
 		jid, err := types.ParseJID(recipient)
 		if err != nil {
 			return false, "Invalid recipient JID"
 		}
 		return sendWhatsAppMessage(ctx, client, jid, text, "")
 	})
-	server.Handler = work.admitHTTP(server.Handler)
-	server.BaseContext = func(net.Listener) context.Context { return workCtx }
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", server.Addr)
-	if err != nil {
-		if ctx.Err() == nil {
-			logger.Errorf("Failed to listen on loopback for bridge HTTP")
-		}
-		return
-	}
-	if ctx.Err() != nil {
-		_ = listener.Close()
-		return
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- server.Serve(listener) }()
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
-	select {
-	case <-ctx.Done():
-	case err := <-serveResult:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Errorf("Bridge HTTP server stopped unexpectedly")
-		}
-	}
+	<-ctx.Done()
 }
 
 // GetChatName determines the appropriate name for a chat based on JID and other info

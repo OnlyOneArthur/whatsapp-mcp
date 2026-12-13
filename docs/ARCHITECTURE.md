@@ -24,7 +24,7 @@ WhatsApp linked-device service
 
 | Component | Responsibility and contract today |
 | --- | --- |
-| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. Both routes on `127.0.0.1:8080` require a bearer token. `/api/send` permits opt-in text to exact allowlisted JIDs; `/api/download` denies all requests after authentication. |
+| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs; `/api/download` denies all requests after authentication. |
 | WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
 | App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, and media metadata. `PRAGMA user_version = 1` marks the existing layout without rewriting legacy rows. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched. |
 | [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media tools deny without accessing files, FFmpeg, or HTTP. |
@@ -51,6 +51,16 @@ can unwind. It closes the app store after admitted work returns. After any
 dial attempt the process leaves final session-store handles to process exit:
 SDK Disconnect does not join all SDK-internal store users. A timed-out stop
 logs `shutdown_incomplete`; it is not proof of SDK quiescence.
+
+The bridge serves process liveness on the same loopback listener before store
+setup or dialing: `GET` and `HEAD /livez` return an empty `204` with
+`Cache-Control: no-store`; other methods get `405`. It carries no token check,
+SDK state, store data or payload, and is not readiness. The API routes are
+registered only after the existing startup socket check; before that they
+answer `404`, and their authentication, permissions and time budgets are
+unchanged afterwards. The listener is created before any store is touched, so
+an unavailable loopback address fails startup with stores intact; it closes on
+startup failure and through the same bounded drain on stop.
 
 The current bridge does not expose authenticated readiness. With pinned
 Whatsmeow, the socket may be replaced before login succeeds, the login flag

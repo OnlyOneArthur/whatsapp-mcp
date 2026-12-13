@@ -82,6 +82,108 @@ func TestR08CancelsQRWait(t *testing.T) {
 	})
 }
 
+func TestR08LivenessDuringStartupAndStop(t *testing.T) {
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	work := newBridgeWork()
+	workCtx, cancelWork := context.WithCancel(t.Context())
+	defer cancelWork()
+	srv := newRESTServer(0, http.NewServeMux())
+	srv.Handler = work.admitHTTP(srv.Handler)
+	srv.BaseContext = func(net.Listener) context.Context { return workCtx }
+	ln, err := net.Listen("tcp4", srv.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	defer srv.Close()
+	serveResult := make(chan error, 1)
+	go func() { serveResult <- srv.Serve(ln) }()
+
+	socket, cancelSocket := context.WithCancel(t.Context())
+	defer cancelSocket()
+	dialStarted, dialResult := make(chan struct{}), make(chan error, 1)
+	go func() {
+		dialResult <- withStartupCancellation(ctx, cancelSocket, func() error {
+			close(dialStarted)
+			<-socket.Done()
+			return socket.Err()
+		})
+	}()
+	select {
+	case <-dialStarted:
+	case <-ctx.Done():
+		t.Fatal("synthetic startup did not begin")
+	}
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: time.Second}
+	url := "http://" + ln.Addr().String()
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodGet, "/livez?fixture=ignored", http.StatusNoContent},
+		{http.MethodHead, "/livez", http.StatusNoContent},
+		{http.MethodPost, "/livez", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/readyz", http.StatusNotFound},
+		{http.MethodPost, "/api/send", http.StatusNotFound},
+		{http.MethodPost, "/api/download", http.StatusNotFound},
+	} {
+		req, err := http.NewRequestWithContext(ctx, tc.method, url+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != tc.status {
+			t.Errorf("%s %s: status %d, want %d", tc.method, tc.path, res.StatusCode, tc.status)
+		}
+		if tc.status == http.StatusNoContent && (len(body) != 0 || res.Header.Get("Cache-Control") != "no-store") {
+			t.Errorf("%s %s: liveness must return an empty, non-cacheable response", tc.method, tc.path)
+		}
+	}
+
+	stop()
+	budget, expire := context.WithTimeout(t.Context(), time.Second)
+	defer expire()
+	select {
+	case err := <-dialResult:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("synthetic startup returned %v, want cancellation", err)
+		}
+	case <-budget.Done():
+		t.Fatal("shutdown did not cancel synthetic startup")
+	}
+	if err := drainBridge(budget, srv, work, cancelWork, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-serveResult:
+		if !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("HTTP server returned %v, want shutdown", err)
+		}
+	case <-budget.Done():
+		t.Fatal("liveness server outlived shutdown")
+	}
+	if res, err := client.Get(url + "/livez"); err == nil {
+		res.Body.Close()
+		t.Fatal("liveness still reachable after shutdown")
+	}
+	// The port must be released, not merely unreachable through this client.
+	rebound, err := net.Listen("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("loopback address not released after shutdown: %v", err)
+	}
+	rebound.Close()
+}
+
 func TestR08HTTPDrain(t *testing.T) {
 	for _, timeout := range []bool{false, true} {
 		name := "admitted request finishes"
