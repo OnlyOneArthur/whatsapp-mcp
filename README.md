@@ -94,7 +94,9 @@ Here's an example of what you can do when it's connected to Claude.
 | macOS | Build and launch unverified. A working C toolchain and CGO are required. |
 | Windows | Build and launch unverified. A compatible C compiler and CGO are required. The shell examples above use POSIX syntax. |
 
-No current pairing, reconnect, message delivery, or GUI-client compatibility claim follows from the offline checks. Install from source; no binary, container, or Python package is published.
+The supported install runs from the source checkout. `uv sync --locked --no-build` installs dependencies without building this project. Standalone Python distributions are unsupported: the default `uv build` cannot auto-discover the flat-layout modules. No binary, container, or Python package is published.
+
+The offline checks do not establish current pairing, reconnect, message delivery, or GUI-client compatibility.
 
 ## Architecture Overview
 

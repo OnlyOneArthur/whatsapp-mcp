@@ -57,10 +57,10 @@ or live WhatsApp compatibility claim.
 | Items | Status and evidence |
 | --- | --- |
 | R08 | Partial. Bounded post-dial QR scan wait, interactive-terminal-only QR, and sanitized lifecycle records integrated. Authenticated readiness needs an SDK signal tied to the active socket; startup retry, terminal logout and full lifecycle acceptance remain open. See [connection lifecycle](docs/ARCHITECTURE.md#connection-lifecycle-r08). |
-| R09 | Open. Media stays disabled. The SDK learns CDN hosts at runtime; the guard prototype does not establish an authoritative egress policy, safe metadata persistence, or full transfer/cleanup coverage. |
-| R10 | Verified offline. Synthetic ingestion and retrieval cover PN/LID separation, unresolved identity, cross-chat IDs, stable latest rows and UTC date bounds. Existing rows and exact-recipient authorization are unchanged. |
+| R09 | Open. Media stays disabled. The integrated, no-dial SDK fixture covers wire caps, integrity, mid-body cancellation and staging cleanup. Separate synthetic storage trials preserve exact signed paths and old rows; the versioned trial shows that the old bridge writer refuses v2. Neither trial changes the production schema. Production still needs authoritative CDN egress, a reviewed persistence/rollback policy, and rooted cache and codec limits. |
+| R10 | Verified offline. Synthetic ingestion and retrieval cover PN/LID separation, unresolved identity, cross-chat IDs, stable latest rows and strict UTC date bounds. Compact and extended ISO times preserve fractional seconds and give the same bounds. Existing rows and exact-recipient authorization are unchanged. |
 | R11 | Verified offline against Python MCP 1.30.0 and TypeScript MCP SDK 1.32.2 over stdio. All 12 names and legacy text remain; structured and legacy content share the result budget. No desktop-client compatibility claim. |
-| R12 | Verified from a clean Linux amd64 checkout. Installation, recovery and contribution docs plus locked Linux CI checks are in place. Hosted CI and macOS/Windows build and launch are unverified. |
+| R12 | Linux amd64 source install verified. Installation, recovery and contribution docs plus locked Linux CI checks are in place. Standalone Python packaging remains unsupported: `uv build` rejects the flat-layout module discovery. Hosted CI and macOS/Windows build and launch are unverified. |
 | R13 | Open. Reactions remain a bridge-only local prototype. Before exposing another mutation, prove authenticated admission through reconnect/shutdown, then typed MCP policy and exact target contracts. Quotes and mentions were not added. |
 | R14 | Open pending R09. No new media or contact egress. |
 | R15 | Open. The SDK participant source is a network request that can also update local LID mappings; the app store has no authoritative participant records. Define access policy and verify the source before exposing it. |
@@ -68,7 +68,7 @@ or live WhatsApp compatibility claim.
 | R17 | Open pending R08 and validated private container topology, build environment, and fresh/restored-volume proof. A sibling container cannot reach a loopback-only bridge by default. |
 | R18–R20 | Open. R18 requires R17 and a threat model; R19 and R20 require R18. No HTTP MCP, webhooks, export or retention changes. |
 | R21–R23 | Open. R21 needs R18/R20 and demonstrated demand; R22 needs R20 and measured search need; R23 needs R17/R18 and release-grade verification. |
-| R24 | Verified offline. Removed unused Go store/history helpers and stale startup claims; no public tool removed. |
+| R24 | Independently verified offline. A fixed-revision caller search confirmed the removed Go store/history helpers were unused. Startup help was corrected; no public tool, HTTP route, or store behavior was removed. |
 
 ## Capability inventory at baseline
 
