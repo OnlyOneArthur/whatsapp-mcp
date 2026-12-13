@@ -695,5 +695,67 @@ class NameBatchingTests(StoreTestCase):
         self.assertIn("From: 444: empty name", text)
 
 
+class LikePatternEscapingTests(StoreTestCase):
+    """User search text matches literally; LIKE metacharacters are data."""
+
+    def setUp(self):
+        super().setUp()
+        self.chat("like@g.us", "Like Test", "2025-01-01T00:00:00Z")
+        self.message("pct", "like@g.us", "1", "100% done", "2025-01-01T00:00:01Z")
+        self.message("plain", "like@g.us", "1", "100 done", "2025-01-01T00:00:02Z")
+        self.message(
+            "underscore", "like@g.us", "1", "a_c literal", "2025-01-01T00:00:03Z"
+        )
+        self.message("xchar", "like@g.us", "1", "axc literal", "2025-01-01T00:00:04Z")
+        self.message(
+            "backslash", "like@g.us", "1", r"path\seg", "2025-01-01T00:00:05Z"
+        )
+        self.message(
+            "nobackslash", "like@g.us", "1", "pathseg", "2025-01-01T00:00:06Z"
+        )
+        self.chat("ann_100@s.whatsapp.net", "Ann_100%", "2025-01-01T00:00:00Z")
+        self.chat("annx100@s.whatsapp.net", "AnnX100Y", "2025-01-01T00:00:00Z")
+
+    def test_message_query_treats_percent_literally(self):
+        text = self.list_text(chat_jid="like@g.us", query="100%", limit=10)
+        self.assertIn("100% done", text)
+        self.assertNotIn("100 done", text)
+
+    def test_message_query_treats_underscore_literally(self):
+        text = self.list_text(chat_jid="like@g.us", query="a_c", limit=10)
+        self.assertIn("a_c literal", text)
+        self.assertNotIn("axc literal", text)
+
+    def test_message_query_treats_backslash_literally(self):
+        text = self.list_text(chat_jid="like@g.us", query="path\\seg", limit=10)
+        self.assertIn("path\\seg", text)
+        self.assertNotIn("pathseg", text)
+
+    def test_bare_wildcard_query_returns_only_literal_matches(self):
+        text = self.list_text(chat_jid="like@g.us", query="%", limit=10)
+        self.assertIn("100% done", text)
+        for decoy in ("100 done", "a_c literal", "axc literal", "pathseg"):
+            self.assertNotIn(decoy, text)
+        self.assertEqual(text.count("Chat: Like Test"), 1, text)
+
+    def test_chat_query_treats_wildcards_literally(self):
+        with self.store_env():
+            underscore = whatsapp.list_chats(query="ann_100", limit=20)
+            percent = whatsapp.list_chats(query="Ann_100%", limit=20)
+            wildcard = whatsapp.list_chats(query="%", limit=20)
+
+        self.assertEqual([chat.jid for chat in underscore], ["ann_100@s.whatsapp.net"])
+        self.assertEqual([chat.jid for chat in percent], ["ann_100@s.whatsapp.net"])
+        self.assertEqual([chat.jid for chat in wildcard], ["ann_100@s.whatsapp.net"])
+
+    def test_contact_search_treats_wildcards_literally(self):
+        with self.store_env():
+            underscore = whatsapp.search_contacts("ann_100")
+            percent = whatsapp.search_contacts("%")
+
+        self.assertEqual([contact.jid for contact in underscore], ["ann_100@s.whatsapp.net"])
+        self.assertEqual([contact.jid for contact in percent], ["ann_100@s.whatsapp.net"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -102,6 +102,17 @@ def _parse_date_bound(value: str, field: str) -> str:
     return sort_key
 
 
+def _like_pattern(value: str) -> str:
+    """Return a LIKE pattern that matches ``value`` as a literal substring.
+
+    LIKE treats ``%`` and ``_`` as wildcards, and the ``ESCAPE '\\'`` clause
+    used by the search queries makes ``\\`` an escape character, so all three
+    characters are escaped before the value is wrapped.
+    """
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 _MESSAGE_TYPES = frozenset({"text", "image", "video", "audio", "document"})
 
 
@@ -505,8 +516,8 @@ def list_messages(
             params.append(chat_jid)
 
         if query:
-            where_clauses.append("LOWER(messages.content) LIKE LOWER(?)")
-            params.append(f"%{query}%")
+            where_clauses.append("LOWER(messages.content) LIKE LOWER(?) ESCAPE '\\'")
+            params.append(_like_pattern(query))
 
         if message_type is not None:
             where_clauses.append(type_condition)
@@ -882,8 +893,12 @@ def list_chats(
         where_clauses = []
         params: list[object] = []
         if query:
-            where_clauses.append("(LOWER(c.name) LIKE LOWER(?) OR c.jid LIKE ?)")
-            params.extend([f"%{query}%", f"%{query}%"])
+            where_clauses.append(
+                "(LOWER(c.name) LIKE LOWER(?) ESCAPE '\\' "
+                "OR c.jid LIKE ? ESCAPE '\\')"
+            )
+            pattern = _like_pattern(query)
+            params.extend([pattern, pattern])
         if where_clauses:
             query_parts.append("WHERE " + " AND ".join(where_clauses))
 
@@ -920,13 +935,14 @@ def search_contacts(query: str) -> list[Contact]:
         conn = open_message_db()
         cursor = conn.cursor()
         
-        search_pattern = "%" + query + "%"
+        search_pattern = _like_pattern(query)
 
         cursor.execute(
             """
             SELECT DISTINCT jid, name
             FROM chats
-            WHERE (LOWER(name) LIKE LOWER(?) OR LOWER(jid) LIKE LOWER(?))
+            WHERE (LOWER(name) LIKE LOWER(?) ESCAPE '\\'
+                   OR LOWER(jid) LIKE LOWER(?) ESCAPE '\\')
               AND jid NOT LIKE '%@g.us'
             ORDER BY name, jid
             LIMIT 50
