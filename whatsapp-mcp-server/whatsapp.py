@@ -39,11 +39,12 @@ _LID_SERVER = "lid"
 _NUMERIC_JID = re.compile(r"([0-9]+)(?:@([A-Za-z0-9.-]+))?\Z")
 # Match the date and clock boundary before capturing decimal digits. In
 # particular, a date/time separator can itself be '.' or ','; extra clock
-# digits without a decimal separator are not a fraction.
+# digits without a decimal separator are not a fraction. Fractions require
+# seconds: datetime.fromisoformat would otherwise treat .5 hours as .5 seconds.
 _ISO_DATE_TIME = re.compile(
     r"[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|[0-9]{4}|-W[0-9]{2}(?:-[0-9])?|W[0-9]{2}[0-9]?)"
-    r"(?:[^0-9][0-9]{2}(?::?[0-9]{2}){0,2}(?:[.,]([0-9]+))?"
-    r"(?:Z|[+-][0-9]{2}:?[0-9]{2})?)?"
+    r"(?:[^0-9][0-9]{2}(?::?[0-9]{2}(?::?[0-9]{2}(?:[.,]([0-9]+))?)?)?"
+    r"(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?"
 )
 
 

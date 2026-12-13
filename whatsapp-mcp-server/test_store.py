@@ -99,9 +99,33 @@ class DateTimeAndOrderingTests(StoreTestCase):
                 self.assertIn("Below the bound", before)
                 self.assertNotIn("Above the bound", before)
 
-        after = self.list_text(chat_jid="basic@g.us", after="2025-01-01.123456Z")
-        self.assertIn("Below the bound", after)
-        self.assertIn("Above the bound", after)
+        for bound in (
+            "2025-01-01.123456Z",
+            "2025-01-01T12:34Z",
+            "20250101T1434+0200",
+            "2025-01-01T12Z",
+        ):
+            with self.subTest(bound=bound):
+                after = self.list_text(chat_jid="basic@g.us", after=bound)
+                self.assertIn("Below the bound", after)
+                self.assertIn("Above the bound", after)
+
+    def test_date_bounds_reject_ambiguous_fractions_and_invalid_offset_minutes(self):
+        for bound in (
+            "2025-01-01T12:34.5Z",
+            "20250101T1234,5+0200",
+            "2025-W01-2T2230.123456789Z",
+            "2025-01-01T12.5Z",
+            "2025-W01-3.12,5Z",
+            "2025-01-01T12:34:00+00:60",
+            "20250101T123400-0060",
+        ):
+            for field in ("after", "before"):
+                with (
+                    self.subTest(field=field, bound=bound),
+                    self.assertRaisesRegex(ValueError, rf"Invalid ISO-8601 date for '{field}'$"),
+                ):
+                    self.list_text(**{field: bound})
 
     def test_ordering_uses_instants_then_ids(self):
         self.chat("tie@g.us", "Tie", "2025-01-01 00:00:00")
@@ -226,7 +250,7 @@ class ExtremeTimestampAndOffsetTests(StoreTestCase):
 
         for bound in (
             "2024-12-31T22:30:00.123456789Z",
-            "2025-W01-2T2230.123456789Z",
+            "2025-W01-2T223000.123456789Z",
             "20250101.003000,123456789+0200",
             "2024-12-31T22:30:00.1234567890Z",
         ):
