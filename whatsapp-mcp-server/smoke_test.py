@@ -63,7 +63,7 @@ def create_fixture(root: Path) -> Path:
     # Mirror the legacy layout so the subprocess cannot open the operator's DB.
     app = root / "whatsapp-mcp-server"
     app.mkdir()
-    for name in ("main.py", "whatsapp.py", "audio.py"):
+    for name in ("main.py", "whatsapp.py"):
         shutil.copyfile(Path(__file__).with_name(name), app / name)
 
     store = root / "whatsapp-bridge" / "store"
