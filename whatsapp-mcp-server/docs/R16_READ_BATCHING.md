@@ -123,8 +123,10 @@ pre-R16 `fcd52b9` with this change and no index:
 | `list_chats` | 1 (0 name) | 1 (0 name) |
 | `get_contact_chats` | 1 (0 name) | 1 (0 name) |
 
-Counts are deterministic for the synthetic fixture; the before path had no
-`message_type` argument, so the type row has no before value. The context row
+Counts are deterministic for the synthetic fixture. The parenthesized name
+count is for exact `SELECT name FROM chats` lookups only; total SELECTs
+include batched name lookups. The before path had no `message_type` argument,
+so the type row has no before value. The context row
 keeps the old per-target count as its before baseline and shows the bounded
 per-chat path after the change.
 
@@ -168,12 +170,13 @@ Outputs were byte-identical to the old path in every completed comparison. The
 skew rows show the scan cost of ranking a large chat; the old path multiplied
 that scan by the target count and hit the progress-handler deadline at 20
 targets. The temp-store tables are per-connection and read-only with respect
-to the app database. The 50-chat and 100,000-ranked-row caps bound temp-store
-size; pages above either cap, or containing legacy NULL message IDs, fall back
-to the original path. The preflight count adds one SELECT, so a batched page
-issues at most four SELECTs; the fourth is the sender-name batch, when present. The insert is limited to `cap + 1` and its rowcount is rechecked
-so concurrent growth between the preflight count and ranking also falls back
-instead of silently truncating output.
+to the app database. The 50-chat and 100,000-ranked-row caps bound materialized
+chat and rank entries, not the cost of scanning or sorting. Pages above either
+cap, or containing legacy NULL message IDs, fall back to the original path.
+An eligible page without target fallbacks issues three SELECTs plus sender-name
+lookups (one batch on the reference fixture). The insert is limited to `cap + 1`
+and its rowcount is rechecked so concurrent growth between the preflight count
+and ranking also falls back instead of silently truncating output.
 
 ### Query plans
 
