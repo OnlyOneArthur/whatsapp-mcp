@@ -234,10 +234,13 @@ func extractTextContent(msg *waProto.Message) string {
 	return ""
 }
 
-// SendMessageResponse represents the response for the send message API
+// SendMessageResponse represents the response for the send message API.
+// MessageID is the SDK message id of a confirmed send; it is omitted on
+// failure and when the SDK returns no id.
 type SendMessageResponse struct {
-	Success bool   `json:"success"`
-	Message string `json:"message"`
+	Success   bool   `json:"success"`
+	Message   string `json:"message"`
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // SendMessageRequest represents the request body for the send message API
@@ -254,22 +257,54 @@ type ReactionRequest struct {
 	Emoji     string `json:"emoji"`
 }
 
+// sendTextFunc is the text transport the REST layer depends on. A confirmed
+// send returns the SDK message id so the caller can address the message later.
+type sendTextFunc func(context.Context, string, string) (bool, string, string)
+
+// sendMessageFunc is the SDK send call, narrowed to what this process uses so
+// the success path can be exercised without a socket.
+type sendMessageFunc func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+
 // Function to send a WhatsApp message
-func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipientJID types.JID, message string, lifecycle *slog.Logger) (bool, string) {
+func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, recipientJID types.JID, message string, lifecycle *slog.Logger) (bool, string, string) {
 	if !client.IsConnected() {
 		emitSendFailure(lifecycle, whatsmeow.ErrNotConnected)
-		return false, "Not connected to WhatsApp"
+		return false, "Not connected to WhatsApp", ""
 	}
 
 	msg := &waProto.Message{Conversation: proto.String(message)}
+	return deliverTextMessage(ctx, client.SendMessage, messageStore, own, recipientJID, message, msg, lifecycle)
+}
 
-	// Send message
-	if _, err := client.SendMessage(ctx, recipientJID, msg); err != nil {
+// deliverTextMessage confirms one text send and mirrors the result locally.
+// The SDK is the source of truth for both the id and the send time; a local
+// write failure is recorded but never turns a delivered message into an error.
+func deliverTextMessage(ctx context.Context, send sendMessageFunc, messageStore *MessageStore, own *accountIdentity, recipientJID types.JID, text string, msg *waProto.Message, lifecycle *slog.Logger) (bool, string, string) {
+	resp, err := send(ctx, recipientJID, msg)
+	if err != nil {
 		emitSendFailure(lifecycle, err)
-		return false, "WhatsApp send failed; delivery may be unknown"
+		return false, "WhatsApp send failed; delivery may be unknown", ""
 	}
 
-	return true, "Message sent"
+	messageID := string(resp.ID)
+	if messageID == "" || messageStore == nil {
+		return true, "Message sent", ""
+	}
+	sentAt := resp.Timestamp
+	if sentAt.IsZero() {
+		sentAt = time.Now().UTC()
+	}
+	// Own-sender resolution mirrors authorFromLiveMessage: the echoed message
+	// must land on the same (id, chat_jid) row with the same sender.
+	sender := authorJID(types.JID{})
+	if own != nil {
+		sender = authorJID(own.Own(recipientJID))
+	}
+	if err := messageStore.StoreMessage(ctx, messageID, recipientJID.ToNonAD().String(), "", sender, text, sentAt, true,
+		"", "", "", nil, nil, nil, 0); err != nil {
+		emitStoreFailure(lifecycle)
+	}
+	return true, "Message sent", messageID
 }
 
 // Extract media info from a message
@@ -392,7 +427,7 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 
 // registerRESTRoutesWithReactions registers the loopback surface. Reactions
 // need an explicit transport, so a nil service leaves /api/react closed.
-func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText func(context.Context, string, string) (bool, string), reactions *reactionService) {
+func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService) {
 	token := os.Getenv("WHATSAPP_MCP_BRIDGE_TOKEN")
 	_, tokenErr := hex.DecodeString(token)
 	auth := []byte("Bearer " + token)
@@ -461,12 +496,12 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText func(context.C
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		success, message := sendText(ctx, req.Recipient, req.Message)
+		success, message, messageID := sendText(ctx, req.Recipient, req.Message)
 		w.Header().Set("Content-Type", "application/json")
 		if !success {
 			w.WriteHeader(http.StatusBadGateway)
 		}
-		json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
+		json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message, MessageID: messageID})
 	}))
 	mux.HandleFunc("/api/react", protect(func(w http.ResponseWriter, r *http.Request) {
 		if reactions == nil {
@@ -739,12 +774,12 @@ func main() {
 		return
 	}
 
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text string) (bool, string) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text string) (bool, string, string) {
 		jid, err := types.ParseJID(recipient)
 		if err != nil {
-			return false, "Invalid recipient JID"
+			return false, "Invalid recipient JID", ""
 		}
-		return sendWhatsAppMessage(ctx, client, jid, text, lifecycle)
+		return sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, lifecycle)
 	}, reactionServiceFor(client, messageStore))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()

@@ -1000,3 +1000,93 @@ class ReactionSendTests(unittest.TestCase):
             (False, "Bridge request failed; delivery may be unknown"),
         )
         assert self.client.post.call_count == 1
+
+
+class TextSendTests(unittest.TestCase):
+    """The bridge message id is surfaced only when it is a bounded token."""
+
+    TOKEN = "0123456789abcdef" * 4
+    RECIPIENT = "100@g.us"
+    MESSAGE_ID = "3EB0C0FFEE1A2B3C4D5E6F"
+
+    def setUp(self):
+        self._env = patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_BRIDGE_TOKEN": self.TOKEN,
+                "WHATSAPP_MCP_ENABLE_TEXT_SEND": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 100 ",
+            },
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self._session_patch = patch("requests.Session", autospec=True)
+        self.session = self._session_patch.start()
+        self.addCleanup(self._session_patch.stop)
+        self.client = self.session.return_value.__enter__.return_value
+        self.client.post.return_value.status_code = 200
+        self.client.post.return_value.json.return_value = {"success": True}
+
+    def send(self, payload):
+        self.client.post.return_value.json.return_value = payload
+        return whatsapp.send_message(self.RECIPIENT, "Fixture")
+
+    def test_success_surfaces_the_bridge_message_id(self):
+        self.assertEqual(
+            self.send({"success": True, "message": "Message sent", "message_id": self.MESSAGE_ID}),
+            (True, "Message sent", self.MESSAGE_ID),
+        )
+
+    def test_absent_or_untrusted_ids_are_omitted(self):
+        for payload in (
+            {"success": True},
+            {"success": True, "message_id": None},
+            {"success": True, "message_id": ""},
+            {"success": True, "message_id": "   "},
+            {"success": True, "message_id": 5},
+            {"success": True, "message_id": ["3EB0"]},
+            {"success": True, "message_id": "3EB0\x00C0FFEE"},
+            {"success": True, "message_id": "3EB0 C0FFEE"},
+            {"success": True, "message_id": "x" * 129},
+            {"success": True, "message_id": self.MESSAGE_ID * 10},
+        ):
+            with self.subTest(payload=str(payload)[:40]):
+                self.assertEqual(self.send(payload), (True, "Message sent", None))
+
+    def test_maximum_length_id_is_accepted(self):
+        bounded = "A" * 128
+        self.assertEqual(self.send({"success": True, "message_id": bounded}), (True, "Message sent", bounded))
+
+    def test_failures_never_surface_an_id(self):
+        self.assertEqual(
+            self.send({"success": False, "message_id": self.MESSAGE_ID}),
+            (False, "Bridge did not confirm the send; delivery may be unknown", None),
+        )
+        self.client.post.return_value.status_code = 502
+        self.assertEqual(
+            self.send({"success": True, "message_id": self.MESSAGE_ID}),
+            (False, "Bridge failed to confirm delivery (HTTP 502); delivery may be unknown", None),
+        )
+
+    def test_tool_result_keeps_the_legacy_shape_without_an_id(self):
+        import main
+
+        self.assertEqual(
+            main.send_message(self.RECIPIENT, "Fixture"),
+            {"success": True, "message": "Message sent"},
+        )
+        self.assertNotIn("message_id", main.send_message(self.RECIPIENT, "Fixture"))
+
+    def test_tool_result_adds_message_id_only_when_bounded(self):
+        import main
+
+        self.client.post.return_value.json.return_value = {"success": True, "message_id": self.MESSAGE_ID}
+        self.assertEqual(
+            main.send_message(self.RECIPIENT, "Fixture"),
+            {"success": True, "message": "Message sent", "message_id": self.MESSAGE_ID},
+        )
+        self.client.post.return_value.json.return_value = {"success": True, "message_id": "bad\x1fid"}
+        self.assertEqual(
+            main.send_message(self.RECIPIENT, "Fixture"),
+            {"success": True, "message": "Message sent"},
+        )

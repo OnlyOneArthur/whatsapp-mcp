@@ -23,6 +23,7 @@ const (
 	eventShutdownRequested  = "shutdown_requested"
 	eventShutdownIncomplete = "shutdown_incomplete"
 	eventSendFailed         = "send_failed"
+	eventStoreFailed        = "store_failed"
 	eventStreamReplaced     = "stream_replaced"
 	eventLoggedOut          = "logged_out"
 )
@@ -38,6 +39,7 @@ const (
 	reasonScanDeadline  = "scan_deadline"
 	reasonCancelled     = "cancelled"
 	reasonConnectError  = "connect_error"
+	reasonStoreError    = "store_error"
 	reasonUnknown       = "unknown"
 )
 
@@ -97,6 +99,16 @@ func emitSendFailure(logger *slog.Logger, err error) {
 		return
 	}
 	logger.Error(eventSendFailed, "reason", sendFailureReason(err))
+}
+
+// emitStoreFailure records that a delivered message could not be written to
+// the local store. The send itself already succeeded, so this event never
+// changes the HTTP result; it carries no body, JID or driver text.
+func emitStoreFailure(logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	logger.Warn(eventStoreFailed, "reason", reasonStoreError)
 }
 
 // sendFailureReason classifies a send failure into an allowlisted code. It

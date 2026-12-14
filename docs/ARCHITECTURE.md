@@ -24,7 +24,7 @@ WhatsApp linked-device service
 
 | Component | Responsibility and contract today |
 | --- | --- |
-| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs; `/api/download` denies all requests after authentication. |
+| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs and answers a confirmed send with the SDK `message_id`, mirroring the sent text into `messages.db` so the row is readable before the echo; `/api/download` denies all requests after authentication. |
 | WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
 | App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, and media metadata. `PRAGMA user_version = 1` marks the existing layout without rewriting legacy rows. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched. |
 | [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media tools deny without accessing files, FFmpeg, or HTTP. |
@@ -85,8 +85,10 @@ QR data. `pairing_succeeded` records the QR result, not authenticated readiness.
 Text send failures emit `send_failed` with a fixed reason (`not_connected`,
 `not_logged_in`, `recipient_not_on_whatsapp`, `send_timeout`, `iq_timeout`,
 `cancelled`, `unknown`) before the HTTP 502; the SDK error is classified and
-discarded. A noninteractive QR warning can also appear on stderr; it is plain
-text.
+discarded. A delivered message that could not be mirrored locally emits
+`store_failed` with reason `store_error`; that write happens after delivery, so
+the record never changes the HTTP result and carries no body, id or chat JID.
+A noninteractive QR warning can also appear on stderr; it is plain text.
 
 Two terminal socket events get opposite treatment. A `stream:error` replacement
 means another process connected with the same keys: the SDK suppresses reconnect
