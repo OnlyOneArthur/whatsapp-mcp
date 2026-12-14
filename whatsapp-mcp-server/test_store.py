@@ -1180,4 +1180,3 @@ class SendReplyTargetTests(unittest.TestCase):
             (True, "Message sent", "3EB0QUOTEDID"),
         )
         assert self.client.post.call_args.kwargs["json"]["reply_to_message_id"] == self.REPLY
-

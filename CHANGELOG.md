@@ -8,24 +8,24 @@ WhatsApp or Meta.
 
 ### Added
 
-- `send_message` now returns the bridge `message_id` for a confirmed send, and
-  the bridge mirrors that text into `messages.db` so a sent message is readable
-  before WhatsApp echoes it back. Failures keep the previous `success`/`message`
-  contract with a null `message_id`; a local mirror write that fails after
-  delivery emits a redacted `store_failed` record instead of changing the
-  result.
-- Inbound `ProtocolMessage` edits and revokes now update the stored row in
-  place: an edit replaces the text, a revoke replaces it with
-  `[Message deleted]`, and rows are never deleted. The target must match the
-  event's chat and author; the embedded `Key.RemoteJID` is ignored, unresolved
-  senders never match, and non-author revokes are refused because no
-  authoritative group-admin state is stored locally. No schema change.
 - Optional quoted text replies: `POST /api/send` and `send_message` accept
   `reply_to_message_id`, naming one message already stored in the recipient
   chat. The bridge reads the quoted author and text from the store, refuses
   cross-chat or non-canonical targets (`404`/`409`), and sends a single
   `ExtendedTextMessage`. No new tool, environment variable, schema change, or
   dependency. Client rendering is offline-verified only.
+- Inbound `ProtocolMessage` edits and revokes now update the stored row in
+  place: an edit replaces the text, a revoke replaces it with
+  `[Message deleted]`, and rows are never deleted. The target must match the
+  event's chat and author; the embedded `Key.RemoteJID` is ignored, unresolved
+  senders never match, and non-author revokes are refused because no
+  authoritative group-admin state is stored locally. No schema change.
+- `send_message` now returns the bridge `message_id` for a confirmed send, and
+  the bridge mirrors that text into `messages.db` so a sent message is readable
+  before WhatsApp echoes it back. Failures keep the previous `success`/`message`
+  contract with a null `message_id`; a local mirror write that fails after
+  delivery emits a redacted `store_failed` record instead of changing the
+  result.
 - Contributor and security policies, environment example, and issue and
   pull-request templates.
 - Synthetic fixture coverage for storage, migration, authentication, and
@@ -51,8 +51,8 @@ WhatsApp or Meta.
 
 - Read-only operation is the default. Text sending is opt-in and requires a
   bridge token plus an exact recipient allowlist.
-- The Go bridge binds to loopback and requires bearer authentication on both
-  HTTP routes.
+- The Go bridge binds to loopback and requires bearer authentication on all
+  authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`).
 - File, audio, and download operations are disabled.
 - Message reads use deterministic ordering, UTC date filters, and batched
   sender-name lookups. Duplicate message IDs require a chat JID for
