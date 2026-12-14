@@ -11,6 +11,11 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"go.mau.fi/whatsmeow"
+	waProto "go.mau.fi/whatsmeow/binary/proto"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 )
 
 const (
@@ -304,5 +309,91 @@ func TestQuotedSendStillEmitsSendFailed(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `"msg":"send_failed"`) {
 		t.Fatalf("log = %s, want a send_failed log record", buf.String())
+	}
+}
+
+// TestQuotedReplyMirrorsThenEditAndRevokeApply is the Wave 2 cross-slice
+// proof: one quoted send over the real route returns the SDK id, mirrors the
+// sent text as an own row, and the same row then accepts an edit and a revoke
+// from the account that sent it.
+func TestQuotedReplyMirrorsThenEditAndRevokeApply(t *testing.T) {
+	store := replyFixtureStore(t)
+	own := fixtureOwnPN(t)
+	const sentID = "3EB0INTEGRATION0001"
+	seedReplyTarget(t, store, replyTargetID, replyChat, replyAuthor, replyQuotedText, false)
+
+	var sentProto *waProto.Message
+	deliveries := 0
+	fakeSend := func(_ context.Context, _ types.JID, msg *waProto.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		deliveries++
+		sentProto = msg
+		return fixtureSendResponse(sentID, "2026-12-14T17:22:40+08:00"), nil
+	}
+
+	// Mirrors the production closure in main(): parse, look up, build, deliver.
+	mux := sendRoute(t, func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
+		jid, err := types.ParseJID(recipient)
+		if err != nil {
+			return false, "Invalid recipient JID", "", nil
+		}
+		reply, err := store.lookupReplyTarget(ctx, recipient, replyToMessageID)
+		if err != nil {
+			return false, "Reply target rejected", "", err
+		}
+		msg := buildTextMessage(text, reply)
+		ok, status, messageID := deliverTextMessage(ctx, fakeSend, store, own, jid, text, msg, nil)
+		return ok, status, messageID, nil
+	})
+
+	res := postJSON(t, mux, `{"recipient":"`+replyChat+`","message":"answer","reply_to_message_id":"`+replyTargetID+`"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", res.Code, strings.TrimSpace(res.Body.String()))
+	}
+	var response SendMessageResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
+		t.Fatalf("response: %v", err)
+	}
+	if !response.Success || response.MessageID != sentID {
+		t.Fatalf("response = (%v, %q), want the confirmed send id %q", response.Success, response.MessageID, sentID)
+	}
+	if deliveries != 1 {
+		t.Fatalf("deliveries = %d, want 1", deliveries)
+	}
+
+	context := sentProto.GetExtendedTextMessage().GetContextInfo()
+	if got := context.GetStanzaID(); got != replyTargetID {
+		t.Fatalf("stanza id = %q, want %q", got, replyTargetID)
+	}
+	if got := context.GetParticipant(); got != replyAuthor {
+		t.Fatalf("quoted participant = %q, want the stored author %q", got, replyAuthor)
+	}
+	if got := context.GetQuotedMessage().GetConversation(); got != replyQuotedText {
+		t.Fatalf("quoted text = %q, want the stored content %q", got, replyQuotedText)
+	}
+
+	content, sender, isFromMe, _, _, _, rows := rowContent(t, store, sentID, replyChat)
+	if rows != 1 || !isFromMe || content != "answer" || sender != fixtureOwnerPN+"@s.whatsapp.net" {
+		t.Fatalf("mirrored row = (%d rows, %q, %q, fromMe=%v), want the own sent text", rows, sender, content, isFromMe)
+	}
+
+	ownPN := fixtureOwnerPN + "@s.whatsapp.net"
+	edit := liveEvent(replyChat, ownPN, "EDITSTANZAINTEG01", true,
+		&waE2E.Message{ProtocolMessage: editEnvelope(sentID, replyChat, "answer edited")}, nil)
+	if changed, err := applyProtocolMessage(t.Context(), store, own, edit); err != nil || !changed {
+		t.Fatalf("edit apply = (%v, %v), want the mirrored row updated", changed, err)
+	}
+	content, sender, isFromMe, _, _, _, rows = rowContent(t, store, sentID, replyChat)
+	if rows != 1 || content != "answer edited" || !isFromMe || sender != ownPN {
+		t.Fatalf("edited row = (%d rows, %q, %q, fromMe=%v), want the edit in place", rows, content, sender, isFromMe)
+	}
+
+	revoke := liveEvent(replyChat, ownPN, "REVOKESTANZAINTEG01", true,
+		&waE2E.Message{ProtocolMessage: revokeEnvelope(sentID, replyChat)}, nil)
+	if changed, err := applyProtocolMessage(t.Context(), store, own, revoke); err != nil || !changed {
+		t.Fatalf("revoke apply = (%v, %v), want the row replaced in place", changed, err)
+	}
+	content, sender, isFromMe, _, _, _, rows = rowContent(t, store, sentID, replyChat)
+	if rows != 1 || content != revokePlaceholder || !isFromMe || sender != ownPN {
+		t.Fatalf("revoked row = (%d rows, %q, %q, fromMe=%v), want %q without deleting", rows, sender, content, isFromMe, revokePlaceholder)
 	}
 }
