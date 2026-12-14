@@ -291,3 +291,17 @@ func TestSendRouteReturnsMessageIDOnSuccessAndOmitsItOnFailure(t *testing.T) {
 		})
 	}
 }
+
+// TestSendWithoutStoreStillReturnsTheID keeps a confirmed id usable when the
+// bridge has no store to mirror into.
+func TestSendWithoutStoreStillReturnsTheID(t *testing.T) {
+	peer, _ := types.ParseJID(fixturePeerPN + "@s.whatsapp.net")
+	send := func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return fixtureSendResponse(fixtureSentID, "2026-12-14T17:22:40+08:00"), nil
+	}
+	ok, status, messageID := deliverTextMessage(t.Context(), send, nil, fixtureOwn(fixtureOwnerPN), peer, "hello",
+		&waProto.Message{Conversation: proto.String("hello")}, nil)
+	if !ok || status != "Message sent" || messageID != fixtureSentID {
+		t.Fatalf("send = (%v, %q, %q), want the confirmed id without a store", ok, status, messageID)
+	}
+}

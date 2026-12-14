@@ -287,8 +287,12 @@ func deliverTextMessage(ctx context.Context, send sendMessageFunc, messageStore 
 	}
 
 	messageID := string(resp.ID)
-	if messageID == "" || messageStore == nil {
+	if messageID == "" {
 		return true, "Message sent", ""
+	}
+	// No store means nothing to mirror; the confirmed id still belongs to the caller.
+	if messageStore == nil {
+		return true, "Message sent", messageID
 	}
 	sentAt := resp.Timestamp
 	if sentAt.IsZero() {
