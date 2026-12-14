@@ -156,6 +156,9 @@ func (store *MessageStore) StoreMessage(ctx context.Context, id, chatJID, chatNa
 	if id == "" || chatJID == "" || timestamp.IsZero() || (content == "" && mediaType == "") {
 		return nil
 	}
+	// Store one canonical instant: callers pass host-local times (history sync
+	// uses time.Unix), and the server both renders and filters on this text.
+	timestamp = timestamp.UTC()
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
