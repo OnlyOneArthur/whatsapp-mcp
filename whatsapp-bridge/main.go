@@ -247,6 +247,13 @@ type SendMessageRequest struct {
 	MediaPath string `json:"media_path,omitempty"`
 }
 
+// ReactionRequest names one persisted message target by exact chat and id.
+type ReactionRequest struct {
+	ChatJID   string `json:"chat_jid"`
+	MessageID string `json:"message_id"`
+	Emoji     string `json:"emoji"`
+}
+
 // Function to send a WhatsApp message
 func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipientJID types.JID, message string, lifecycle *slog.Logger) (bool, string) {
 	if !client.IsConnected() {
@@ -367,7 +374,25 @@ func newRESTServer(port int, mux *http.ServeMux) *http.Server {
 	}
 }
 
-func registerRESTRoutes(mux *http.ServeMux, sendText func(context.Context, string, string) (bool, string)) {
+// decodeBoundedJSON applies the same body bounds as the text send path.
+func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(dst)
+	if err == nil {
+		if trailing := decoder.Decode(new(json.RawMessage)); trailing != io.EOF {
+			err = trailing
+			if err == nil {
+				err = errors.New("multiple JSON values")
+			}
+		}
+	}
+	return err
+}
+
+// registerRESTRoutesWithReactions registers the loopback surface. Reactions
+// need an explicit transport, so a nil service leaves /api/react closed.
+func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText func(context.Context, string, string) (bool, string), reactions *reactionService) {
 	token := os.Getenv("WHATSAPP_MCP_BRIDGE_TOKEN")
 	_, tokenErr := hex.DecodeString(token)
 	auth := []byte("Bearer " + token)
@@ -437,6 +462,68 @@ func registerRESTRoutes(mux *http.ServeMux, sendText func(context.Context, strin
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		success, message := sendText(ctx, req.Recipient, req.Message)
+		w.Header().Set("Content-Type", "application/json")
+		if !success {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+		json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
+	}))
+	mux.HandleFunc("/api/react", protect(func(w http.ResponseWriter, r *http.Request) {
+		if reactions == nil {
+			http.Error(w, "Reactions are disabled", http.StatusForbidden)
+			return
+		}
+		policy := loadReactionPolicy()
+		if !policy.enabled {
+			http.Error(w, "Reactions are disabled", http.StatusForbidden)
+			return
+		}
+		var req ReactionRequest
+		if err := decodeBoundedJSON(w, r, &req); err != nil {
+			var oversized *http.MaxBytesError
+			if errors.As(err, &oversized) {
+				http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
+			} else {
+				http.Error(w, "Invalid request format", http.StatusBadRequest)
+			}
+			return
+		}
+		if err := policy.authorize(req.ChatJID); err != nil {
+			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
+			return
+		}
+		chat, err := types.ParseJID(req.ChatJID)
+		if err != nil || chat.String() != req.ChatJID {
+			http.Error(w, "Invalid chat JID", http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(req.MessageID) == "" {
+			http.Error(w, "Message id is required", http.StatusBadRequest)
+			return
+		}
+		if err := validReactionEmoji(req.Emoji); err != nil {
+			http.Error(w, "Invalid emoji", http.StatusBadRequest)
+			return
+		}
+		target, err := reactions.lookup(req.ChatJID, req.MessageID)
+		if errors.Is(err, errReactionTargetNotFound) {
+			http.Error(w, "Message target not found", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Message target lookup failed", http.StatusInternalServerError)
+			return
+		}
+		if _, err := buildReactionMessage(chat, target, req.MessageID, req.Emoji); errors.Is(err, errReactionTargetIneligible) {
+			http.Error(w, "Message target identity is not verified", http.StatusConflict)
+			return
+		} else if err != nil {
+			http.Error(w, "Invalid request format", http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		success, message := reactions.send(ctx, chat, req.MessageID, target, req.Emoji)
 		w.Header().Set("Content-Type", "application/json")
 		if !success {
 			w.WriteHeader(http.StatusBadGateway)
@@ -652,13 +739,13 @@ func main() {
 		return
 	}
 
-	registerRESTRoutes(mux, func(ctx context.Context, recipient, text string) (bool, string) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text string) (bool, string) {
 		jid, err := types.ParseJID(recipient)
 		if err != nil {
 			return false, "Invalid recipient JID"
 		}
 		return sendWhatsAppMessage(ctx, client, jid, text, lifecycle)
-	})
+	}, reactionServiceFor(client, messageStore))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
 }

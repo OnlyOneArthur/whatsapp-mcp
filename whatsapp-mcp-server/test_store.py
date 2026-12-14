@@ -888,3 +888,115 @@ class UtcTimestampAndMessageIdTests(StoreTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReactionSendTests(unittest.TestCase):
+    """Fail-closed validation and HTTP edge cases for whatsapp.send_reaction."""
+
+    TOKEN = "0123456789abcdef" * 4
+    CHAT = "100@g.us"
+    EMOJI = "\U0001F44D"
+
+    def setUp(self):
+        self._env = patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_BRIDGE_TOKEN": self.TOKEN,
+                "WHATSAPP_MCP_ENABLE_REACTION_SEND": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 100 ",
+            },
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self._session_patch = patch("requests.Session", autospec=True)
+        self.session = self._session_patch.start()
+        self.addCleanup(self._session_patch.stop)
+        self.client = self.session.return_value.__enter__.return_value
+        self.client.post.return_value.status_code = 200
+        self.client.post.return_value.json.return_value = {"success": True}
+
+    def test_disabled_by_default_without_bridge_calls(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_REACTION_SEND": ""}):
+            self.assertEqual(
+                whatsapp.send_reaction(self.CHAT, "MSG1", self.EMOJI),
+                (False, "Reactions are disabled"),
+            )
+        self.session.assert_not_called()
+
+    def test_recipient_must_be_exact_and_well_formed(self):
+        for chat in ("100", "100@s.whatsapp.net", "100@lid", "100@g.us ", " 100@g.us", "200@g.us", "100-1@g.us"):
+            with self.subTest(chat=chat):
+                self.assertEqual(
+                    whatsapp.send_reaction(chat, "MSG1", self.EMOJI),
+                    (False, "Recipient is not allowed"),
+                )
+        self.session.assert_not_called()
+
+    def test_missing_token_fails_before_http(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            self.assertEqual(
+                whatsapp.send_reaction(self.CHAT, "MSG1", self.EMOJI),
+                (False, "Bridge credential is not configured"),
+            )
+        self.session.assert_not_called()
+
+    def test_message_id_is_required(self):
+        for message_id in ("", "   "):
+            with self.subTest(message_id=message_id):
+                self.assertEqual(
+                    whatsapp.send_reaction(self.CHAT, message_id, self.EMOJI),
+                    (False, "Message id is required"),
+                )
+        self.session.assert_not_called()
+
+    def test_invalid_emoji_is_refused(self):
+        for emoji in ("", "   ", "\x00", "a\x1fb", "a" * 65, "\U0001F44D" * 17):
+            with self.subTest(emoji=emoji[:8], length=len(emoji.encode())):
+                self.assertEqual(
+                    whatsapp.send_reaction(self.CHAT, "MSG1", emoji),
+                    (False, "Invalid emoji"),
+                )
+        self.session.assert_not_called()
+
+    def test_success_posts_exactly_once(self):
+        self.assertEqual(
+            whatsapp.send_reaction(self.CHAT, " MSG1 ", self.EMOJI),
+            (True, "Reaction sent"),
+        )
+        self.client.post.assert_called_once_with(
+            "http://127.0.0.1:8080/api/react",
+            json={"chat_jid": self.CHAT, "message_id": "MSG1", "emoji": self.EMOJI},
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+            allow_redirects=False,
+            timeout=(3, 25),
+        )
+        self.assertIs(self.client.trust_env, False)
+
+    def test_unconfirmed_success_is_not_reported_as_sent(self):
+        self.client.post.return_value.json.return_value = {"success": False}
+        self.assertEqual(
+            whatsapp.send_reaction(self.CHAT, "MSG1", self.EMOJI),
+            (False, "Bridge did not confirm the reaction; delivery may be unknown"),
+        )
+
+    def test_target_errors_are_distinct(self):
+        for code, message in (
+            (404, "Message target not found"),
+            (409, "Message target identity is not verified"),
+            (400, "Bridge rejected the reaction (HTTP 400)"),
+            (403, "Bridge rejected the reaction (HTTP 403)"),
+            (502, "Bridge failed to confirm reaction (HTTP 502); delivery may be unknown"),
+        ):
+            with self.subTest(code=code):
+                self.client.post.return_value.status_code = code
+                self.assertEqual(whatsapp.send_reaction(self.CHAT, "MSG1", self.EMOJI), (False, message))
+
+    def test_request_failure_never_retries(self):
+        import requests
+
+        self.client.post.side_effect = requests.Timeout("fixture")
+        self.assertEqual(
+            whatsapp.send_reaction(self.CHAT, "MSG1", self.EMOJI),
+            (False, "Bridge request failed; delivery may be unknown"),
+        )
+        assert self.client.post.call_count == 1

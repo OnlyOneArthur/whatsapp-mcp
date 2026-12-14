@@ -17,7 +17,7 @@ import requests
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from whatsapp import send_message
+from whatsapp import send_message, send_reaction
 
 
 def check_read_only_store(root: Path) -> None:
@@ -120,6 +120,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         env={
             "WHATSAPP_MCP_BRIDGE_TOKEN": "",
             "WHATSAPP_MCP_ENABLE_TEXT_SEND": "",
+            "WHATSAPP_MCP_ENABLE_REACTION_SEND": "",
             "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "",
             "WHATSAPP_MCP_DATA_DIR": str(data_dir) if installed_python else "",
         },
@@ -145,6 +146,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "get_last_interaction": ({"jid"}, {"result"}),
             "get_message_context": ({"message_id"}, {"message", "before", "after"}),
             "send_message": ({"recipient", "message"}, {"success", "message"}),
+            "send_reaction": ({"chat_jid", "message_id", "emoji"}, {"success", "message"}),
             "send_file": ({"recipient", "media_path"}, {"success", "message"}),
             "send_audio_message": ({"recipient", "media_path"}, {"success", "message"}),
             "download_media": ({"message_id", "chat_jid"}, {"success", "message"}),
@@ -159,10 +161,11 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert set(tool.outputSchema["required"]) == outputs, name
             annotations = tool.annotations
             assert annotations is not None
-            assert annotations.readOnlyHint == (name != "send_message")
+            writes = {"send_message", "send_reaction"}
+            assert annotations.readOnlyHint == (name not in writes)
             assert annotations.destructiveHint is False
             assert annotations.idempotentHint == (name != "send_message")
-            assert annotations.openWorldHint == (name == "send_message")
+            assert annotations.openWorldHint == (name in writes)
         for name, field, schema in (
             ("search_contacts", "query", {"type": "string", "maxLength": 512}),
             ("list_messages", "limit", {"type": "integer", "minimum": 1, "maximum": 50}),
@@ -170,6 +173,8 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("get_contact_chats", "jid", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("get_message_context", "before", {"type": "integer", "minimum": 0, "maximum": 5}),
             ("send_message", "message", {"type": "string", "minLength": 1, "maxLength": 4096}),
+            ("send_reaction", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
+            ("send_reaction", "emoji", {"type": "string", "minLength": 1, "maxLength": 64}),
             ("send_file", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("send_audio_message", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("download_media", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
@@ -264,6 +269,8 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         for name, arguments in (
             ("unregistered_tool", {}),
             ("send_file", {"recipient": "100@g.us", "media_path": "x" * 4097}),
+            ("send_reaction", {"chat_jid": "100@g.us", "message_id": "x" * 129, "emoji": "\U0001F44D"}),
+            ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "a" * 65}),
             ("download_media", {"message_id": "x" * 129, "chat_jid": "100@g.us"}),
             ("list_messages", {"limit": -1}),
             ("list_messages", {"message_type": "sticker"}),
@@ -276,6 +283,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert invalid.isError, (name, invalid.content)
         for name, arguments, message in (
             ("send_message", {"recipient": "100@g.us", "message": "Fixture"}, "Text sending is disabled"),
+            ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"}, "Reactions are disabled"),
             ("send_file", {"recipient": "100@g.us", "media_path": "fixture.png"}, "Media is disabled"),
             ("send_audio_message", {"recipient": "100@g.us", "media_path": "fixture.wav"}, "Media is disabled"),
             ("download_media", {"message_id": "fixture-message", "chat_jid": "100@g.us"}, "Media is disabled"),
@@ -318,11 +326,17 @@ import runpy
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-marker = Path('send.fixture')
 def send(self, url, **kwargs):
     assert self.trust_env is False
-    assert url == 'http://127.0.0.1:8080/api/send'
-    assert kwargs['json'] == {'recipient': '100@g.us', 'message': 'Fixture'}
+    if url == 'http://127.0.0.1:8080/api/send':
+        assert kwargs['json'] == {'recipient': '100@g.us', 'message': 'Fixture'}
+        marker = Path('send.fixture')
+    else:
+        assert url == 'http://127.0.0.1:8080/api/react'
+        assert kwargs['json'] == {
+            'chat_jid': '100@g.us', 'message_id': 'fixture-message', 'emoji': '\U0001F44D',
+        }
+        marker = Path('react.fixture')
     assert not marker.exists()
     marker.touch()
     return Mock(status_code=200, json=Mock(return_value={'success': True}))
@@ -336,6 +350,7 @@ with patch('requests.Session.post', send), patch(
         env={
             "WHATSAPP_MCP_BRIDGE_TOKEN": "0123456789abcdef" * 4,
             "WHATSAPP_MCP_ENABLE_TEXT_SEND": "1",
+            "WHATSAPP_MCP_ENABLE_REACTION_SEND": "1",
             "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "100@g.us",
             "WHATSAPP_MCP_DATA_DIR": "",
         },
@@ -355,6 +370,17 @@ with patch('requests.Session.post', send), patch(
         permitted = await session.call_tool("send_message", {"recipient": "100@g.us", "message": "Fixture"})
         assert not permitted.isError and permitted.structuredContent == {"success": True, "message": "Message sent"}
         assert marker.exists()
+        forbidden_reaction = await session.call_tool(
+            "send_reaction", {"chat_jid": "200@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"},
+        )
+        assert forbidden_reaction.structuredContent == {"success": False, "message": "Recipient is not allowed"}
+        assert not (app / "react.fixture").exists()
+        permitted_reaction = await session.call_tool(
+            "send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"},
+        )
+        assert not permitted_reaction.isError
+        assert permitted_reaction.structuredContent == {"success": True, "message": "Reaction sent"}
+        assert (app / "react.fixture").exists()
 
 
 def check_text_send_policy() -> None:
@@ -391,8 +417,54 @@ def check_text_send_policy() -> None:
         assert client.post.call_count == 3
 
 
+def check_reaction_send_policy() -> None:
+    fixture_token = "0123456789abcdef" * 4
+    env = {
+        "WHATSAPP_MCP_BRIDGE_TOKEN": fixture_token,
+        "WHATSAPP_MCP_ENABLE_REACTION_SEND": "1",
+        "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 100 ",
+    }
+    with patch.dict(os.environ, env), patch("requests.Session", autospec=True) as session:
+        assert send_reaction("100", "MSG1", "\U0001F44D") == (False, "Recipient is not allowed")
+        assert send_reaction("200@g.us", "MSG1", "\U0001F44D") == (False, "Recipient is not allowed")
+        assert send_reaction("100@g.us", "  ", "\U0001F44D") == (False, "Message id is required")
+        for emoji in ("", "   ", "\x00", "a\x1fb", "a" * 65, "\U0001F44D" * 17):
+            assert send_reaction("100@g.us", "MSG1", emoji) == (False, "Invalid emoji")
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            assert send_reaction("100@g.us", "MSG1", "\U0001F44D") == (False, "Bridge credential is not configured")
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_REACTION_SEND": "0"}):
+            assert send_reaction("100@g.us", "MSG1", "\U0001F44D") == (False, "Reactions are disabled")
+        session.assert_not_called()
+        client = session.return_value.__enter__.return_value
+        client.post.return_value.status_code = 200
+        client.post.return_value.json.return_value = {"success": True}
+        assert send_reaction("100@g.us", "MSG1", "\U0001F44D") == (True, "Reaction sent")
+        assert client.trust_env is False
+        client.post.assert_called_once_with(
+            "http://127.0.0.1:8080/api/react",
+            json={"chat_jid": "100@g.us", "message_id": "MSG1", "emoji": "\U0001F44D"},
+            headers={"Authorization": f"Bearer {fixture_token}"},
+            allow_redirects=False,
+            timeout=(3, 25),
+        )
+        for code, message in (
+            (404, "Message target not found"),
+            (409, "Message target identity is not verified"),
+            (403, "Bridge rejected the reaction (HTTP 403)"),
+            (502, "Bridge failed to confirm reaction (HTTP 502); delivery may be unknown"),
+        ):
+            client.post.return_value.status_code = code
+            assert send_reaction("100@g.us", "MSG1", "\U0001F44D") == (False, message)
+        client.post.side_effect = requests.Timeout("fixture")
+        assert send_reaction("100@g.us", "MSG1", "\U0001F44D") == (
+            False, "Bridge request failed; delivery may be unknown",
+        )
+        assert client.post.call_count == 6  # One attempt each; never a retry.
+
+
 async def main(installed_python: Path | None = None) -> None:
     check_text_send_policy()
+    check_reaction_send_policy()
     with TemporaryDirectory(prefix="whatsapp-mcp-smoke-") as directory:
         app = create_fixture(Path(directory))
         await check_enabled_stdio_policy(app)

@@ -2,6 +2,7 @@ import logging
 import os.path
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1234,6 +1235,65 @@ def send_message(recipient: str, message: str) -> tuple[bool, str]:
     if isinstance(result, dict) and result.get("success") is True:
         return True, "Message sent"
     return False, "Bridge did not confirm the send; delivery may be unknown"
+
+_REACTION_CHAT_JID = re.compile(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)")
+_REACTION_MAX_EMOJI_BYTES = 64
+
+
+def _valid_reaction_emoji(emoji: str) -> bool:
+    # Removal semantics are unproven against a live account, so blank input is
+    # refused rather than guessed. Bounded bytes keep the request frame small.
+    if not emoji.strip():
+        return False
+    if len(emoji.encode("utf-8")) > _REACTION_MAX_EMOJI_BYTES:
+        return False
+    return not any(unicodedata.category(char).startswith("C") for char in emoji)
+
+
+def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str]:
+    if os.getenv("WHATSAPP_MCP_ENABLE_REACTION_SEND") != "1":
+        return False, "Reactions are disabled"
+    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
+    if not _REACTION_CHAT_JID.fullmatch(chat_jid) or not any(
+        chat_jid == entry.strip() for entry in allowed
+    ):
+        return False, "Recipient is not allowed"
+    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+        return False, "Bridge credential is not configured"
+    target_id = message_id.strip()
+    if not target_id:
+        return False, "Message id is required"
+    if not _valid_reaction_emoji(emoji):
+        return False, "Invalid emoji"
+
+    try:
+        with requests.Session() as session:
+            session.trust_env = False  # The loopback credential must not go through a proxy.
+            response = session.post(
+                f"{WHATSAPP_API_BASE_URL}/react",
+                json={"chat_jid": chat_jid, "message_id": target_id, "emoji": emoji},
+                headers={"Authorization": f"Bearer {token}"},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+    except requests.RequestException:
+        return False, "Bridge request failed; delivery may be unknown"
+    if response.status_code == 404:
+        return False, "Message target not found"
+    if response.status_code == 409:
+        return False, "Message target identity is not verified"
+    if 400 <= response.status_code < 500:
+        return False, f"Bridge rejected the reaction (HTTP {response.status_code})"
+    if response.status_code != 200:
+        return False, f"Bridge failed to confirm reaction (HTTP {response.status_code}); delivery may be unknown"
+    try:
+        result = response.json()
+    except ValueError:
+        return False, "Invalid bridge response; delivery may be unknown"
+    if isinstance(result, dict) and result.get("success") is True:
+        return True, "Reaction sent"
+    return False, "Bridge did not confirm the reaction; delivery may be unknown"
 
 def send_file(recipient: str, media_path: str) -> tuple[bool, str]:
     return False, "Media is disabled"

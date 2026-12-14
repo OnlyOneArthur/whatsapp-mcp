@@ -1,0 +1,191 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"go.mau.fi/whatsmeow"
+	waCommon "go.mau.fi/whatsmeow/proto/waCommon"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
+)
+
+// Reactions are outbound-only for now: inbound ReactionMessage events carry no
+// text or media and are still skipped by extractTextContent (main.go:243-256).
+const maxReactionBytes = 64
+
+// ReactionTarget is the persisted identity of the message being reacted to.
+// The zero value is deliberately not eligible: a caller must obtain it from the
+// store so that no identity is inferred from the request or the emoji.
+type ReactionTarget struct {
+	Sender   string
+	IsFromMe bool
+}
+
+var (
+	errReactionTargetNotFound   = errors.New("message target not found")
+	errReactionTargetIneligible = errors.New("reaction target is not eligible")
+)
+
+// reactionAuthorJID accepts only namespace-explicit, device-free authors that
+// the identity slice can persist. Bare numbers, :device suffixes and unknown
+// sentinels are never converted or matched against another namespace.
+var reactionAuthorJID = regexp.MustCompile(`^[0-9]+@(?:s\.whatsapp\.net|lid)$`)
+
+// reactionPolicy is the pure authorization decision for one reaction request.
+// It reuses the single text allowlist: there is no second list that could be
+// broader than the one operators already review.
+type reactionPolicy struct {
+	enabled bool
+	allowed map[string]bool
+}
+
+func loadReactionPolicy() reactionPolicy {
+	policy := reactionPolicy{
+		enabled: os.Getenv("WHATSAPP_MCP_ENABLE_REACTION_SEND") == "1",
+		allowed: make(map[string]bool),
+	}
+	for _, entry := range strings.Split(os.Getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS"), ",") {
+		jid := strings.TrimSpace(entry)
+		if textRecipientJID.MatchString(jid) {
+			policy.allowed[jid] = true
+		}
+	}
+	return policy
+}
+
+func (p reactionPolicy) authorize(chatJID string) error {
+	if !p.enabled {
+		return errors.New("reactions are disabled")
+	}
+	if !textRecipientJID.MatchString(chatJID) || !p.allowed[chatJID] {
+		return errors.New("recipient is not allowed")
+	}
+	return nil
+}
+
+// validReactionEmoji keeps the request bounded and rejects removal semantics:
+// whether an empty text deletes a reaction has not been proven against a live
+// account, so empty input is refused instead of guessed.
+func validReactionEmoji(emoji string) error {
+	if !utf8.ValidString(emoji) {
+		return errors.New("emoji must be valid UTF-8")
+	}
+	if strings.TrimSpace(emoji) == "" {
+		return errors.New("emoji is required")
+	}
+	if len(emoji) > maxReactionBytes {
+		return errors.New("emoji is too long")
+	}
+	for _, r := range emoji {
+		if unicode.IsControl(r) {
+			return errors.New("emoji must not contain control characters")
+		}
+	}
+	return nil
+}
+
+// buildReactionMessage mirrors the pinned SDK key shape (send.go:511-527) but
+// takes every identity value explicitly: FromMe comes from the stored row, never
+// from a sender comparison, and Participant is only set for incoming group
+// messages whose author is a canonical, stored JID.
+func buildReactionMessage(chat types.JID, target ReactionTarget, messageID, emoji string) (*waE2E.Message, error) {
+	if chat.User == "" {
+		return nil, errors.New("chat jid is required")
+	}
+	if messageID == "" {
+		return nil, errors.New("message id is required")
+	}
+	if err := validReactionEmoji(emoji); err != nil {
+		return nil, err
+	}
+
+	key := &waCommon.MessageKey{
+		RemoteJID: proto.String(chat.String()),
+		FromMe:    proto.Bool(target.IsFromMe),
+		ID:        proto.String(messageID),
+	}
+	switch chat.Server {
+	case types.DefaultUserServer:
+		// Direct-chat keys never carry Participant.
+	case types.GroupServer:
+		if !target.IsFromMe {
+			if !reactionAuthorJID.MatchString(target.Sender) {
+				return nil, fmt.Errorf("%w: target author identity is not verified", errReactionTargetIneligible)
+			}
+			key.Participant = proto.String(target.Sender)
+		}
+	default:
+		return nil, fmt.Errorf("%w: reactions are not supported in %q chats", errReactionTargetIneligible, chat.Server)
+	}
+
+	return &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{
+		Key:               key,
+		Text:              proto.String(emoji),
+		SenderTimestampMS: proto.Int64(time.Now().UnixMilli()),
+	}}, nil
+}
+
+// GetReactionTarget reads the persisted identity for one exact (chat, message)
+// pair. A miss is reported distinctly so the REST layer can refuse without
+// falling back to another chat or a guessed author.
+func (store *MessageStore) GetReactionTarget(chatJID, messageID string) (ReactionTarget, error) {
+	var target ReactionTarget
+	err := store.db.QueryRow(
+		"SELECT sender, is_from_me FROM messages WHERE chat_jid = ? AND id = ?",
+		chatJID, messageID,
+	).Scan(&target.Sender, &target.IsFromMe)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReactionTarget{}, errReactionTargetNotFound
+	}
+	if err != nil {
+		return ReactionTarget{}, err
+	}
+	return target, nil
+}
+
+// reactionService is the transport seam. send is faked in tests; production
+// wiring must wrap it with the lifecycle readiness/work tracking from R08 so a
+// reaction is refused while the session is not ready.
+type reactionService struct {
+	lookup func(chatJID, messageID string) (ReactionTarget, error)
+	send   func(ctx context.Context, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string)
+}
+
+// reactionServiceFor binds the persisted target lookup to the live transport.
+// Keeping the composition here means the store and the client cannot be wired
+// to different services.
+func reactionServiceFor(client *whatsmeow.Client, messageStore *MessageStore) *reactionService {
+	return &reactionService{
+		lookup: messageStore.GetReactionTarget,
+		send: func(ctx context.Context, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string) {
+			return sendWhatsAppReaction(ctx, client, chat, messageID, target, emoji)
+		},
+	}
+}
+
+// sendWhatsAppReaction sends exactly one reaction. It never retries: a failed
+// SendMessage may already have been delivered, so the caller is told delivery is
+// unknown rather than risking a duplicate under a fresh request.
+func sendWhatsAppReaction(ctx context.Context, client *whatsmeow.Client, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string) {
+	if client == nil || !client.IsConnected() {
+		return false, "Not connected to WhatsApp"
+	}
+	message, err := buildReactionMessage(chat, target, messageID, emoji)
+	if err != nil {
+		return false, "Reaction target is not eligible"
+	}
+	if _, err := client.SendMessage(ctx, chat, message); err != nil {
+		return false, "Reaction delivery may be unknown"
+	}
+	return true, "Reaction sent"
+}

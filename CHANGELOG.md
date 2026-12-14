@@ -14,10 +14,14 @@ WhatsApp or Meta.
   transport policy.
 - Environment-based data directory selection and documented backup/restore and
   rollback paths.
-- Typed output schemas and structured results for all 12 stdio tools. Legacy
-  text blocks remain available.
+- Typed output schemas and structured results for all 12 pre-existing stdio
+  tools. Legacy text blocks remain available.
 - `list_messages` accepts an exact message type filter.
 - Selected bridge lifecycle events emit redacted JSON on stderr.
+- Opt-in reactions end to end: authenticated `POST /api/react` on the bridge and
+  a `send_reaction` stdio tool targeting one stored `(chat_jid, message_id)`
+  pair through the shared exact allowlist. Offline-verified only; live framing
+  and echo remain pending.
 - A process-only loopback `GET`/`HEAD /livez` endpoint returns `204` with
   `Cache-Control: no-store` and `405` for other methods. It reports process
   liveness, not authenticated WhatsApp readiness.
