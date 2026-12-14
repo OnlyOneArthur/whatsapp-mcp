@@ -8,6 +8,12 @@ WhatsApp or Meta.
 
 ### Added
 
+- `send_message` now returns the bridge `message_id` for a confirmed send, and
+  the bridge mirrors that text into `messages.db` so a sent message is readable
+  before WhatsApp echoes it back. Failures keep the previous `success`/`message`
+  contract with a null `message_id`; a local mirror write that fails after
+  delivery emits a redacted `store_failed` record instead of changing the
+  result.
 - Contributor and security policies, environment example, and issue and
   pull-request templates.
 - Synthetic fixture coverage for storage, migration, authentication, and

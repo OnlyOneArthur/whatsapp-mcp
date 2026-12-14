@@ -1198,19 +1198,34 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Chat | None:
         if conn is not None:
             conn.close()
 
-def send_message(recipient: str, message: str) -> tuple[bool, str]:
+_BRIDGE_MESSAGE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+
+def _bridge_message_id(value: object) -> str | None:
+    """Return the bridge message id only when it is a bounded opaque token.
+
+    The bridge is trusted for delivery, not for shape: anything missing,
+    non-textual, control-bearing or oversized is dropped so it never reaches a
+    tool result.
+    """
+    if not isinstance(value, str) or not _BRIDGE_MESSAGE_ID.fullmatch(value):
+        return None
+    return value
+
+
+def send_message(recipient: str, message: str) -> tuple[bool, str, str | None]:
     if os.getenv("WHATSAPP_MCP_ENABLE_TEXT_SEND") != "1":
-        return False, "Text sending is disabled"
+        return False, "Text sending is disabled", None
     allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
     if not re.fullmatch(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient) or not any(
         recipient == entry.strip() for entry in allowed
     ):
-        return False, "Recipient is not allowed"
+        return False, "Recipient is not allowed", None
     token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
-        return False, "Bridge credential is not configured"
+        return False, "Bridge credential is not configured", None
     if not message.strip():
-        return False, "Message is required"
+        return False, "Message is required", None
 
     try:
         with requests.Session() as session:
@@ -1223,18 +1238,18 @@ def send_message(recipient: str, message: str) -> tuple[bool, str]:
                 timeout=(3, 25),
             )
     except requests.RequestException:
-        return False, "Bridge request failed; delivery may be unknown"
+        return False, "Bridge request failed; delivery may be unknown", None
     if 400 <= response.status_code < 500:
-        return False, f"Bridge rejected the send (HTTP {response.status_code})"
+        return False, f"Bridge rejected the send (HTTP {response.status_code})", None
     if response.status_code != 200:
-        return False, f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown"
+        return False, f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown", None
     try:
         result = response.json()
     except ValueError:
-        return False, "Invalid bridge response; delivery may be unknown"
+        return False, "Invalid bridge response; delivery may be unknown", None
     if isinstance(result, dict) and result.get("success") is True:
-        return True, "Message sent"
-    return False, "Bridge did not confirm the send; delivery may be unknown"
+        return True, "Message sent", _bridge_message_id(result.get("message_id"))
+    return False, "Bridge did not confirm the send; delivery may be unknown", None
 
 _REACTION_CHAT_JID = re.compile(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)")
 _REACTION_MAX_EMOJI_BYTES = 64
