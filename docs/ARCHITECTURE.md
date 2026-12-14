@@ -36,9 +36,16 @@ Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_
 
 Whatsmeow owns the socket, authentication, QR rotation, keepalive recovery and
 reconnect of established sessions. The bridge owns startup policy, QR display,
-loopback HTTP, its app store and process shutdown. Bridge startup retries, if
-added, must cover only transient initial dial failures with SDK initial retries
-disabled. Never dial in response to an SDK disconnect event or retry a send.
+loopback HTTP, its app store and process shutdown. Bridge startup retries only
+the initial dial of an existing session: at most four attempts with equal-jitter
+backoff from 1s up to an 8s ceiling. It retries `socket.ErrDialFailed`,
+`socket.ErrSocketClosed`, `whatsmeow.ErrHandshakeTimeout`, genuine `net.Error`
+timeouts and the transient handshake statuses 408 and 500-504. It never retries
+a terminal handshake status (401, 403, 404, 405, 409), `store.ErrDeviceDeleted`,
+an already-connected client or a canceled context, and each pending attempt
+emits one redacted `connect_retry` warning. The SDK's own initial reconnect stays
+disabled so retries are not multiplied, and QR pairing remains single-shot.
+Never dial in response to an SDK disconnect event or retry a send.
 
 SIGINT and SIGTERM cancel store setup, the initial socket dial and QR wait.
 The running socket is detached from that signal context after startup so
