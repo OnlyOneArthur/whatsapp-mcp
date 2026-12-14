@@ -216,7 +216,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
                 assert block.type == "text" and json.loads(block.text) == expected_block, name
             assert result.structuredContent == {"result": structured}, name
         last = await session.call_tool("get_last_interaction", {"jid": "200"})
-        expected_last = "[2025-01-01 01:04:05] Chat: Fixture direct From: Fixture direct: Direct text\n"
+        expected_last = "[2024-12-31 23:04:05Z] [id: fixture-direct] Chat: Fixture direct From: Fixture direct: Direct text\n"
         assert not last.isError and last.content[0].type == "text"
         assert last.content[0].text == expected_last and last.structuredContent == {"result": expected_last}
         missing_chat = await session.call_tool("get_chat", {"chat_jid": "missing@g.us"})
@@ -242,7 +242,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "list_messages",
             {"query": "Synthetic", "chat_jid": "100@g.us", "include_context": False},
         )
-        expected = "[2025-01-02 03:04:05] Chat: Fixture chat From: Me: Synthetic text\n"
+        expected = "[2025-01-02 03:04:05Z] [id: fixture-message] Chat: Fixture chat From: Me: Synthetic text\n"
         assert not result.isError, result.content
         assert len(result.content) == 1, result.content
         block = result.content[0]

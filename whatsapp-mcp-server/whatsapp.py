@@ -351,11 +351,16 @@ def _format_message(
     cursor: sqlite3.Cursor,
     name_cache: dict[tuple[str, str | None, bool], str],
 ) -> str:
+    # Render the instant, not the stored text: naive and offset-bearing rows
+    # from older stores must agree with the after/before bounds, which compare
+    # instants. The explicit Z keeps the output unambiguous for callers.
+    utc_ts = _normalize_utc(message.timestamp)
+    id_tag = f"[id: {message.id}] " if message.id else ""
     output = ""
     if show_chat_info and message.chat_name:
-        output += f"[{message.timestamp:%Y-%m-%d %H:%M:%S}] Chat: {message.chat_name} "
+        output += f"[{utc_ts:%Y-%m-%d %H:%M:%SZ}] {id_tag}Chat: {message.chat_name} "
     else:
-        output += f"[{message.timestamp:%Y-%m-%d %H:%M:%S}] "
+        output += f"[{utc_ts:%Y-%m-%d %H:%M:%SZ}] {id_tag}"
 
     content_prefix = ""
     if message.media_type:
