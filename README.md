@@ -44,7 +44,7 @@ Here's an example of what you can do when it's connected to Claude.
    CGO_ENABLED=1 go run -mod=readonly .
    ```
 
-   On a fresh store, scan the QR code with the WhatsApp mobile app. QR output requires an interactive stdout; it is suppressed when piped or redirected. The bridge waits up to three minutes for a pairing result after the connection call returns. This does not bound the connection call or prove authenticated readiness. Do not capture or share the QR code. See [local storage and recovery](#local-storage-and-recovery) before reusing a store.
+   On a fresh store, scan the QR code with the WhatsApp mobile app. QR output requires an interactive stdout; it is suppressed when piped or redirected. The bridge waits up to three minutes for a pairing result after the connection call returns. This does not bound the connection call or prove authenticated readiness. Do not capture or share the QR code. With an existing session, the bridge retries the initial dial up to four times with jittered backoff (1s up to 8s) and logs one redacted `connect_retry` warning per retry; a terminal handshake rejection such as 403 or 409 stops immediately, and QR pairing is not retried. See [local storage and recovery](#local-storage-and-recovery) before reusing a store.
 
 3. **Connect to the MCP server**
 

@@ -34,6 +34,10 @@ WhatsApp or Meta.
   unambiguous context lookup.
 - The bridge prints the QR code only to interactive stdout and limits the
   scan wait to three minutes after the connection call returns.
+- Bridge startup retries only the initial dial: up to four attempts with
+  equal-jitter backoff capped at 8 seconds, limited to transient failures, with
+  the SDK's own initial reconnect disabled and one redacted `connect_retry`
+  warning per attempt. QR pairing is not retried.
 - `list_messages` batches neighbouring-context reads per page, with a preflight
   cap and per-target fallback above it. The read connection runs in autocommit,
   so a page cannot pin a bridge writer during the read.

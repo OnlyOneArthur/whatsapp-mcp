@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
@@ -494,6 +495,10 @@ func main() {
 		logger.Errorf("Failed to create WhatsApp client")
 		return
 	}
+	// Retries are owned by connectWithRetry below: the SDK's own initial
+	// reconnect would otherwise run in the background while startup also
+	// retries, and its terminal-event handling is ours to emit (R08).
+	client.InitialAutoReconnect = false
 
 	messageStore, err := NewMessageStore(ctx)
 	if err != nil {
@@ -582,7 +587,9 @@ func main() {
 			}
 			lifecycle.Info(eventPairingSucceeded)
 			fmt.Println("\nQR scan accepted; checking the socket.")
-		} else if err := connect(); err != nil {
+		} else if err := connectWithRetry(ctx, connect, startupConnectMaxAttempts,
+			startupConnectBaseDelay, startupConnectMaxDelay, rand.Float64, waitBackoff,
+			retryNotice(lifecycle)); err != nil {
 			return err
 		}
 		// Preserve the startup socket check; it is not authenticated readiness.
