@@ -24,7 +24,7 @@ const fixtureToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789
 func TestRESTRoutesRequireAuthenticationBeforeDecoding(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", fixtureToken)
 	mux := http.NewServeMux()
-	registerRESTRoutes(mux, nil)
+	registerRESTRoutesWithReactions(mux, nil, nil)
 	for _, route := range []string{"/api/send", "/api/download"} {
 		for _, auth := range []string{"", "Bearer " + strings.Repeat("0", 64)} {
 			req := httptest.NewRequest(http.MethodPost, route, strings.NewReader("not JSON"))
@@ -64,13 +64,13 @@ func TestRESTTextPolicy(t *testing.T) {
 			t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", " 100@g.us , 300@s.whatsapp.net, 100 ")
 			calls := 0
 			mux := http.NewServeMux()
-			registerRESTRoutes(mux, func(_ context.Context, recipient, text string) (bool, string) {
+			registerRESTRoutesWithReactions(mux, func(_ context.Context, recipient, text string) (bool, string) {
 				calls++
 				if recipient != "100@g.us" || text != "Fixture" {
 					t.Errorf("unexpected send: %q, %q", recipient, text)
 				}
 				return true, "Sent"
-			})
+			}, nil)
 			req := httptest.NewRequest(http.MethodPost, tc.route, strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer "+fixtureToken)
 			res := httptest.NewRecorder()
@@ -92,7 +92,7 @@ func TestRESTSendCancellation(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "100@g.us")
 	started, finished := make(chan struct{}), make(chan struct{})
 	mux := http.NewServeMux()
-	registerRESTRoutes(mux, func(ctx context.Context, _, _ string) (bool, string) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, _, _ string) (bool, string) {
 		defer close(finished)
 		defer close(started)
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
@@ -105,7 +105,7 @@ func TestRESTSendCancellation(t *testing.T) {
 			t.Error("request cancellation did not reach the send")
 			return false, "Delivery unknown"
 		}
-	})
+	}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(`{"recipient":"100@g.us","message":"Fixture"}`)).WithContext(ctx)
