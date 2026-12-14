@@ -81,6 +81,19 @@ Text send failures emit `send_failed` with a fixed reason (`not_connected`,
 discarded. A noninteractive QR warning can also appear on stderr; it is plain
 text.
 
+Two terminal socket events get opposite treatment. A `stream:error` replacement
+means another process connected with the same keys: the SDK suppresses reconnect
+and deletes nothing, so the bridge emits `stream_replaced` and cancels its own
+context, which ends the serve loop and runs the normal bounded drain to exit. A
+logged-out device is different. The SDK dispatches `logged_out` on its own
+goroutine and, in the same handler, deletes the session store with the socket
+context the bridge installed as `BackgroundEventCtx`. The bridge therefore emits
+`logged_out` with an allowlisted reason (`logged_out`, `main_device_gone`,
+`unknown_logout`, `temp_banned`, or `unknown`) and `on_connect`, and deliberately
+does not cancel that context or stop: cancelling would abort the SDK's delete
+and leave a session the server already revoked. The process keeps serving until
+an operator stops it; the next start finds no session and pairs again.
+
 ## Proposed boundaries
 
 1. **Authorization.** Keep sends off by default and require operator settings, a bridge credential, and exact recipient policy for text sends. Keep media off until confinement and transfer controls pass. Require separate authorization for future sensitive and destructive actions. Filter reads at the Python MCP boundary, where queries happen, not only in Go. A future collection allowlist must gate ingestion and media persistence before data is written; a read filter cannot retroactively uncollect data. Existing stored data stays in place unless the operator explicitly runs a reviewed migration or retention action.

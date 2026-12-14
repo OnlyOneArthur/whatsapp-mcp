@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 // Lifecycle events are a fixed vocabulary: name, level and attributes are
@@ -22,6 +23,8 @@ const (
 	eventShutdownRequested  = "shutdown_requested"
 	eventShutdownIncomplete = "shutdown_incomplete"
 	eventSendFailed         = "send_failed"
+	eventStreamReplaced     = "stream_replaced"
+	eventLoggedOut          = "logged_out"
 )
 
 // Failure reasons are fixed codes derived from our own sentinels and context
@@ -119,5 +122,70 @@ func sendFailureReason(err error) string {
 		return reasonCancelled
 	default:
 		return reasonUnknown
+	}
+}
+
+// Logged-out reasons are the SDK's connect-failure codes reduced to fixed
+// strings. The numeric code and the SDK's message text stay out of the record,
+// and an unrecognized code must not widen the vocabulary.
+const (
+	reasonLoggedOutFromDevice = "logged_out"
+	reasonMainDeviceGone      = "main_device_gone"
+	reasonUnknownLogout       = "unknown_logout"
+	reasonTempBanned          = "temp_banned"
+)
+
+// loggedOutReason maps a connect failure to an allowlisted reason. Pinned SDK
+// values: 401 logged out elsewhere, 403 primary device gone, 406 unknown
+// logout, 402 temporarily banned.
+func loggedOutReason(reason events.ConnectFailureReason) string {
+	switch reason {
+	case events.ConnectFailureLoggedOut:
+		return reasonLoggedOutFromDevice
+	case events.ConnectFailureMainDeviceGone:
+		return reasonMainDeviceGone
+	case events.ConnectFailureUnknownLogout:
+		return reasonUnknownLogout
+	case events.ConnectFailureTempBanned:
+		return reasonTempBanned
+	default:
+		return reasonUnknown
+	}
+}
+
+// handleTerminalDisconnect reports the two terminal socket events and decides
+// whether this process should stop serving. It returns true only when stop was
+// invoked, so callers and tests can tell "reported" from "stopped".
+//
+// The pinned SDK handles both events in handleStreamError/handleConnectFailure:
+// it calls expectDisconnect (no auto-reconnect) and dispatches the event with
+// "go cli.dispatchEvent". A replaced stream deletes nothing, so the session is
+// gone from this process's point of view and only a clean shutdown is left.
+// A logged-out device is different: in the same function the SDK immediately
+// runs cli.Store.Delete(ctx) with the socket context, which is the context this
+// process installs as BackgroundEventCtx. Canceling it here would abort that
+// delete and leave a session the server already revoked, so this path reports
+// the outcome and lets the SDK finish; the next start pairs again.
+func handleTerminalDisconnect(lifecycle *slog.Logger, evt interface{}, stop func()) bool {
+	switch v := evt.(type) {
+	case *events.StreamReplaced:
+		if lifecycle != nil {
+			lifecycle.Warn(eventStreamReplaced)
+		}
+		if stop != nil {
+			stop()
+		}
+		return true
+	case *events.LoggedOut:
+		onConnect, reason := false, reasonUnknown
+		if v != nil {
+			onConnect, reason = v.OnConnect, loggedOutReason(v.Reason)
+		}
+		if lifecycle != nil {
+			lifecycle.Warn(eventLoggedOut, "on_connect", onConnect, "reason", reason)
+		}
+		return false
+	default:
+		return false
 	}
 }
