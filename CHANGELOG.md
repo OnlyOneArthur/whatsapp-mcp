@@ -53,6 +53,8 @@ WhatsApp or Meta.
   failing the read.
 - CI installs Python 3.11 with `uv python install 3.11` before the offline
   lock check.
+- `v0.1.0` platform scope is explicitly Linux amd64 only, verified locally and
+  in hosted Linux CI. macOS and Windows remain out of scope and unverified.
 - Go and Python dependencies are pinned by the checked-in module and lock files.
 
 ### Removed

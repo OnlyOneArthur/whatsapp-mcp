@@ -51,8 +51,8 @@ Evidence: [audit](docs/AUDIT.md), [architecture](docs/ARCHITECTURE.md), [upstrea
 
 ## Offline progress and gates
 
-Local integrations and fixture evidence only. No new release, platform support,
-or live WhatsApp compatibility claim.
+Offline integrations, synthetic fixture checks and hosted Linux CI only. No
+new release, non-Linux platform support, or live WhatsApp compatibility claim.
 
 | Items | Status and evidence |
 | --- | --- |
@@ -60,7 +60,7 @@ or live WhatsApp compatibility claim.
 | R09 | Open. Media stays disabled. The integrated no-dial SDK fixture tests wire limits, integrity, cancellation and cleanup. A separate, reviewed staging trial passes four fake regressions for retries, released-file ownership and file extent. Neither that trial nor the signed-path storage trials shipped. An offline cleanup removed unreachable media download helpers, a dead outbound media upload branch and dormant audio helpers; `/api/download` and `/api/send` media paths still return `403` and `extractMediaInfo` is unchanged. Production still needs authoritative CDN egress, versioned storage and rollback, and reviewed integrity, cleanup, cache and codec limits. |
 | R10 | Verified offline. Synthetic ingestion and retrieval cover PN/LID separation, unresolved identity, cross-chat IDs, stable latest rows and strict UTC date bounds. Compact and extended ISO times preserve fractional seconds; fractions without explicit seconds and invalid UTC offsets are rejected. Malformed or unrepresentable stored timestamps now fail closed through the generic store error without echoing stored values, and chat summaries fall back to no last-message time instead of failing the read. Existing rows and exact-recipient authorization are unchanged. |
 | R11 | Verified offline against Python MCP 1.30.0 and TypeScript MCP SDK 1.32.2 over stdio. All 12 names and legacy text remain; structured and legacy content share the result budget. No desktop-client compatibility claim. |
-| R12 | Linux amd64 source checkout, local wheel and local sdist verified. Installed stdio requires an absolute data directory; source launches retain their fallback. Installation, recovery and contribution docs and locked Linux CI checks are in place. No package published; hosted CI and macOS/Windows remain unverified. |
+| R12 | `v0.1.0` explicitly targets Linux amd64 only. Linux amd64 source checkout, local wheel and local sdist verified. Installed stdio requires an absolute data directory; source launches retain their fallback. Installation, recovery and contribution docs and locked Linux CI checks are in place. Hosted Linux GitHub Actions CI run `49335983270` (`ubuntu-latest`, commit `2132479`, 2m23s) passed Go test/race/vet/build, `govulncheck`, the Python 3.11 offline lock check, 61 unit tests, the 12-tool stdio smoke test, the local wheel build/install, and `uv audit`. No package is published. macOS and Windows are out of scope for `v0.1.0` and remain unverified. |
 | R13 | Open. Reactions remain a bridge-only local prototype. Before exposing another mutation, prove authenticated admission through reconnect/shutdown, then typed MCP policy and exact target contracts. Quotes and mentions were not added. |
 | R14 | Open pending R09. No new media or contact egress. |
 | R15 | Open. The SDK participant source is a network request that can also update local LID mappings; the app store has no authoritative participant records. Define access policy and verify the source before exposing it. |

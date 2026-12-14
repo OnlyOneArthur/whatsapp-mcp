@@ -29,7 +29,8 @@ for a compatibility claim without recording it.
 ## Checks
 
 Run the component checks that apply to your change and include the exact
-commands and results in the pull request.
+commands and results in the pull request. `v0.1.0` CI verifies Linux amd64
+only; macOS and Windows are out of scope for `v0.1.0` and remain unverified.
 
 ```bash
 cd whatsapp-bridge
@@ -46,7 +47,7 @@ Add a focused test for the behavior you change.
 ```bash
 cd whatsapp-mcp-server
 uv lock --check --offline
-uv run --locked --no-build --python 3.11 python -m unittest -q test_store
+uv run --locked --no-build --python 3.11 python -m unittest -q test_store test_r16_contract
 uv run --locked --no-build --python 3.11 python smoke_test.py
 ```
 
@@ -62,7 +63,7 @@ go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan=module
 
 cd ../whatsapp-mcp-server
-uv audit --locked
+uv audit --locked --python-version 3.11
 ```
 
 These commands need network access to fetch modules or advisory data. Record
