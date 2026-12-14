@@ -8,6 +8,12 @@ WhatsApp or Meta.
 
 ### Added
 
+- Inbound `ProtocolMessage` edits and revokes now update the stored row in
+  place: an edit replaces the text, a revoke replaces it with
+  `[Message deleted]`, and rows are never deleted. The target must match the
+  event's chat and author; the embedded `Key.RemoteJID` is ignored, unresolved
+  senders never match, and non-author revokes are refused because no
+  authoritative group-admin state is stored locally. No schema change.
 - Contributor and security policies, environment example, and issue and
   pull-request templates.
 - Synthetic fixture coverage for storage, migration, authentication, and
