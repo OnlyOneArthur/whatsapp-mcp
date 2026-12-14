@@ -472,7 +472,7 @@ func TestReactionServiceFromStoreIsWired(t *testing.T) {
 		t.Fatalf("StoreMessage: %v", err)
 	}
 	mux := http.NewServeMux()
-	registerRESTRoutesWithReactions(mux, nil, reactionServiceFor(nil, store))
+	registerRESTRoutesWithReactions(mux, nil, reactionServiceFor(nil, store, nil))
 	res := postReaction(t, mux, `{"chat_jid":"123@s.whatsapp.net","message_id":"MSG1","emoji":"x"}`)
 	if res.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502 without a client; body %s", res.Code, res.Body.String())

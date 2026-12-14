@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -163,12 +164,13 @@ type reactionService struct {
 
 // reactionServiceFor binds the persisted target lookup to the live transport.
 // Keeping the composition here means the store and the client cannot be wired
-// to different services.
-func reactionServiceFor(client *whatsmeow.Client, messageStore *MessageStore) *reactionService {
+// to different services. The lifecycle logger is carried so a refused or
+// rejected reaction emits one redacted reaction_failed record.
+func reactionServiceFor(client *whatsmeow.Client, messageStore *MessageStore, lifecycle *slog.Logger) *reactionService {
 	return &reactionService{
 		lookup: messageStore.GetReactionTarget,
 		send: func(ctx context.Context, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string) {
-			return sendWhatsAppReaction(ctx, client, chat, messageID, target, emoji)
+			return sendWhatsAppReaction(ctx, client, lifecycle, chat, messageID, target, emoji)
 		},
 	}
 }
@@ -176,15 +178,28 @@ func reactionServiceFor(client *whatsmeow.Client, messageStore *MessageStore) *r
 // sendWhatsAppReaction sends exactly one reaction. It never retries: a failed
 // SendMessage may already have been delivered, so the caller is told delivery is
 // unknown rather than risking a duplicate under a fresh request.
-func sendWhatsAppReaction(ctx context.Context, client *whatsmeow.Client, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string) {
+func sendWhatsAppReaction(ctx context.Context, client *whatsmeow.Client, lifecycle *slog.Logger, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string) {
 	if client == nil || !client.IsConnected() {
+		emitReactionFailure(lifecycle, whatsmeow.ErrNotConnected)
 		return false, "Not connected to WhatsApp"
 	}
+	return deliverReaction(ctx, client.SendMessage, lifecycle, chat, messageID, target, emoji)
+}
+
+// reactionSendFunc mirrors whatsmeow's SendMessage so tests can reject without
+// a socket. The response is unused: the caller only needs success or failure.
+type reactionSendFunc func(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+
+// deliverReaction builds and sends the reaction. An ineligible target stays
+// silent because that is a request-shape refusal answered with 409 before the
+// transport, not a delivery failure; only transport failures emit a record.
+func deliverReaction(ctx context.Context, send reactionSendFunc, lifecycle *slog.Logger, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string) {
 	message, err := buildReactionMessage(chat, target, messageID, emoji)
 	if err != nil {
 		return false, "Reaction target is not eligible"
 	}
-	if _, err := client.SendMessage(ctx, chat, message); err != nil {
+	if _, err := send(ctx, chat, message); err != nil {
+		emitReactionFailure(lifecycle, err)
 		return false, "Reaction delivery may be unknown"
 	}
 	return true, "Reaction sent"
