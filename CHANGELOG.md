@@ -18,6 +18,9 @@ WhatsApp or Meta.
   text blocks remain available.
 - `list_messages` accepts an exact message type filter.
 - Selected bridge lifecycle events emit redacted JSON on stderr.
+- A process-only loopback `GET`/`HEAD /livez` endpoint returns `204` with
+  `Cache-Control: no-store` and `405` for other methods. It reports process
+  liveness, not authenticated WhatsApp readiness.
 
 ### Changed
 
@@ -36,4 +39,26 @@ WhatsApp or Meta.
   so a page cannot pin a bridge writer during the read.
 - The 64 KiB tool-result budget counts both legacy and structured content.
   Requests that no longer fit can use smaller pages or less context.
+- `SIGINT` and `SIGTERM` cancel startup work early, and shutdown drains
+  in-flight loopback HTTP requests and admitted app callbacks before the
+  socket is canceled and `Disconnect` is attempted.
+- Bridge API routes are registered only after the startup socket check; until
+  then they return `404`, and `/livez` is served throughout.
+- `list_messages`, `list_chats` and `search_contacts` treat query text as a
+  literal substring: `\`, `%` and `_` are escaped with `ESCAPE '\'`, so a
+  user query cannot widen a filter.
+- Malformed or unrepresentable stored timestamps fail closed through the
+  generic store error instead of raising `TypeError`/`ValueError` or echoing
+  the stored value; chat summaries report no last-message time instead of
+  failing the read.
+- CI installs Python 3.11 with `uv python install 3.11` before the offline
+  lock check.
 - Go and Python dependencies are pinned by the checked-in module and lock files.
+
+### Removed
+
+- Unreachable media download helpers, the dead outbound media upload branch,
+  and the dormant `analyzeOggOpus`/`placeholderWaveform` helpers in the Go
+  bridge. `/api/download` and `/api/send` media paths still return `403`, and
+  `extractMediaInfo` is unchanged.
+- The unpackaged, unused `whatsapp-mcp-server/audio.py` helper.
