@@ -32,6 +32,20 @@ WhatsApp linked-device service
 
 Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
 
+## Inbound edits and revokes
+
+Live ingestion treats `ProtocolMessage_MESSAGE_EDIT` and `ProtocolMessage_REVOKE`
+as in-place mutations of a row that already exists: an edit replaces `content`,
+a revoke replaces it with `[Message deleted]`, and no row is ever deleted. The
+target must match the event's own chat (`MessageInfo.Chat`) and author (the
+resolved sender plus `is_from_me`); `ProtocolMessage.Key.RemoteJID` is
+sender-controlled and never selects a row, so a spoofed key cannot reach another
+chat. Unresolved senders (`unknown`) never match, and a mutation from a different
+number is refused even for a group admin, because the local store holds no
+authoritative admin state. An edit without text, an unknown target id and a
+view-once or ephemeral wrapper are all no-ops. The schema is unchanged:
+`user_version` stays 1.
+
 ## Connection lifecycle (R08)
 
 Whatsmeow owns the socket, authentication, QR rotation, keepalive recovery and

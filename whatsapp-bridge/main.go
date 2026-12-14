@@ -355,6 +355,15 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 	chatJID := msg.Info.Chat.String()
 	sender := authorFromLiveMessage(&msg.Info, own.Own(msg.Info.Chat))
 
+	// Edits and revokes mutate one existing row in place; they never insert.
+	// Bounded, non-destructive and chat/author scoped inside applyProtocolMessage.
+	if protocolPayload(msg) != nil {
+		if _, err := applyProtocolMessage(ctx, messageStore, own, msg); err != nil {
+			logger.Warnf("Failed to apply message edit or revoke")
+		}
+		return
+	}
+
 	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages).
 	// The fallback name stays the sender's user part, as before this change.
 	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
