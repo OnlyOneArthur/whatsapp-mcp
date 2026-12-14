@@ -347,3 +347,61 @@ func TestHandleMessageRoutesProtocolEvents(t *testing.T) {
 		t.Fatalf("rows = %d, want %d (protocol events never insert)", after, before)
 	}
 }
+
+// TestEditedMessageWrapperEditIsHandled covers WhatsApp's edit envelope shape:
+// the protocol message sits inside FutureProofMessage.Message. Only this
+// wrapper is drilled into; view-once and ephemeral stay opaque.
+func TestEditedMessageWrapperEditIsHandled(t *testing.T) {
+	for name, place := range map[string]string{"unwrapped": "message", "raw": "raw"} {
+		t.Run(name, func(t *testing.T) {
+			store := protocolFixtureStore(t)
+			seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "original text", false)
+			wrapped := &waE2E.Message{EditedMessage: &waE2E.FutureProofMessage{
+				Message: &waE2E.Message{ProtocolMessage: editEnvelope(targetMessageID, fixtureChat, "edited via wrapper")},
+			}}
+			// The stanza id deliberately differs from the target: only the envelope key may select the row.
+			msg := liveEvent(fixtureChat, fixtureChat, "EDITSTANZA0001", false, nil, nil)
+			if place == "raw" {
+				msg.RawMessage = wrapped
+			} else {
+				msg.Message = wrapped
+			}
+
+			if changed, err := applyProtocolMessage(t.Context(), store, nil, msg); err != nil || !changed {
+				t.Fatalf("apply = (%v, %v), want a change", changed, err)
+			}
+			if content, _, _, _, _, _, _ := rowContent(t, store, targetMessageID, fixtureChat); content != "edited via wrapper" {
+				t.Fatalf("content = %q, want the wrapped edit applied", content)
+			}
+		})
+	}
+}
+
+// TestEmptyKeyIDIsIgnored proves msg.Info.ID cannot stand in for a missing
+// envelope key: on a live event it is the envelope's own stanza id, so
+// accepting it would mutate whichever row happens to share that id.
+func TestEmptyKeyIDIsIgnored(t *testing.T) {
+	for name, envelope := range map[string]func() *waE2E.ProtocolMessage{
+		"edit":   func() *waE2E.ProtocolMessage { return editEnvelope("", fixtureChat, "should not apply") },
+		"revoke": func() *waE2E.ProtocolMessage { return revokeEnvelope("", fixtureChat) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := protocolFixtureStore(t)
+			seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "original text", false)
+			before := messageCount(t, store)
+			// Info.ID equals an existing row, which the old fallback would have used.
+			msg := liveEvent(fixtureChat, fixtureChat, targetMessageID, false, nil,
+				&waE2E.Message{ProtocolMessage: envelope()})
+
+			if changed, err := applyProtocolMessage(t.Context(), store, nil, msg); err != nil || changed {
+				t.Fatalf("apply = (%v, %v), want a no-op for an empty envelope key", changed, err)
+			}
+			if content, _, _, _, _, _, _ := rowContent(t, store, targetMessageID, fixtureChat); content != "original text" {
+				t.Fatalf("content = %q, want it untouched", content)
+			}
+			if after := messageCount(t, store); after != before {
+				t.Fatalf("rows = %d, want %d", after, before)
+			}
+		})
+	}
+}

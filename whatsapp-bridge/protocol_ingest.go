@@ -13,15 +13,19 @@ import (
 const revokedMessageContent = "[Message deleted]"
 
 // protocolPayload returns the protocol envelope for an edit or revoke event.
-// Only the event message and its raw counterpart are inspected: view-once,
-// ephemeral and other wrappers stay opaque, because unwrapping them would move
-// private or disappearing content into the local store.
+// Only the event message, its raw counterpart and the edit wrapper
+// (FutureProofMessage) are inspected: view-once, ephemeral and other wrappers
+// stay opaque, because unwrapping them would move private or disappearing
+// content into the local store.
 func protocolPayload(msg *events.Message) *waE2E.ProtocolMessage {
-	if pm := msg.Message.GetProtocolMessage(); pm != nil {
-		return pm
-	}
-	if pm := msg.RawMessage.GetProtocolMessage(); pm != nil {
-		return pm
+	for _, m := range []*waE2E.Message{msg.Message, msg.RawMessage} {
+		if pm := m.GetProtocolMessage(); pm != nil {
+			return pm
+		}
+		// WhatsApp delivers an edit as FutureProofMessage{Message:{ProtocolMessage}}.
+		if pm := m.GetEditedMessage().GetMessage().GetProtocolMessage(); pm != nil {
+			return pm
+		}
 	}
 	return nil
 }
@@ -51,11 +55,9 @@ func applyProtocolMessage(ctx context.Context, store *MessageStore, own *account
 	}
 	targetID := pm.GetKey().GetID()
 	if targetID == "" {
-		// client.go rewrites Info.ID to the protocol key for live edits and
-		// leaves the envelope id otherwise; one of the two is always the target.
-		targetID = msg.Info.ID
-	}
-	if targetID == "" {
+		// An empty envelope key carries no target. msg.Info.ID is the envelope's
+		// own stanza id, not the message being edited, so accepting it would let
+		// an unidentified envelope mutate an unrelated row.
 		return false, nil
 	}
 	chatJID := msg.Info.Chat.String()
