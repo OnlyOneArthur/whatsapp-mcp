@@ -75,7 +75,11 @@ Dedicated-account pairing, re-login and reconnect remain separate opt-in checks.
 The bridge emits selected lifecycle events as JSON lines on stderr. Pairing
 failures carry fixed reason codes without raw SDK errors, paths, identifiers or
 QR data. `pairing_succeeded` records the QR result, not authenticated readiness.
-A noninteractive QR warning can also appear on stderr; it is plain text.
+Text send failures emit `send_failed` with a fixed reason (`not_connected`,
+`not_logged_in`, `recipient_not_on_whatsapp`, `send_timeout`, `iq_timeout`,
+`cancelled`, `unknown`) before the HTTP 502; the SDK error is classified and
+discarded. A noninteractive QR warning can also appear on stderr; it is plain
+text.
 
 ## Proposed boundaries
 
