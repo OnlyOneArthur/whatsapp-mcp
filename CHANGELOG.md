@@ -32,6 +32,11 @@ WhatsApp or Meta.
 - Message reads use deterministic ordering, UTC date filters, and batched
   sender-name lookups. Duplicate message IDs require a chat JID for
   unambiguous context lookup.
+- The bridge stores message and chat-summary timestamps as UTC instants, and
+  legacy text renders them as `YYYY-MM-DD HH:MM:SSZ` instead of host-local
+  clock time. Text output also names each message's ID (`[id: ...]`), which
+  was previously visible only for media rows, so a caller holding a text
+  result can quote the ID to `get_message_context` or a reaction tool.
 - The bridge prints the QR code only to interactive stdout and limits the
   scan wait to three minutes after the connection call returns.
 - `list_messages` batches neighbouring-context reads per page, with a preflight

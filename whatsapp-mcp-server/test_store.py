@@ -828,5 +828,63 @@ class MalformedStoredTimestampTests(StoreTestCase):
                     self.assertNotIn("not-a-date-secret", encoded)
 
 
+class UtcTimestampAndMessageIdTests(StoreTestCase):
+    """Display must agree with the instant the filters already compare."""
+
+    def setUp(self):
+        super().setUp()
+        self.chat("100@s.whatsapp.net", "Direct Contact", "2026-12-14 17:22:40")
+        # 2026-12-15 01:22:40 at +08:00 is 2026-12-14 17:22:40Z.
+        self.message("msg-local", "100@s.whatsapp.net", "100", "offset hello", "2026-12-15 01:22:40+08:00", is_from_me=1)
+
+    def test_local_offset_timestamp_renders_as_utc(self):
+        text = self.list_text(chat_jid="100@s.whatsapp.net")
+        self.assertIn("[2026-12-14 17:22:40Z]", text)
+        self.assertNotIn("01:22:40", text)
+        with self.store_env():
+            last = whatsapp.get_last_interaction("100@s.whatsapp.net")
+        assert last is not None
+        self.assertIn("[2026-12-14 17:22:40Z]", last)
+
+    def test_formatted_utc_round_trips_through_bounds(self):
+        inside = self.list_text(
+            chat_jid="100@s.whatsapp.net",
+            after="2026-12-14 17:22:39Z",
+            before="2026-12-14 17:22:41Z",
+        )
+        self.assertIn("offset hello", inside)
+        self.assertEqual(
+            self.list_text(
+                chat_jid="100@s.whatsapp.net", after="2026-12-14 17:22:40Z"
+            ),
+            "No messages to display.",
+            "an after bound at the displayed instant is not strictly after",
+        )
+        self.assertEqual(
+            self.list_text(
+                chat_jid="100@s.whatsapp.net", before="2026-12-14 17:22:40Z"
+            ),
+            "No messages to display.",
+            "a before bound at the displayed instant is not strictly before",
+        )
+
+    def test_non_media_message_exposes_message_id(self):
+        text = self.list_text(chat_jid="100@s.whatsapp.net")
+        self.assertIn("[2026-12-14 17:22:40Z] [id: msg-local] Chat: Direct Contact From: Me: offset hello", text)
+        self.assertIn("From: Me: offset hello", text)
+
+    def test_media_message_keeps_media_prefix_alongside_id(self):
+        self.message("msg-media", "100@s.whatsapp.net", "100", "image body", "2026-12-15 01:22:41+08:00", is_from_me=1, media_type="image")
+        text = self.list_text(chat_jid="100@s.whatsapp.net", message_type="image")
+        self.assertIn("[2026-12-14 17:22:41Z] [id: msg-media]", text)
+        self.assertIn("[image - Message ID: msg-media - Chat JID: 100@s.whatsapp.net]", text)
+        self.assertIn("From: Me: [image", text)
+
+    def test_naive_timestamp_renders_with_utc_suffix(self):
+        self.message("msg-naive", "100@s.whatsapp.net", "100", "legacy naive", "2025-01-02 03:04:05", is_from_me=1)
+        text = self.list_text(chat_jid="100@s.whatsapp.net", query="legacy naive")
+        self.assertIn("[2025-01-02 03:04:05Z] [id: msg-naive]", text)
+
+
 if __name__ == "__main__":
     unittest.main()
