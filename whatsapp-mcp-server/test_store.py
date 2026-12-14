@@ -1000,3 +1000,85 @@ class ReactionSendTests(unittest.TestCase):
             (False, "Bridge request failed; delivery may be unknown"),
         )
         assert self.client.post.call_count == 1
+
+
+class SendReplyTargetTests(unittest.TestCase):
+    """Optional quoted replies on whatsapp.send_message: fail-closed and bounded."""
+
+    TOKEN = "0123456789abcdef" * 4
+    CHAT = "100@g.us"
+    REPLY = "3EB0REPLYTARGET001"
+
+    def setUp(self):
+        self._env = patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_BRIDGE_TOKEN": self.TOKEN,
+                "WHATSAPP_MCP_ENABLE_TEXT_SEND": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "100@g.us,300@s.whatsapp.net",
+            },
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self._session_patch = patch("requests.Session", autospec=True)
+        self.session = self._session_patch.start()
+        self.addCleanup(self._session_patch.stop)
+        self.client = self.session.return_value.__enter__.return_value
+        self.client.post.return_value.status_code = 200
+        self.client.post.return_value.json.return_value = {"success": True}
+
+    def test_omitted_reply_keeps_the_exact_two_key_payload(self):
+        self.assertEqual(whatsapp.send_message(self.CHAT, "hello"), (True, "Message sent"))
+        assert self.client.post.call_args.kwargs["json"] == {"recipient": self.CHAT, "message": "hello"}
+
+    def test_explicit_none_keeps_the_exact_two_key_payload(self):
+        self.assertEqual(whatsapp.send_message(self.CHAT, "hello", None), (True, "Message sent"))
+        assert set(self.client.post.call_args.kwargs["json"]) == {"recipient", "message"}
+
+    def test_provided_reply_adds_three_key_payload(self):
+        self.assertEqual(whatsapp.send_message(self.CHAT, "hello", self.REPLY), (True, "Message sent"))
+        assert self.client.post.call_args.kwargs["json"] == {
+            "recipient": self.CHAT,
+            "message": "hello",
+            "reply_to_message_id": self.REPLY,
+        }
+
+    def test_malformed_reply_tokens_are_refused_before_http(self):
+        for reply in ("", "   ", "has space", "\x00", "a" * 129, "3EB0é"):
+            with self.subTest(reply=reply):
+                self.assertEqual(
+                    whatsapp.send_message(self.CHAT, "hello", reply),
+                    (False, "Invalid reply target"),
+                )
+        self.session.assert_not_called()
+
+    def test_reply_keeps_fail_closed_policy(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_TEXT_SEND": ""}):
+            self.assertEqual(
+                whatsapp.send_message(self.CHAT, "hello", self.REPLY),
+                (False, "Text sending is disabled"),
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ALLOWED_RECIPIENTS": "300@s.whatsapp.net"}):
+            self.assertEqual(
+                whatsapp.send_message(self.CHAT, "hello", self.REPLY),
+                (False, "Recipient is not allowed"),
+            )
+        self.session.assert_not_called()
+
+    def test_bridge_rejections_map_cleanly(self):
+        for status, expected in (
+            (404, "Reply target not found"),
+            (409, "Reply target is not eligible"),
+            (400, "Bridge rejected the send (HTTP 400)"),
+            (503, "Bridge failed to confirm delivery (HTTP 503); delivery may be unknown"),
+        ):
+            with self.subTest(status=status):
+                self.client.post.return_value.status_code = status
+                self.assertEqual(whatsapp.send_message(self.CHAT, "hello", self.REPLY), (False, expected))
+
+    def test_sdk_failure_surfaces_502(self):
+        self.client.post.return_value.status_code = 502
+        self.assertEqual(
+            whatsapp.send_message(self.CHAT, "hello", self.REPLY),
+            (False, "Bridge failed to confirm delivery (HTTP 502); delivery may be unknown"),
+        )

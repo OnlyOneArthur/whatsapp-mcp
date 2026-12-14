@@ -8,6 +8,12 @@ WhatsApp or Meta.
 
 ### Added
 
+- Optional quoted text replies: `POST /api/send` and `send_message` accept
+  `reply_to_message_id`, naming one message already stored in the recipient
+  chat. The bridge reads the quoted author and text from the store, refuses
+  cross-chat or non-canonical targets (`404`/`409`), and sends a single
+  `ExtendedTextMessage`. No new tool, environment variable, schema change, or
+  dependency. Client rendering is offline-verified only.
 - Contributor and security policies, environment example, and issue and
   pull-request templates.
 - Synthetic fixture coverage for storage, migration, authentication, and

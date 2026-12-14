@@ -1198,7 +1198,10 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Chat | None:
         if conn is not None:
             conn.close()
 
-def send_message(recipient: str, message: str) -> tuple[bool, str]:
+_REPLY_TARGET = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+
+def send_message(recipient: str, message: str, reply_to_message_id: str | None = None) -> tuple[bool, str]:
     if os.getenv("WHATSAPP_MCP_ENABLE_TEXT_SEND") != "1":
         return False, "Text sending is disabled"
     allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
@@ -1211,19 +1214,28 @@ def send_message(recipient: str, message: str) -> tuple[bool, str]:
         return False, "Bridge credential is not configured"
     if not message.strip():
         return False, "Message is required"
+    if reply_to_message_id is not None and not _REPLY_TARGET.fullmatch(reply_to_message_id):
+        return False, "Invalid reply target"
+    payload = {"recipient": recipient, "message": message}
+    if reply_to_message_id is not None:
+        payload["reply_to_message_id"] = reply_to_message_id
 
     try:
         with requests.Session() as session:
             session.trust_env = False  # The loopback credential must not go through a proxy.
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/send",
-                json={"recipient": recipient, "message": message},
+                json=payload,
                 headers={"Authorization": f"Bearer {token}"},
                 allow_redirects=False,
                 timeout=(3, 25),
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown"
+    if response.status_code == 404:
+        return False, "Reply target not found"
+    if response.status_code == 409:
+        return False, "Reply target is not eligible"
     if 400 <= response.status_code < 500:
         return False, f"Bridge rejected the send (HTTP {response.status_code})"
     if response.status_code != 200:
