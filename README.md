@@ -149,7 +149,7 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_contact_chats**: List all chats involving a specific contact
 - **get_last_interaction**: Get the most recent message with a contact
 - **get_message_context**: Retrieve context around a specific message
-- **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID. A confirmed send also returns the bridge `message_id`, and the bridge mirrors the sent text into `messages.db` so it is readable before the echo arrives; on failure `message_id` is null.
+- **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID. A confirmed send also returns the bridge `message_id`, and the bridge mirrors the sent text into `messages.db` so it is readable before the echo arrives; on failure `message_id` is null. An optional `reply_to_message_id` quotes one message already stored in that same chat; the quoted text and author are read from local records, never from the request. Quoted framing is offline-verified only until a live test opts in.
 - **send_reaction**: Opt-in reaction to one stored `(chat_jid, message_id)` pair in an exact, allowlisted chat. Offline-verified only; live framing and echo are unverified.
 - **send_file**, **send_audio_message**, **download_media**: Retain their names for client compatibility but return `Media is disabled`. Incoming media metadata may still appear in reads.
 
@@ -169,7 +169,7 @@ Read-only usage needs no credential or recipient list. To enable text sending, s
 | `WHATSAPP_MCP_ENABLE_TEXT_SEND` | Exactly `1`. |
 | `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Comma-separated exact JIDs, e.g. `123456789@s.whatsapp.net,123456789@g.us`. Phone-only aliases, LIDs, and wildcards are not accepted. |
 
-Use your launcher's private environment configuration; never commit or share the token. Start the bridge first, then restart the MCP client so its subprocess sees the settings. Confirm sends in the client where supported: the allowlist limits destinations, not whether each send was intended. A timeout can mean delivery is unknown; verify before retrying. The offline tests use a fake transport, not live delivery.
+Use your launcher's private environment configuration; never commit or share the token. Start the bridge first, then restart the MCP client so its subprocess sees the settings. Confirm sends in the client where supported: the allowlist limits destinations, not whether each send was intended. A timeout can mean delivery is unknown; verify before retrying. Quoted replies reuse the same enable flag, allowlist, and token, with no extra configuration: pass the target's `message_id` from a read tool as `reply_to_message_id`. The target must already be stored in the same chat, its author must be a canonical device-free JID, and its text must be present; otherwise the bridge refuses with `404` or `409` and nothing is sent. How WhatsApp clients render the quoted block is offline-verified only. The offline tests use a fake transport, not live delivery.
 
 To return to read-only mode, remove `WHATSAPP_MCP_ENABLE_TEXT_SEND` from both launch environments and restart both processes. No database migration is needed. If reverting to an earlier revision, stop both processes first and do not restart the legacy unauthenticated bridge.
 

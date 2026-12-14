@@ -24,7 +24,7 @@ WhatsApp linked-device service
 
 | Component | Responsibility and contract today |
 | --- | --- |
-| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, and mirrors the sent text into `messages.db` so the row is readable before the echo; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/download` denies all requests after authentication. |
+| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/download` denies all requests after authentication. |
 | WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
 | App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, and media metadata. `PRAGMA user_version = 1` marks the existing layout without rewriting legacy rows. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched. |
 | [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media tools deny without accessing files, FFmpeg, or HTTP. |
@@ -45,6 +45,19 @@ number is refused even for a group admin, because the local store holds no
 authoritative admin state. An edit without text, an unknown target id and a
 view-once or ephemeral wrapper are all no-ops. The schema is unchanged:
 `user_version` stays 1.
+
+## Quoted replies (R13 slice)
+
+`POST /api/send` accepts an optional `reply_to_message_id`. Omitted or empty
+keeps the plain `Conversation` message byte-for-byte. A malformed token, a
+target outside the recipient chat, a non-canonical or device-suffixed author,
+or a row without text is refused before any send (`400`, `404`, `409`); the
+bridge returns generic messages and never echoes stored content back. A valid
+reply sends one `ExtendedTextMessage` with `StanzaID` set to the stored id,
+`Participant` set to the stored author, and the stored text (bounded to 4096
+bytes on a rune boundary) as `QuotedMessage.Conversation`. The send stays
+single-attempt with no retry, and a refusal or SDK failure happens before any
+WhatsApp I/O. Client rendering of the quoted block is offline-verified only.
 
 ## Connection lifecycle (R08)
 

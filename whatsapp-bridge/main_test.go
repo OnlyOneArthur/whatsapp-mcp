@@ -64,12 +64,12 @@ func TestRESTTextPolicy(t *testing.T) {
 			t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", " 100@g.us , 300@s.whatsapp.net, 100 ")
 			calls := 0
 			mux := http.NewServeMux()
-			registerRESTRoutesWithReactions(mux, func(_ context.Context, recipient, text string) (bool, string, string) {
+			registerRESTRoutesWithReactions(mux, func(_ context.Context, recipient, text, _ string) (bool, string, string, error) {
 				calls++
 				if recipient != "100@g.us" || text != "Fixture" {
 					t.Errorf("unexpected send: %q, %q", recipient, text)
 				}
-				return true, "Sent", ""
+				return true, "Sent", "", nil
 			}, nil)
 			req := httptest.NewRequest(http.MethodPost, tc.route, strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer "+fixtureToken)
@@ -92,7 +92,7 @@ func TestRESTSendCancellation(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "100@g.us")
 	started, finished := make(chan struct{}), make(chan struct{})
 	mux := http.NewServeMux()
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, _, _ string) (bool, string, string) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, _, _, _ string) (bool, string, string, error) {
 		defer close(finished)
 		defer close(started)
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
@@ -100,10 +100,10 @@ func TestRESTSendCancellation(t *testing.T) {
 		}
 		select {
 		case <-ctx.Done():
-			return false, "Delivery unknown", ""
+			return false, "Delivery unknown", "", nil
 		case <-time.After(time.Second):
 			t.Error("request cancellation did not reach the send")
-			return false, "Delivery unknown", ""
+			return false, "Delivery unknown", "", nil
 		}
 	}, nil)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -32,7 +32,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
-	"google.golang.org/protobuf/proto"
 )
 
 // Message represents a chat message for our client
@@ -244,10 +243,13 @@ type SendMessageResponse struct {
 }
 
 // SendMessageRequest represents the request body for the send message API
+// ReplyToMessageID asks for a quoted reply to one row already stored in this
+// chat; quoting text or an author supplied by the caller is never accepted.
 type SendMessageRequest struct {
-	Recipient string `json:"recipient"`
-	Message   string `json:"message"`
-	MediaPath string `json:"media_path,omitempty"`
+	Recipient        string `json:"recipient"`
+	Message          string `json:"message"`
+	MediaPath        string `json:"media_path,omitempty"`
+	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 }
 
 // ReactionRequest names one persisted message target by exact chat and id.
@@ -259,20 +261,23 @@ type ReactionRequest struct {
 
 // sendTextFunc is the text transport the REST layer depends on. A confirmed
 // send returns the SDK message id so the caller can address the message later.
-type sendTextFunc func(context.Context, string, string) (bool, string, string)
+// replyToMessageID is empty for a plain message; a non-nil error carries the
+// reason a send was refused before delivery.
+type sendTextFunc func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error)
 
 // sendMessageFunc is the SDK send call, narrowed to what this process uses so
 // the success path can be exercised without a socket.
 type sendMessageFunc func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 
-// Function to send a WhatsApp message
-func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, recipientJID types.JID, message string, lifecycle *slog.Logger) (bool, string, string) {
+// Function to send a WhatsApp message. A nil reply sends plain text; a
+// resolved reply target quotes stored content, never caller-supplied text.
+func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, recipientJID types.JID, message string, reply *replyTarget, lifecycle *slog.Logger) (bool, string, string) {
 	if !client.IsConnected() {
 		emitSendFailure(lifecycle, whatsmeow.ErrNotConnected)
 		return false, "Not connected to WhatsApp", ""
 	}
 
-	msg := &waProto.Message{Conversation: proto.String(message)}
+	msg := buildTextMessage(message, reply)
 	return deliverTextMessage(ctx, client.SendMessage, messageStore, own, recipientJID, message, msg, lifecycle)
 }
 
@@ -507,12 +512,25 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Message is required", http.StatusBadRequest)
 			return
 		}
+		if req.ReplyToMessageID != "" && !validReplyToken(req.ReplyToMessageID) {
+			http.Error(w, "Invalid reply target", http.StatusBadRequest)
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		success, message, messageID := sendText(ctx, req.Recipient, req.Message)
+		success, message, messageID, sendErr := sendText(ctx, req.Recipient, req.Message, req.ReplyToMessageID)
 		w.Header().Set("Content-Type", "application/json")
 		if !success {
-			w.WriteHeader(http.StatusBadGateway)
+			switch {
+			case errors.Is(sendErr, errReplyTargetNotFound):
+				message = "Reply target not found"
+				w.WriteHeader(http.StatusNotFound)
+			case errors.Is(sendErr, errReplyTargetIneligible):
+				message = "Reply target is not eligible"
+				w.WriteHeader(http.StatusConflict)
+			default:
+				w.WriteHeader(http.StatusBadGateway)
+			}
 		}
 		json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message, MessageID: messageID})
 	}))
@@ -787,12 +805,17 @@ func main() {
 		return
 	}
 
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text string) (bool, string, string) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
 		jid, err := types.ParseJID(recipient)
 		if err != nil {
-			return false, "Invalid recipient JID", ""
+			return false, "Invalid recipient JID", "", nil
 		}
-		return sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, lifecycle)
+		reply, err := messageStore.lookupReplyTarget(ctx, recipient, replyToMessageID)
+		if err != nil {
+			return false, "Reply target rejected", "", err
+		}
+		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
+		return ok, message, messageID, nil
 	}, reactionServiceFor(client, messageStore, lifecycle))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()

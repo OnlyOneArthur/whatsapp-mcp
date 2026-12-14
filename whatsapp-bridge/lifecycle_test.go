@@ -170,7 +170,7 @@ func TestSendFailureRecordIsFixedAndRedacted(t *testing.T) {
 // fixed record and keep the existing HTTP-facing message untouched.
 func TestSendPathEmitsDisconnectedFailure(t *testing.T) {
 	var buf bytes.Buffer
-	ok, message, messageID := sendWhatsAppMessage(context.Background(), nil, nil, nil, types.JID{}, "hello", slog.New(slog.NewJSONHandler(&buf, nil)))
+	ok, message, messageID := sendWhatsAppMessage(context.Background(), nil, nil, nil, types.JID{}, "hello", nil, slog.New(slog.NewJSONHandler(&buf, nil)))
 	if ok || message != "Not connected to WhatsApp" || messageID != "" {
 		t.Fatalf("send = (%v, %q), want (false, %q)", ok, message, "Not connected to WhatsApp")
 	}

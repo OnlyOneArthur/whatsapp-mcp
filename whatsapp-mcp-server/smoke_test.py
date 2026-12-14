@@ -175,6 +175,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("get_contact_chats", "jid", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("get_message_context", "before", {"type": "integer", "minimum": 0, "maximum": 5}),
             ("send_message", "message", {"type": "string", "minLength": 1, "maxLength": 4096}),
+            ("send_message", "reply_to_message_id", {"anyOf": [
+                {"type": "string", "minLength": 1, "maxLength": 128}, {"type": "null"},
+            ]}),
             ("send_reaction", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("send_reaction", "emoji", {"type": "string", "minLength": 1, "maxLength": 64}),
             ("send_file", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
@@ -335,8 +338,12 @@ from unittest.mock import Mock, patch
 def send(self, url, **kwargs):
     assert self.trust_env is False
     if url == 'http://127.0.0.1:8080/api/send':
-        assert kwargs['json'] == {'recipient': '100@g.us', 'message': 'Fixture'}
-        marker = Path('send.fixture')
+        payload = kwargs['json']
+        expected = {'recipient': '100@g.us', 'message': 'Fixture'}
+        if 'reply_to_message_id' in payload:
+            expected['reply_to_message_id'] = 'fixture-message'
+        assert payload == expected, payload
+        marker = Path('send-reply.fixture' if 'reply_to_message_id' in payload else 'send.fixture')
     else:
         assert url == 'http://127.0.0.1:8080/api/react'
         assert kwargs['json'] == {
@@ -381,7 +388,15 @@ with patch('requests.Session.post', send), patch(
         assert not permitted.isError and permitted.structuredContent == {
             "success": True, "message": "Message sent", "message_id": "3EB0FIXTUREID",
         }
-        assert marker.exists()
+        assert (app / "send.fixture").exists()
+        quoted = await session.call_tool(
+            "send_message",
+            {"recipient": "100@g.us", "message": "Fixture", "reply_to_message_id": "fixture-message"},
+        )
+        assert not quoted.isError and quoted.structuredContent == {
+            "success": True, "message": "Message sent", "message_id": "3EB0FIXTUREID",
+        }
+        assert (app / "send-reply.fixture").exists()
         forbidden_reaction = await session.call_tool(
             "send_reaction", {"chat_jid": "200@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"},
         )
@@ -435,6 +450,22 @@ def check_text_send_policy() -> None:
         for invalid in (None, 7, "", "bad\x00id", "x" * 129):
             client.post.return_value.json.return_value = {"success": True, "message_id": invalid}
             assert send_message("100@g.us", "Fixture") == (True, "Message sent", None), invalid
+        before = client.post.call_count
+        client.post.return_value.json.return_value = {"success": True, "message_id": "3EB0C0FFEE1A2B3C"}
+        assert send_message("100@g.us", "Fixture", "fixture-message") == (
+            True, "Message sent", "3EB0C0FFEE1A2B3C",
+        )
+        assert client.post.call_args.kwargs["json"] == {
+            "recipient": "100@g.us", "message": "Fixture", "reply_to_message_id": "fixture-message",
+        }
+        assert client.post.call_count == before + 1
+        for invalid in ("", "  ", "\x00", "a" * 129):
+            assert send_message("100@g.us", "Fixture", invalid) == (False, "Invalid reply target", None)
+        assert client.post.call_count == before + 1  # Refused before any bridge I/O.
+        client.post.return_value.status_code = 404
+        assert send_message("100@g.us", "Fixture", "fixture-message") == (False, "Reply target not found", None)
+        client.post.return_value.status_code = 409
+        assert send_message("100@g.us", "Fixture", "fixture-message") == (False, "Reply target is not eligible", None)
 
 
 def check_reaction_send_policy() -> None:
