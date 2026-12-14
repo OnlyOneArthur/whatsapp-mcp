@@ -23,6 +23,7 @@ const (
 	eventShutdownRequested  = "shutdown_requested"
 	eventShutdownIncomplete = "shutdown_incomplete"
 	eventSendFailed         = "send_failed"
+	eventReactionFailed     = "reaction_failed"
 	eventStreamReplaced     = "stream_replaced"
 	eventLoggedOut          = "logged_out"
 )
@@ -97,6 +98,16 @@ func emitSendFailure(logger *slog.Logger, err error) {
 		return
 	}
 	logger.Error(eventSendFailed, "reason", sendFailureReason(err))
+}
+
+// emitReactionFailure writes the single reaction_failed record. It reuses the
+// send_failed vocabulary so one alert covers both write paths, and a nil
+// logger is a no-op for routes built without lifecycle logging.
+func emitReactionFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Error(eventReactionFailed, "reason", sendFailureReason(err))
 }
 
 // sendFailureReason classifies a send failure into an allowlisted code. It

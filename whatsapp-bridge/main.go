@@ -745,7 +745,7 @@ func main() {
 			return false, "Invalid recipient JID"
 		}
 		return sendWhatsAppMessage(ctx, client, jid, text, lifecycle)
-	}, reactionServiceFor(client, messageStore))
+	}, reactionServiceFor(client, messageStore, lifecycle))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
 }

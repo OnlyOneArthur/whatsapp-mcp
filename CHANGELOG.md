@@ -25,6 +25,9 @@ WhatsApp or Meta.
 - A process-only loopback `GET`/`HEAD /livez` endpoint returns `204` with
   `Cache-Control: no-store` and `405` for other methods. It reports process
   liveness, not authenticated WhatsApp readiness.
+- Reaction delivery failures emit a redacted `reaction_failed` lifecycle record
+  on stderr, reusing the `send_failed` reason vocabulary, alongside the
+  unchanged `502` HTTP response.
 
 ### Changed
 
