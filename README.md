@@ -150,6 +150,7 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_last_interaction**: Get the most recent message with a contact
 - **get_message_context**: Retrieve context around a specific message
 - **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID
+- **send_reaction**: Opt-in reaction to one stored `(chat_jid, message_id)` pair in an exact, allowlisted chat. Offline-verified only; live framing and echo are unverified.
 - **send_file**, **send_audio_message**, **download_media**: Retain their names for client compatibility but return `Media is disabled`. Incoming media metadata may still appear in reads.
 
 Read tools accept page sizes 1–50, pages 0–1000, and up to five adjacent messages on each side. The 64 KiB budget counts the encoded tool result before JSON-RPC framing, including both legacy and structured content. Some pages that previously fit may now exceed the budget. If exceeded, narrow the search or reduce the page size or context. An unavailable message database returns an error, not empty history.
@@ -171,6 +172,18 @@ Read-only usage needs no credential or recipient list. To enable text sending, s
 Use your launcher's private environment configuration; never commit or share the token. Start the bridge first, then restart the MCP client so its subprocess sees the settings. Confirm sends in the client where supported: the allowlist limits destinations, not whether each send was intended. A timeout can mean delivery is unknown; verify before retrying. The offline tests use a fake transport, not live delivery.
 
 To return to read-only mode, remove `WHATSAPP_MCP_ENABLE_TEXT_SEND` from both launch environments and restart both processes. No database migration is needed. If reverting to an earlier revision, stop both processes first and do not restart the legacy unauthenticated bridge.
+
+### Enable reactions (optional)
+
+Reactions have their own opt-in flag and reuse the token and the single exact recipient allowlist above. Supply these values to **both** the bridge and the MCP subprocess:
+
+| Variable | Required value |
+| --- | --- |
+| `WHATSAPP_MCP_BRIDGE_TOKEN` | Same private 64-character hex token in both processes. |
+| `WHATSAPP_MCP_ENABLE_REACTION_SEND` | Exactly `1`; absent or any other value keeps reactions disabled. |
+| `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Comma-separated exact JIDs. There is no second, broader reaction list. |
+
+Text sending and reactions are independent: enabling one never enables the other. A reaction targets one message already stored in `messages.db`; the bridge reads the chat and author identity from that row, accepts 1–64 bytes of emoji with no control characters, refuses empty input (removal is unsupported), and sends once with no retry. A missing target is `404`, an unverified group author is `409`, and a send failure reports delivery as unknown. This slice is offline-verified only: the protobuf framing is built against the pinned SDK and tested with a fake transport, but live WhatsApp reaction delivery and echo have not been observed.
 
 ### Local storage and recovery
 
