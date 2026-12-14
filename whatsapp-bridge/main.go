@@ -187,8 +187,23 @@ func (store *MessageStore) StoreMessage(ctx context.Context, id, chatJID, chatNa
 	return tx.Commit()
 }
 
+// unwrapDocumentWithCaption follows the one wrapper WhatsApp uses when a
+// document carries a caption. View-once and ephemeral wrappers are deliberately
+// left wrapped: unwrapping them would move private or disappearing content into
+// the local store.
+func unwrapDocumentWithCaption(msg *waProto.Message) *waProto.Message {
+	if msg == nil {
+		return nil
+	}
+	if wrapper := msg.GetDocumentWithCaptionMessage(); wrapper != nil {
+		return wrapper.GetMessage()
+	}
+	return msg
+}
+
 // Extract text content from a message
 func extractTextContent(msg *waProto.Message) string {
+	msg = unwrapDocumentWithCaption(msg)
 	if msg == nil {
 		return ""
 	}
@@ -200,7 +215,17 @@ func extractTextContent(msg *waProto.Message) string {
 		return extendedText.GetText()
 	}
 
-	// For now, we're ignoring non-text messages
+	// Media captions are user text too; WhatsApp stores them beside the media.
+	if img := msg.GetImageMessage(); img != nil && img.GetCaption() != "" {
+		return img.GetCaption()
+	}
+	if vid := msg.GetVideoMessage(); vid != nil && vid.GetCaption() != "" {
+		return vid.GetCaption()
+	}
+	if doc := msg.GetDocumentMessage(); doc != nil {
+		return doc.GetCaption()
+	}
+
 	return ""
 }
 
@@ -235,6 +260,7 @@ func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipien
 
 // Extract media info from a message
 func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, url string, mediaKey []byte, fileSHA256 []byte, fileEncSHA256 []byte, fileLength uint64) {
+	msg = unwrapDocumentWithCaption(msg)
 	if msg == nil {
 		return "", "", "", nil, nil, nil, 0
 	}
