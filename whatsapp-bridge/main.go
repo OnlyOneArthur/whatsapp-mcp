@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -218,8 +219,9 @@ type SendMessageRequest struct {
 }
 
 // Function to send a WhatsApp message
-func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipientJID types.JID, message string) (bool, string) {
+func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipientJID types.JID, message string, lifecycle *slog.Logger) (bool, string) {
 	if !client.IsConnected() {
+		emitSendFailure(lifecycle, whatsmeow.ErrNotConnected)
 		return false, "Not connected to WhatsApp"
 	}
 
@@ -227,6 +229,7 @@ func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipien
 
 	// Send message
 	if _, err := client.SendMessage(ctx, recipientJID, msg); err != nil {
+		emitSendFailure(lifecycle, err)
 		return false, "WhatsApp send failed; delivery may be unknown"
 	}
 
@@ -609,7 +612,7 @@ func main() {
 		if err != nil {
 			return false, "Invalid recipient JID"
 		}
-		return sendWhatsAppMessage(ctx, client, jid, text)
+		return sendWhatsAppMessage(ctx, client, jid, text, lifecycle)
 	})
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
