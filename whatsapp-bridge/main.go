@@ -547,6 +547,15 @@ func main() {
 
 		case *events.LoggedOut:
 			logger.Warnf("Device logged out, please scan QR code to log in again")
+			// Reported, not stopped: the SDK deletes the session store on its
+			// own goroutine with the socket context this process installed.
+			handleTerminalDisconnect(lifecycle, v, cancelBridge)
+
+		case *events.StreamReplaced:
+			logger.Warnf("Another process connected with the same keys; shutting down")
+			// Nothing is left to serve: the SDK suppressed reconnect and this
+			// process no longer owns the session, so drain and exit.
+			handleTerminalDisconnect(lifecycle, v, cancelBridge)
 		}
 	})
 

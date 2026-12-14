@@ -42,6 +42,11 @@ WhatsApp or Meta.
 - `SIGINT` and `SIGTERM` cancel startup work early, and shutdown drains
   in-flight loopback HTTP requests and admitted app callbacks before the
   socket is canceled and `Disconnect` is attempted.
+- A terminal `StreamReplaced` event now emits a `stream_replaced` lifecycle
+  warning and shuts the bridge down through the normal drain instead of
+  leaving the loopback server running. A `LoggedOut` event emits `logged_out`
+  with an allowlisted reason and does not stop the process, so the SDK can
+  finish deleting the revoked session with the socket context.
 - Bridge API routes are registered only after the startup socket check; until
   then they return `404`, and `/livez` is served throughout.
 - `list_messages`, `list_chats` and `search_contacts` treat query text as a
