@@ -7,7 +7,7 @@ RUN go mod download
 COPY whatsapp-bridge/ ./
 RUN CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-s -w" \
         -o /out/whatsapp-bridge . \
-    && CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-s -w" \
+    && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" \
         -o /out/healthcheck ./cmd/healthcheck
 
 FROM debian:bookworm-slim

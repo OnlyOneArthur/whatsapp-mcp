@@ -41,12 +41,22 @@ WhatsApp or Meta.
   disabled. Offline-verified with a fake transport; live group retrieval remains
   unverified. No schema or dependency changes.
 
+- Outbound message actions through authenticated loopback `POST /api/edit`,
+  `POST /api/revoke` and `POST /api/mark-read`, each behind its own opt-in flag
+  and the shared token and exact allowlist. The MCP server exposes
+  `edit_message`, `revoke_message` and `mark_read`, bringing discovery to 17
+  tools. Edits and revokes accept only stored outgoing text; mark-read accepts
+  stored incoming messages and batches group receipts per sender. The local
+  mirror changes only after confirmation, failures emit redacted lifecycle
+  records, and no schema or dependency changes are required.
 - Source-only Docker and Compose packaging for Linux amd64: multi-stage Go and
   Python builds, non-root UID `10001` runtimes, read-only containers, a named
   private data volume, no published bridge ports, an MCP container sharing the
   bridge's network namespace so `127.0.0.1:8080` stays loopback-only, a Go
   `/livez` healthcheck helper, and a 35-second stop grace period over the Go
-  drain timeout. See [docs/DOCKER.md](docs/DOCKER.md). No image is published.
+  drain timeout. Local images are tagged `:local`; all Wave 3 opt-ins are
+  explicit fail-closed compose variables. See [docs/DOCKER.md](docs/DOCKER.md).
+  No image is published.
 
 ## [0.1.1] - 2026-12-15
 

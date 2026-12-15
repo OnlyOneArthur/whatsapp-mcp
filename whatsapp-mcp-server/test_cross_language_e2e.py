@@ -1,6 +1,6 @@
 """Real Go-bridge <-> Python cross-language contract checks.
 
-The Go test TestCrossLanguageBridgePythonE2E starts ephemeral loopback servers
+The Go test TestCrossLanguageE2E starts ephemeral loopback servers
 with the real bridge HTTP routes and real SQLite store, then invokes this file
 with WHATSAPP_MCP_CROSS_LANGUAGE_MANIFEST pointing at the fixture manifest.
 Normal unittest discovery skips it because no bridge server is running.

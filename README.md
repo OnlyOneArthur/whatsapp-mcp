@@ -2,7 +2,7 @@
 
 This is a Model Context Protocol (MCP) server for WhatsApp.
 
-Search WhatsApp messages and contacts through MCP. Tools are read-only by default. Text sending, reactions, and media transfers are separate opt-ins; all are off unless an operator enables the exact capability.
+Search WhatsApp messages and contacts through MCP. Tools are read-only by default. Text sending, reactions, media transfers, group info, message edits, revokes, and read receipts are separate opt-ins; all are off unless an operator enables the exact capability.
 
 This independent fork of [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) uses the unofficial [whatsmeow](https://github.com/tulir/whatsmeow) linked-device integration. It is not affiliated with WhatsApp or Meta. Message history is stored locally; your MCP client or model provider may receive content returned by reads.
 
@@ -121,7 +121,7 @@ launch methods does not move or modify your stores.
 
 A hardened loopback-only Compose topology is available for Linux amd64. The
 bridge publishes no host port, the MCP container shares the bridge's network
-namespace, and both run read-only as UID `10001`. See
+namespace, and both run read-only as UID `10001`. Local images are tagged `whatsapp-mcp-bridge:local` and `whatsapp-mcp-server:local`. See
 [docs/DOCKER.md](docs/DOCKER.md) for the threat model, pairing, backup/restore
 and the exact runtime checks performed. No container image is published.
 
@@ -133,13 +133,14 @@ This application consists of two main components:
 
 2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
 
-The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`) require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
+The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`, `/api/group-info`, `/api/edit`, `/api/revoke`, `/api/mark-read`) require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
 
 ### Data Storage
 
 - All message history is stored in a SQLite database within the `whatsapp-bridge/store/` directory
 - The database maintains tables for chats and messages
 - Messages are indexed for efficient searching and retrieval
+- `PRAGMA user_version = 2` records the R09 media layout: `direct_path` is added without rewriting legacy rows, and older code ignores the column
 
 ## Usage
 
@@ -147,7 +148,7 @@ Once connected, you can interact with your WhatsApp contacts through Claude, lev
 
 ### MCP Tools
 
-Claude can access the following tools to interact with WhatsApp:
+The server registers 17 MCP tools. Claude can access the following tools to interact with WhatsApp:
 
 - **search_contacts**: Search for contacts by name or phone number
 - **list_messages**: Retrieve messages with optional context and filters, including exact `message_type`: `text`, `image`, `video`, `audio`, or `document`. `text` includes legacy rows without a media type.
@@ -159,6 +160,9 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_message_context**: Retrieve context around a specific message
 - **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID. A confirmed send also returns the bridge `message_id`, and the bridge mirrors the sent text into `messages.db` so it is readable before the echo arrives; on failure `message_id` is null. An optional `reply_to_message_id` quotes one message already stored in that same chat; the quoted text and author are read from local records, never from the request. Quoted framing is offline-verified only until a live test opts in.
 - **send_reaction**: Opt-in reaction to one stored `(chat_jid, message_id)` pair in an exact, allowlisted chat. Offline-verified only; live framing and echo are unverified.
+- **edit_message**: Opt-in edit of one stored outgoing text message in an exact, allowlisted chat. The target must be eligible, and the bridge updates the local mirror only after WhatsApp confirms the edit. Offline-verified only; live edit delivery and client echo are unverified.
+- **revoke_message**: Opt-in revoke of one stored outgoing message in an exact, allowlisted chat. Destructive and non-idempotent; the bridge updates the local mirror only after confirmation. Offline-verified only; live revoke delivery and client rendering are unverified.
+- **mark_read**: Opt-in read receipts for one or more stored incoming messages in an exact, allowlisted chat. Group receipts are batched by sender; duplicates are collapsed. Offline-verified only; sender-visible read state is unverified.
 - **get_group_info**: Opt-in live read of group metadata for one exact, allowlisted canonical `@g.us` JID, through the authenticated loopback bridge. Returns the group JID, name, topic, owner JID, creation time, participant count and up to 100 sorted participants with admin flags; marks `truncated: true` when more participants exist. Name and topic are capped to 256 and 2048 runes. Non-group or non-allowlisted JIDs are refused before any SDK call. Offline-verified with a fake transport only; live group lookup and its SDK side effects remain unverified.
 - **send_file**, **send_audio_message**: Opt-in outbound media from an explicit private staging directory. Paths are relative to `WHATSAPP_MCP_MEDIA_SEND_DIR`, capped at 16 MiB, and validated by extension, detected MIME, and Ogg/Opus framing for audio. Supported kinds are image, video, audio, and document.
 - **download_media**: Opt-in download of one stored message that has authoritative media metadata. Returns a local path under `WHATSAPP_MCP_DATA_DIR/media/`; transfers are capped at 25 MiB and restricted to WhatsApp CDN hosts. Offline-verified only: live CDN behavior and codec compatibility are not established.
@@ -206,6 +210,20 @@ Reactions have their own opt-in flag and reuse the token and the single exact re
 | `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Comma-separated exact JIDs. There is no second, broader reaction list. |
 
 Text sending and reactions are independent: enabling one never enables the other. A reaction targets one message already stored in `messages.db`; the bridge reads the chat and author identity from that row, accepts 1–64 bytes of emoji with no control characters, refuses empty input (removal is unsupported), and sends once with no retry. A missing target is `404`, an unverified group author is `409`, and a send failure reports delivery as unknown. This slice is offline-verified only: the protobuf framing is built against the pinned SDK and tested with a fake transport, but live WhatsApp reaction delivery and echo have not been observed.
+
+### Enable outbound message actions (optional)
+
+Message edits, revokes, and read receipts are three independent opt-ins. Each reuses the bridge token and the single exact recipient allowlist above. Supply these values to **both** the bridge and the MCP subprocess:
+
+| Variable | Required value |
+| --- | --- |
+| `WHATSAPP_MCP_BRIDGE_TOKEN` | Same private 64-character hex token in both processes. |
+| `WHATSAPP_MCP_ENABLE_MESSAGE_EDIT` | Exactly `1`; any other value keeps edits disabled. |
+| `WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE` | Exactly `1`; any other value keeps revokes disabled. |
+| `WHATSAPP_MCP_ENABLE_MARK_READ` | Exactly `1`; any other value keeps read receipts disabled. |
+| `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Must include the exact chat JID for every target. |
+
+Each flag is checked before the allowlist, so a disabled operation makes no SDK call. `edit_message` and `revoke_message` accept only stored outgoing text messages; `edit_message` requires non-empty replacement text, and `revoke_message` is destructive. `mark_read` accepts stored incoming messages, collapses duplicate IDs, and batches group receipts per sender. The bridge returns `404` for an unknown message, `409` for an ineligible target, and `502` for a failed SDK call; the local mirror changes only after confirmation. Failures emit redacted `message_edit_failed`, `message_revoke_failed`, or `mark_read_failed` lifecycle records. Enabling one action does not enable another, text, reactions, media, or group info. Live delivery, echo, sender-visible read state, and client rendering remain unverified. No schema change is required.
 
 ### Enable media downloads and sends (optional)
 

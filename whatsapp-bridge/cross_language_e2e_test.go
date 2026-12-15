@@ -105,7 +105,7 @@ func startCrossLanguageServer(t *testing.T, mux *http.ServeMux) string {
 	return "http://" + listener.Addr().String() + "/api"
 }
 
-func TestCrossLanguageBridgePythonE2E(t *testing.T) {
+func TestCrossLanguageE2E(t *testing.T) {
 	if os.Getenv("WHATSAPP_MCP_RUN_E2E") != "1" {
 		t.Skip("set WHATSAPP_MCP_RUN_E2E=1 to run the Go/Python cross-language suite")
 	}

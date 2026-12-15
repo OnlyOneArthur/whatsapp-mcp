@@ -24,13 +24,13 @@ WhatsApp linked-device service
 
 | Component | Responsibility and contract today |
 | --- | --- |
-| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react`, `/api/group-info` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/group-info` permits an opt-in live group metadata/participant read for one exact allowlisted canonical `@g.us` JID; `/api/download` and staged `/api/send` media are opt-in, token-gated, and bounded to allowlisted CDN hosts and rooted local paths; media URLs are parsed as HTTPS with no userinfo and the default or `443` port, downloads run under a 25-second deadline, and media sends reject quoted replies rather than ignore them. |
+| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react`, `/api/group-info`, `/api/download`, `/api/edit`, `/api/revoke` and `/api/mark-read` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/group-info` permits an opt-in live group metadata/participant read for one exact allowlisted canonical `@g.us` JID; `/api/download` and staged `/api/send` media are opt-in, token-gated, and bounded to allowlisted CDN hosts and rooted local paths; media URLs are parsed as HTTPS with no userinfo and the default or `443` port, downloads run under a 25-second deadline, and media sends reject quoted replies rather than ignore them. `/api/edit`, `/api/revoke` and `/api/mark-read` each have an independent opt-in flag, accept only eligible stored messages in an exact allowlisted chat, and change the local mirror only after SDK confirmation. |
 | WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
 | App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, media metadata, and an optional authoritative `direct_path`. `PRAGMA user_version = 2` marks the layout; the upgrade adds `direct_path` without rewriting legacy rows, and downgrade leaves the ignored column in place. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched; the opt-in media cache lives under `WHATSAPP_MCP_DATA_DIR/media/`. |
-| [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media downloads and staged sends are separate opt-ins with exact recipient policy; disabled media tools perform no file or network I/O. The download tool is not read-only because it writes a private cache file, but it is idempotent and open-world. |
+| [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media downloads and staged sends are separate opt-ins with exact recipient policy; disabled media tools perform no file or network I/O. Group info, edits, revokes and read receipts are separate opt-ins and reuse the same token and exact allowlist. The download tool is not read-only because it writes a private cache file, but it is idempotent and open-world. |
 | MCP client | Owns stdio subprocess lifecycle and user-facing confirmation UX. Model instructions and client hints do not constitute authorization at the server. |
 
-Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `get_group_info`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
+Stdio tools (17): `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `get_group_info`, `send_file`, `send_audio_message`, `download_media`, `edit_message`, `revoke_message`, `mark_read`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
 
 ## Group info (R15)
 
@@ -65,7 +65,9 @@ The source-only [Docker and Compose packaging](DOCKER.md) keeps the bridge bound
 to `127.0.0.1:8080` with no published host ports. The MCP container shares the
 bridge's network namespace (`network_mode: service:whatsapp-bridge`) rather than
 moving the bridge to `0.0.0.0`; both run read-only as UID `10001`, with a named
-private volume only on the bridge. This changes packaging, not the trust
+private volume only on the bridge. Local image tags are
+`whatsapp-mcp-bridge:local` and `whatsapp-mcp-server:local`; the healthcheck
+helper is built with `CGO_ENABLED=0`. This changes packaging, not the trust
 boundary: MCP still uses stdio JSON-RPC and the bridge still owns WhatsApp
 connectivity and writes.
 
@@ -80,8 +82,30 @@ sender-controlled and never selects a row, so a spoofed key cannot reach another
 chat. Unresolved senders (`unknown`) never match, and a mutation from a different
 number is refused even for a group admin, because the local store holds no
 authoritative admin state. An edit without text, an unknown target id and a
-view-once or ephemeral wrapper are all no-ops. The schema is unchanged:
-`user_version` stays 1.
+view-once or ephemeral wrapper are all no-ops. Inbound edits and revokes do not change the schema; R09 already moved `user_version` to 2 for `direct_path`.
+
+## Outbound message actions (R13)
+
+Three independent opt-ins add authenticated loopback actions. Each route is
+registered after the startup socket check and behind the same drain gate,
+token authentication and POST-only protection as the other write routes:
+
+- `POST /api/edit` accepts one stored outgoing text message and non-empty
+  replacement text. Only the message author may edit; `404` means unknown,
+  `409` means ineligible.
+- `POST /api/revoke` accepts one stored outgoing message. It is destructive and
+  non-idempotent; a second revoke of the same target is refused.
+- `POST /api/mark-read` accepts stored incoming messages in one chat, collapses
+  duplicate IDs, and batches group receipts per sender.
+
+Flags are checked before the allowlist, so a disabled bridge makes no SDK call.
+The local mirror changes only after WhatsApp confirms the action. Failures emit
+redacted `message_edit_failed`, `message_revoke_failed` or `mark_read_failed`
+lifecycle records containing a fixed reason code, never message text. The MCP
+tools `edit_message`, `revoke_message` and `mark_read` validate the same local
+flags, allowlist and token before the request. Tests use a fake SDK transport
+and real loopback routes; live delivery, echo, sender-visible read state and
+client rendering are unverified. No schema or dependency change.
 
 ## Quoted replies (R13 slice)
 

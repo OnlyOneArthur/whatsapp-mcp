@@ -34,8 +34,8 @@ Protected assets are the linked-device session (`whatsapp.db`), message history
 
 Controls in this packaging:
 
-- `.dockerignore` excludes `.git`, stores, `*.db` and sidecars, `.env*`, virtual
-  environments, orchestration state, and build output. Real session material
+- `.dockerignore` excludes `.git`, stores, `*.db` and sidecars, `.env*`, backups and archives,
+  virtual environments, orchestration state, and build output. Real session material
   must never enter a build context.
 - Both images run as UID/GID `10001`, not root. The bridge volume directory is
   created `0700` and owned by that UID.
@@ -69,6 +69,9 @@ docker compose logs -f whatsapp-bridge
 
 The image builder uses Go 1.26, matching `whatsapp-bridge/go.mod` (`go 1.26.0`
 and `toolchain go1.26.12`). A Go 1.24 image cannot build this module as written.
+The bridge and MCP images are tagged `whatsapp-mcp-bridge:local` and
+`whatsapp-mcp-server:local`. The bridge binary keeps CGO for SQLite; the
+standalone healthcheck helper is built with `CGO_ENABLED=0`.
 
 ### Pairing
 
@@ -105,6 +108,13 @@ exists and passes explicit fail-closed defaults otherwise.
 | `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | empty | Exact JIDs only; empty allows no recipient. |
 | `WHATSAPP_MCP_ENABLE_TEXT_SEND` | `0` | Must be exactly `1` to enable text sends. |
 | `WHATSAPP_MCP_ENABLE_REACTION_SEND` | `0` | Must be exactly `1` to enable reactions. |
+| `WHATSAPP_MCP_ENABLE_GROUP_INFO` | `0` | Must be exactly `1` to enable live group info. |
+| `WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD` | `0` | Must be exactly `1` to enable media downloads. |
+| `WHATSAPP_MCP_ENABLE_MEDIA_SEND` | `0` | Must be exactly `1` to enable staged media sends. |
+| `WHATSAPP_MCP_MEDIA_SEND_DIR` | empty | Absolute private staging directory; required for media sends. |
+| `WHATSAPP_MCP_ENABLE_MESSAGE_EDIT` | `0` | Must be exactly `1` to enable message edits. |
+| `WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE` | `0` | Must be exactly `1` to enable revokes. |
+| `WHATSAPP_MCP_ENABLE_MARK_READ` | `0` | Must be exactly `1` to enable read receipts. |
 
 The image does not copy `.env`; it is read at runtime. The token must match in
 both services. There is no unauthenticated fallback.
@@ -174,8 +184,9 @@ case. The Compose-wide `stop_grace_period` is 35 seconds, longer than the Go
 drain timeout. If the drain exceeds it, Docker may still send `SIGKILL`; inspect
 logs and do not treat a forced exit as clean.
 
-Both images use `/usr/local/bin/healthcheck`, a small Go helper that calls the
-fixed `http://127.0.0.1:8080/livez` and accepts only HTTP 204. `/livez` proves
+The bridge image uses `/usr/local/bin/healthcheck`, a small Go helper built with
+`CGO_ENABLED=0` that calls the fixed `http://127.0.0.1:8080/livez` and accepts
+only HTTP 204. `/livez` proves
 the process is alive; it does **not** prove a WhatsApp session is linked or
 healthy. The MCP container waits for the bridge health condition before start.
 
@@ -188,7 +199,9 @@ healthy. The MCP container waits for the bridge health condition before start.
   `messages.db` and `whatsapp.db` created, root filesystem read-only, stop exit
   status 0.
 - MCP: UID `10001`, read-only volume, loopback reachability to `/livez` returned
-  204, MCP `initialize` and `tools/list` succeeded over stdio.
+  204, MCP `initialize` and `tools/list` succeeded over stdio with all 17 tools
+  (baseline 13 plus `get_group_info`, `edit_message`, `revoke_message`,
+  `mark_read`).
 - Restored-volume copy: bridge started with the real healthcheck and stopped
   with exit status 0; this used synthetic volume data only.
 

@@ -6,7 +6,7 @@ services:
     build:
       context: .
       dockerfile: whatsapp-bridge/Dockerfile
-    image: whatsapp-mcp-bridge:r17
+    image: whatsapp-mcp-bridge:local
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -27,6 +27,17 @@ services:
       WHATSAPP_MCP_ALLOWED_RECIPIENTS: ${WHATSAPP_MCP_ALLOWED_RECIPIENTS:-}
       WHATSAPP_MCP_ENABLE_TEXT_SEND: ${WHATSAPP_MCP_ENABLE_TEXT_SEND:-0}
       WHATSAPP_MCP_ENABLE_REACTION_SEND: ${WHATSAPP_MCP_ENABLE_REACTION_SEND:-0}
+      WHATSAPP_MCP_ENABLE_GROUP_INFO: >-
+        ${WHATSAPP_MCP_ENABLE_GROUP_INFO:-0}
+      WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD: >-
+        ${WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD:-0}
+      WHATSAPP_MCP_ENABLE_MEDIA_SEND: ${WHATSAPP_MCP_ENABLE_MEDIA_SEND:-0}
+      WHATSAPP_MCP_MEDIA_SEND_DIR: ${WHATSAPP_MCP_MEDIA_SEND_DIR:-}
+      WHATSAPP_MCP_ENABLE_MESSAGE_EDIT: >-
+        ${WHATSAPP_MCP_ENABLE_MESSAGE_EDIT:-0}
+      WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE: >-
+        ${WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE:-0}
+      WHATSAPP_MCP_ENABLE_MARK_READ: ${WHATSAPP_MCP_ENABLE_MARK_READ:-0}
     healthcheck:
       test: ["CMD", "/usr/local/bin/healthcheck"]
       interval: 30s
@@ -38,7 +49,7 @@ services:
     build:
       context: .
       dockerfile: whatsapp-mcp-server/Dockerfile
-    image: whatsapp-mcp-server:r17
+    image: whatsapp-mcp-server:local
     profiles: ["mcp"]
     stdin_open: true
     read_only: true
@@ -61,6 +72,17 @@ services:
       WHATSAPP_MCP_ALLOWED_RECIPIENTS: ${WHATSAPP_MCP_ALLOWED_RECIPIENTS:-}
       WHATSAPP_MCP_ENABLE_TEXT_SEND: ${WHATSAPP_MCP_ENABLE_TEXT_SEND:-0}
       WHATSAPP_MCP_ENABLE_REACTION_SEND: ${WHATSAPP_MCP_ENABLE_REACTION_SEND:-0}
+      WHATSAPP_MCP_ENABLE_GROUP_INFO: >-
+        ${WHATSAPP_MCP_ENABLE_GROUP_INFO:-0}
+      WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD: >-
+        ${WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD:-0}
+      WHATSAPP_MCP_ENABLE_MEDIA_SEND: ${WHATSAPP_MCP_ENABLE_MEDIA_SEND:-0}
+      WHATSAPP_MCP_MEDIA_SEND_DIR: ${WHATSAPP_MCP_MEDIA_SEND_DIR:-}
+      WHATSAPP_MCP_ENABLE_MESSAGE_EDIT: >-
+        ${WHATSAPP_MCP_ENABLE_MESSAGE_EDIT:-0}
+      WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE: >-
+        ${WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE:-0}
+      WHATSAPP_MCP_ENABLE_MARK_READ: ${WHATSAPP_MCP_ENABLE_MARK_READ:-0}
     depends_on:
       whatsapp-bridge:
         condition: service_healthy
