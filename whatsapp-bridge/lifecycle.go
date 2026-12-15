@@ -15,23 +15,24 @@ import (
 // They describe what this process did, not whether WhatsApp is healthy: a
 // socket can connect and still be unusable, so no event claims readiness.
 const (
-	eventBridgeStart         = "bridge_start"
-	eventPairingStart        = "pairing_start"
-	eventPairingSucceeded    = "pairing_succeeded"
-	eventPairingFailed       = "pairing_failed"
-	eventConnectFailed       = "connect_failed"
-	eventShutdownRequested   = "shutdown_requested"
-	eventShutdownIncomplete  = "shutdown_incomplete"
-	eventSendFailed          = "send_failed"
-	eventReactionFailed      = "reaction_failed"
-	eventGroupInfoFailed     = "group_info_failed"
-	eventStoreFailed         = "store_failed"
-	eventMediaDownloadFailed = "media_download_failed"
-	eventMessageEditFailed   = "message_edit_failed"
-	eventMessageRevokeFailed = "message_revoke_failed"
-	eventMarkReadFailed      = "mark_read_failed"
-	eventStreamReplaced      = "stream_replaced"
-	eventLoggedOut           = "logged_out"
+	eventBridgeStart          = "bridge_start"
+	eventPairingStart         = "pairing_start"
+	eventPairingSucceeded     = "pairing_succeeded"
+	eventPairingFailed        = "pairing_failed"
+	eventConnectFailed        = "connect_failed"
+	eventShutdownRequested    = "shutdown_requested"
+	eventShutdownIncomplete   = "shutdown_incomplete"
+	eventSendFailed           = "send_failed"
+	eventReactionFailed       = "reaction_failed"
+	eventGroupInfoFailed      = "group_info_failed"
+	eventProfilePictureFailed = "profile_picture_failed"
+	eventStoreFailed          = "store_failed"
+	eventMediaDownloadFailed  = "media_download_failed"
+	eventMessageEditFailed    = "message_edit_failed"
+	eventMessageRevokeFailed  = "message_revoke_failed"
+	eventMarkReadFailed       = "mark_read_failed"
+	eventStreamReplaced       = "stream_replaced"
+	eventLoggedOut            = "logged_out"
 )
 
 // Failure reasons are fixed codes derived from our own sentinels and context
@@ -149,6 +150,15 @@ func emitMarkReadFailure(logger *slog.Logger, err error) {
 		return
 	}
 	logger.Error(eventMarkReadFailed, "reason", sendFailureReason(err))
+}
+
+// emitProfilePictureFailure records a failed live metadata lookup without the
+// JID, URL, image id or SDK error text.
+func emitProfilePictureFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Warn(eventProfilePictureFailed, "reason", sendFailureReason(err))
 }
 
 func emitStoreFailure(logger *slog.Logger) {

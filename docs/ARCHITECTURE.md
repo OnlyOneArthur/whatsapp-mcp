@@ -24,13 +24,49 @@ WhatsApp linked-device service
 
 | Component | Responsibility and contract today |
 | --- | --- |
-| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react`, `/api/group-info`, `/api/download`, `/api/edit`, `/api/revoke` and `/api/mark-read` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/group-info` permits an opt-in live group metadata/participant read for one exact allowlisted canonical `@g.us` JID; `/api/download` and staged `/api/send` media are opt-in, token-gated, and bounded to allowlisted CDN hosts and rooted local paths; media URLs are parsed as HTTPS with no userinfo and the default or `443` port, downloads run under a 25-second deadline, and media sends reject quoted replies rather than ignore them. `/api/edit`, `/api/revoke` and `/api/mark-read` each have an independent opt-in flag, accept only eligible stored messages in an exact allowlisted chat, and change the local mirror only after SDK confirmation. |
+| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react`, `/api/group-info`, `/api/profile-picture`, `/api/download`, `/api/edit`, `/api/revoke` and `/api/mark-read` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/group-info` permits an opt-in live group metadata/participant read for one exact allowlisted canonical `@g.us` JID; `/api/profile-picture` permits an opt-in metadata-only profile-picture lookup for one exact allowlisted canonical `@s.whatsapp.net` or `@g.us` JID, validates and discards returned URLs, and never downloads the image; staged `/api/send` media accepts a bounded optional `caption` for image, video, and document uploads and rejects captions for audio; `/api/download` and staged `/api/send` media are opt-in, token-gated, and bounded to allowlisted CDN hosts and rooted local paths; media URLs are parsed as HTTPS with no userinfo and the default or `443` port, downloads run under a 25-second deadline, and media sends reject quoted replies rather than ignore them. `/api/edit`, `/api/revoke` and `/api/mark-read` each have an independent opt-in flag, accept only eligible stored messages in an exact allowlisted chat, and change the local mirror only after SDK confirmation. |
 | WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
 | App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, media metadata, and an optional authoritative `direct_path`. `PRAGMA user_version = 2` marks the layout; the upgrade adds `direct_path` without rewriting legacy rows, and downgrade leaves the ignored column in place. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched; the opt-in media cache lives under `WHATSAPP_MCP_DATA_DIR/media/`. |
-| [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media downloads and staged sends are separate opt-ins with exact recipient policy; disabled media tools perform no file or network I/O. Group info, edits, revokes and read receipts are separate opt-ins and reuse the same token and exact allowlist. The download tool is not read-only because it writes a private cache file, but it is idempotent and open-world. |
+| [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media downloads and staged sends are separate opt-ins with exact recipient policy; disabled media tools perform no file or network I/O. Group info, profile-picture metadata, edits, revokes and read receipts are separate opt-ins and reuse the same token and exact allowlist. The download tool is not read-only because it writes a private cache file, but it is idempotent and open-world. |
 | MCP client | Owns stdio subprocess lifecycle and user-facing confirmation UX. Model instructions and client hints do not constitute authorization at the server. |
 
-Stdio tools (17): `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `get_group_info`, `send_file`, `send_audio_message`, `download_media`, `edit_message`, `revoke_message`, `mark_read`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
+Stdio tools (18): `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `get_group_info`, `get_profile_picture`, `send_file`, `send_audio_message`, `download_media`, `edit_message`, `revoke_message`, `mark_read`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
+
+## Media captions and stickers (R14)
+
+Outbound staged media accepts an optional `caption` for image, video, and
+document sends. The bridge validates UTF-8, a 1024-rune/4096-byte bound, and
+control characters (only newline and tab are allowed), rejects captions on
+audio and caption-only requests without `media_path`, attaches the caption to
+the matching protobuf message, and persists it as the mirrored message content.
+The same field is available on authenticated `POST /api/send`; existing media
+callers that put text in `message` retain legacy behavior.
+
+Incoming `StickerMessage` values are stored with `media_type="sticker"`, a
+`sticker.webp` filename fallback, and the same authoritative URL, media key,
+hashes, length, and direct path as other media. The pinned SDK implements
+`DownloadableMessage` for `*waE2E.StickerMessage` and maps it to
+`whatsmeow.MediaImage` in `GetMediaType`; `mediaTypeForDownload` mirrors that
+mapping, so opt-in `/api/download` keeps the 25 MiB cap, private `os.OpenRoot`
+cache, and WhatsApp CDN allowlist. Live captioned sends and sticker downloads
+remain unverified until an opt-in live check.
+
+## Profile picture metadata (R14)
+
+`POST /api/profile-picture` is an independent opt-in read guarded by
+`WHATSAPP_MCP_ENABLE_PROFILE_PICTURE=1`, the shared token, exact recipient
+allowlist, drain gate, 64 KiB body cap, 15-second timeout, and no retries. The
+disabled check runs before request decoding or allowlist evaluation. It accepts
+only canonical device-free `@s.whatsapp.net` and `@g.us` JIDs. The transport
+seam calls the pinned SDK's `GetProfilePictureInfo` with `Preview` and maps
+`ErrProfilePictureNotSet` and `ErrProfilePictureUnauthorized` to successful
+metadata results with `has_picture: false`; unexpected failures return `502`
+with a redacted `profile_picture_failed` lifecycle record. Returned URLs must
+pass WhatsApp CDN validation and are discarded, and returned direct paths must
+pass `validMediaDirectPath`; the bridge never downloads or returns the image
+URL. The `get_profile_picture` tool applies the same local gates and returns
+bounded metadata only. Live profile-picture IQs and SDK side effects remain
+unverified.
 
 ## Group info (R15)
 

@@ -22,45 +22,48 @@ import (
 )
 
 type crossLanguageManifest struct {
-	BaseURL             string `json:"base_url"`
-	StartupBaseURL      string `json:"startup_base_url"`
-	DisabledBaseURL     string `json:"disabled_base_url"`
-	Token               string `json:"token"`
-	DataDir             string `json:"data_dir"`
-	OwnJID              string `json:"own_jid"`
-	DirectChat          string `json:"direct_chat"`
-	GroupChat           string `json:"group_chat"`
-	GroupAuthor         string `json:"group_author"`
-	DirectName          string `json:"direct_name"`
-	GroupName           string `json:"group_name"`
-	DirectTargetID      string `json:"direct_target_id"`
-	DirectTargetContent string `json:"direct_target_content"`
-	GroupTargetID       string `json:"group_target_id"`
-	GroupContent        string `json:"group_content"`
-	EditedID            string `json:"edited_id"`
-	EditedContent       string `json:"edited_content"`
-	RevokedID           string `json:"revoked_id"`
-	RevokedPlaceholder  string `json:"revoked_placeholder"`
-	MediaID             string `json:"media_id"`
-	MediaContent        string `json:"media_content"`
-	MediaPath           string `json:"media_path"`
-	AudioPath           string `json:"audio_path"`
-	MediaDownload       string `json:"media_download_content"`
-	LatestID            string `json:"latest_id"`
-	LatestContent       string `json:"latest_content"`
-	MissingID           string `json:"missing_id"`
-	FailureRecipient    string `json:"failure_recipient"`
-	GroupInfoName       string `json:"group_info_name"`
-	GroupInfoTopic      string `json:"group_info_topic"`
-	GroupInfoOwnerJID   string `json:"group_info_owner_jid"`
-	GroupInfoCreatedAt  string `json:"group_info_created_at"`
-	GroupInfoAdminJID   string `json:"group_info_admin_jid"`
-	GroupInfoSuperAdmin string `json:"group_info_super_admin_jid"`
-	GroupInfoCount      int    `json:"group_info_participant_count"`
-	ActionEditID        string `json:"action_edit_id"`
-	ActionEditBefore    string `json:"action_edit_before"`
-	ActionEditAfter     string `json:"action_edit_after"`
-	ActionRevokeID      string `json:"action_revoke_id"`
+	BaseURL              string `json:"base_url"`
+	StartupBaseURL       string `json:"startup_base_url"`
+	DisabledBaseURL      string `json:"disabled_base_url"`
+	Token                string `json:"token"`
+	DataDir              string `json:"data_dir"`
+	OwnJID               string `json:"own_jid"`
+	DirectChat           string `json:"direct_chat"`
+	GroupChat            string `json:"group_chat"`
+	GroupAuthor          string `json:"group_author"`
+	DirectName           string `json:"direct_name"`
+	GroupName            string `json:"group_name"`
+	DirectTargetID       string `json:"direct_target_id"`
+	DirectTargetContent  string `json:"direct_target_content"`
+	GroupTargetID        string `json:"group_target_id"`
+	GroupContent         string `json:"group_content"`
+	EditedID             string `json:"edited_id"`
+	EditedContent        string `json:"edited_content"`
+	RevokedID            string `json:"revoked_id"`
+	RevokedPlaceholder   string `json:"revoked_placeholder"`
+	MediaID              string `json:"media_id"`
+	MediaContent         string `json:"media_content"`
+	MediaPath            string `json:"media_path"`
+	AudioPath            string `json:"audio_path"`
+	MediaDownload        string `json:"media_download_content"`
+	LatestID             string `json:"latest_id"`
+	LatestContent        string `json:"latest_content"`
+	MissingID            string `json:"missing_id"`
+	FailureRecipient     string `json:"failure_recipient"`
+	GroupInfoName        string `json:"group_info_name"`
+	GroupInfoTopic       string `json:"group_info_topic"`
+	GroupInfoOwnerJID    string `json:"group_info_owner_jid"`
+	GroupInfoCreatedAt   string `json:"group_info_created_at"`
+	GroupInfoAdminJID    string `json:"group_info_admin_jid"`
+	GroupInfoSuperAdmin  string `json:"group_info_super_admin_jid"`
+	GroupInfoCount       int    `json:"group_info_participant_count"`
+	ProfilePictureID     string `json:"profile_picture_id"`
+	ProfilePictureType   string `json:"profile_picture_type"`
+	ProfilePictureDirect string `json:"profile_picture_direct_path"`
+	ActionEditID         string `json:"action_edit_id"`
+	ActionEditBefore     string `json:"action_edit_before"`
+	ActionEditAfter      string `json:"action_edit_after"`
+	ActionRevokeID       string `json:"action_revoke_id"`
 }
 
 type capturedTextSend struct {
@@ -138,6 +141,8 @@ func TestCrossLanguageE2E(t *testing.T) {
 		groupInfoTopic   = "Fixture group topic"
 		groupInfoCreated = "2020-01-02T03:04:05Z"
 		groupInfoSuper   = "16660000000@s.whatsapp.net"
+		profileID        = "cross-language-profile-picture"
+		profileDirect    = "/v/t62.7/cross-language-profile"
 		ownJID           = fixtureOwnerPN + "@s.whatsapp.net"
 		failureRecipient = "199@s.whatsapp.net"
 	)
@@ -151,6 +156,7 @@ func TestCrossLanguageE2E(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_GROUP_INFO", "1")
+	t.Setenv("WHATSAPP_MCP_ENABLE_PROFILE_PICTURE", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_MESSAGE_EDIT", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_MARK_READ", "1")
@@ -333,6 +339,24 @@ func TestCrossLanguageE2E(t *testing.T) {
 		}, nil
 	}}
 
+	profilePicture := &profilePictureService{
+		lookup: func(ctx context.Context, jid types.JID, params *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error) {
+			if jid.String() != directChat {
+				return nil, whatsmeow.ErrProfilePictureNotSet
+			}
+			pictureType := "image"
+			if params != nil && params.Preview {
+				pictureType = "preview"
+			}
+			return &types.ProfilePictureInfo{
+				ID:         profileID,
+				Type:       pictureType,
+				DirectPath: profileDirect,
+				URL:        "https://mmg.whatsapp.net" + profileDirect,
+			}, nil
+		},
+	}
+
 	actions := &actionService{
 		lookupEdit:     store.lookupEditTarget,
 		lookupRevoke:   store.lookupRevokeTarget,
@@ -350,7 +374,7 @@ func TestCrossLanguageE2E(t *testing.T) {
 		lifecycle: newLifecycleLogger(&strings.Builder{}),
 	}
 	enabledMux := http.NewServeMux()
-	registerRESTRoutesWithReactions(enabledMux, sendText, reactions, media, groupInfo, actions)
+	registerRESTRoutesWithReactions(enabledMux, sendText, reactions, media, groupInfo, profilePicture, actions)
 	baseURL := startCrossLanguageServer(t, enabledMux)
 	startupURL := startCrossLanguageServer(t, http.NewServeMux())
 	var mediaEnvMu sync.Mutex
@@ -373,45 +397,48 @@ func TestCrossLanguageE2E(t *testing.T) {
 	disabledURL := startCrossLanguageServer(t, disabledMux)
 
 	manifest := crossLanguageManifest{
-		BaseURL:             baseURL,
-		StartupBaseURL:      startupURL,
-		DisabledBaseURL:     disabledURL,
-		Token:               token,
-		DataDir:             dataDir,
-		OwnJID:              ownJID,
-		DirectChat:          directChat,
-		GroupChat:           groupChat,
-		GroupAuthor:         groupAuthor,
-		DirectName:          directName,
-		GroupName:           groupName,
-		DirectTargetID:      directTargetID,
-		DirectTargetContent: directContent,
-		GroupTargetID:       groupTargetID,
-		GroupContent:        groupContent,
-		EditedID:            editedID,
-		EditedContent:       editedContent,
-		RevokedID:           revokedID,
-		RevokedPlaceholder:  revokedMessageContent,
-		MediaID:             mediaID,
-		MediaContent:        mediaContent,
-		MediaPath:           mediaPath,
-		AudioPath:           audioPath,
-		MediaDownload:       mediaDownload,
-		LatestID:            latestID,
-		LatestContent:       latestContent,
-		MissingID:           missingID,
-		FailureRecipient:    failureRecipient,
-		GroupInfoName:       groupInfoName,
-		GroupInfoTopic:      groupInfoTopic,
-		GroupInfoOwnerJID:   ownJID,
-		GroupInfoCreatedAt:  groupInfoCreated,
-		GroupInfoAdminJID:   groupAuthor,
-		GroupInfoSuperAdmin: groupInfoSuper,
-		GroupInfoCount:      2,
-		ActionEditID:        actionEditID,
-		ActionEditBefore:    actionEditBefore,
-		ActionEditAfter:     actionEditAfter,
-		ActionRevokeID:      actionRevokeID,
+		BaseURL:              baseURL,
+		StartupBaseURL:       startupURL,
+		DisabledBaseURL:      disabledURL,
+		Token:                token,
+		DataDir:              dataDir,
+		OwnJID:               ownJID,
+		DirectChat:           directChat,
+		GroupChat:            groupChat,
+		GroupAuthor:          groupAuthor,
+		DirectName:           directName,
+		GroupName:            groupName,
+		DirectTargetID:       directTargetID,
+		DirectTargetContent:  directContent,
+		GroupTargetID:        groupTargetID,
+		GroupContent:         groupContent,
+		EditedID:             editedID,
+		EditedContent:        editedContent,
+		RevokedID:            revokedID,
+		RevokedPlaceholder:   revokedMessageContent,
+		MediaID:              mediaID,
+		MediaContent:         mediaContent,
+		MediaPath:            mediaPath,
+		AudioPath:            audioPath,
+		MediaDownload:        mediaDownload,
+		LatestID:             latestID,
+		LatestContent:        latestContent,
+		MissingID:            missingID,
+		FailureRecipient:     failureRecipient,
+		GroupInfoName:        groupInfoName,
+		GroupInfoTopic:       groupInfoTopic,
+		GroupInfoOwnerJID:    ownJID,
+		GroupInfoCreatedAt:   groupInfoCreated,
+		GroupInfoAdminJID:    groupAuthor,
+		GroupInfoSuperAdmin:  groupInfoSuper,
+		GroupInfoCount:       2,
+		ProfilePictureID:     profileID,
+		ProfilePictureType:   "preview",
+		ProfilePictureDirect: profileDirect,
+		ActionEditID:         actionEditID,
+		ActionEditBefore:     actionEditBefore,
+		ActionEditAfter:      actionEditAfter,
+		ActionRevokeID:       actionRevokeID,
 	}
 	manifestPath := filepath.Join(root, "cross-language-e2e.json")
 	encoded, err := json.MarshalIndent(manifest, "", "  ")

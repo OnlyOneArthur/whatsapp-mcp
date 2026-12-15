@@ -22,6 +22,7 @@ from pydantic import AnyUrl
 from whatsapp import (
     edit_message,
     get_group_info,
+    get_profile_picture,
     mark_read,
     revoke_message,
     send_message,
@@ -165,6 +166,10 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "revoke_message": ({"chat_jid", "message_id"}, {"success", "message"}),
             "mark_read": ({"chat_jid", "message_ids"}, {"success", "message"}),
             "get_group_info": ({"chat_jid"}, {"success", "message", "group"}),
+            "get_profile_picture": (
+                {"jid"},
+                {"success", "message", "jid", "has_picture", "status", "id", "type", "direct_path"},
+            ),
             "send_file": ({"recipient", "media_path"}, {"success", "message"}),
             "send_audio_message": ({"recipient", "media_path"}, {"success", "message"}),
             "download_media": ({"message_id", "chat_jid"}, {"success", "message", "path"}),
@@ -174,6 +179,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         optional_outputs = {
             "send_message": {"message_id"},
             "get_group_info": {"group"},
+            "get_profile_picture": {"jid", "has_picture", "status", "id", "type", "direct_path"},
             "download_media": {"path"},
         }
         assert tools.keys() == snapshot.keys()
@@ -195,7 +201,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert annotations.idempotentHint == (
                 name not in {"send_message", "send_file", "send_audio_message"}
             )
-            assert annotations.openWorldHint == (name in writes or name == "get_group_info")
+            assert annotations.openWorldHint == (
+                name in writes or name in {"get_group_info", "get_profile_picture"}
+            )
         for name, field, schema in (
             ("search_contacts", "query", {"type": "string", "maxLength": 512}),
             ("list_messages", "limit", {"type": "integer", "minimum": 1, "maximum": 50}),
@@ -212,6 +220,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("edit_message", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("revoke_message", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("get_group_info", "chat_jid", {"type": "string", "minLength": 1, "maxLength": 128}),
+            ("get_profile_picture", "jid", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("send_file", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("send_audio_message", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("download_media", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
@@ -222,7 +231,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert {key: value for key, value in prop.items() if key not in {"title", "default"}} == schema
         message_type_schema = tools["list_messages"].inputSchema["properties"]["message_type"]
         assert set(message_type_schema["anyOf"][0]["enum"]) == {
-            "text", "image", "video", "audio", "document"
+            "text", "image", "video", "audio", "document", "sticker"
         }
         chat_schema = tools["get_chat"].outputSchema
         assert chat_schema and chat_schema["$defs"]["Chat"]["properties"]["last_message_time"]["anyOf"] == [
@@ -354,12 +363,13 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("mark_read", {"chat_jid": "100@g.us", "message_ids": []}),
             ("mark_read", {"chat_jid": "100@g.us", "message_ids": ["x"] * 51}),
             ("get_group_info", {"chat_jid": "x" * 129}),
+            ("get_profile_picture", {"jid": "x" * 129}),
             ("download_media", {"message_id": "x" * 129, "chat_jid": "100@g.us"}),
             ("search_messages_fts", {"query": "x" * 513}),
             ("search_messages_fts", {"query": "x", "max_chars": 0}),
             ("search_messages_fts", {"query": "x", "limit": 0}),
             ("list_messages", {"limit": -1}),
-            ("list_messages", {"message_type": "sticker"}),
+            ("list_messages", {"message_type": "animation"}),
             ("list_chats", {"page": 1001}),
             ("get_contact_chats", {"jid": "100@g.us", "limit": 51}),
             ("get_message_context", {"message_id": "fixture-message", "before": 6}),
@@ -374,6 +384,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("revoke_message", {"chat_jid": "100@g.us", "message_id": "fixture-message"}, "Message revocation is disabled"),
             ("mark_read", {"chat_jid": "100@g.us", "message_ids": ["fixture-message"]}, "Read receipts are disabled"),
             ("get_group_info", {"chat_jid": "100@g.us"}, "Group info is disabled"),
+            ("get_profile_picture", {"jid": "100@g.us"}, "Profile picture is disabled"),
             ("send_file", {"recipient": "100@g.us", "media_path": "fixture.png"}, "Media sending is disabled"),
             ("send_audio_message", {"recipient": "100@g.us", "media_path": "fixture.wav"}, "Media sending is disabled"),
             ("download_media", {"message_id": "fixture-message", "chat_jid": "100@g.us"}, "Media downloads are disabled"),
@@ -392,6 +403,12 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
                 status = {**status, "path": None}
             if name == "get_group_info":
                 status = {**status, "group": None}
+            if name == "get_profile_picture":
+                status = {
+                    **status,
+                    "jid": None, "has_picture": None, "status": None,
+                    "id": None, "type": None, "direct_path": None,
+                }
             assert denied.structuredContent == status
         empty = await session.call_tool("list_messages", {"query": "no matching fixture"})
         assert not empty.isError and empty.content[0].type == "text"
@@ -697,6 +714,39 @@ def check_group_info_policy() -> None:
         assert response.close.call_count == 1
 
 
+def check_profile_picture_policy() -> None:
+    fixture_token = "0123456789abcdef" * 4
+    env = {
+        "WHATSAPP_MCP_BRIDGE_TOKEN": fixture_token,
+        "WHATSAPP_MCP_ENABLE_PROFILE_PICTURE": "1",
+        "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 200@s.whatsapp.net ",
+    }
+    found = {
+        "success": True, "message": "Profile picture retrieved", "jid": "100@g.us",
+        "has_picture": True, "status": "available", "id": "picture-id",
+        "type": "image", "direct_path": "/v/t62/photo",
+    }
+    with patch.dict(os.environ, env), patch("requests.Session", autospec=True) as session:
+        assert get_profile_picture("100") == {"success": False, "message": "Recipient is not allowed"}
+        assert get_profile_picture("100@lid") == {"success": False, "message": "Recipient is not allowed"}
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            assert get_profile_picture("100@g.us") == {
+                "success": False, "message": "Bridge credential is not configured"
+            }
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_PROFILE_PICTURE": "0"}):
+            assert get_profile_picture("100@g.us") == {
+                "success": False, "message": "Profile picture is disabled"
+            }
+        session.assert_not_called()
+        client = session.return_value.__enter__.return_value
+        response = client.post.return_value
+        response.status_code = 200
+        response.iter_content.return_value = [json.dumps(found).encode()]
+        assert get_profile_picture("100@g.us") == found
+        assert client.trust_env is False
+        assert response.close.call_count == 1
+
+
 def check_action_send_policy() -> None:
     fixture_token = "0123456789abcdef" * 4
     env = {
@@ -743,6 +793,7 @@ async def main(installed_python: Path | None = None) -> None:
     check_text_send_policy()
     check_reaction_send_policy()
     check_group_info_policy()
+    check_profile_picture_policy()
     check_action_send_policy()
     with TemporaryDirectory(prefix="whatsapp-mcp-smoke-") as directory:
         app = create_fixture(Path(directory))

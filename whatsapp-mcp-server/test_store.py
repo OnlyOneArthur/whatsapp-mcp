@@ -640,7 +640,7 @@ class MessageTypeFilterTests(StoreTestCase):
             patch.object(whatsapp, "open_message_db") as opened,
             self.assertRaisesRegex(ValueError, "^message_type must be"),
         ):
-            whatsapp.list_messages(message_type="sticker")
+            whatsapp.list_messages(message_type="animation")
         self.assertFalse(opened.called)
 
 
@@ -1341,6 +1341,156 @@ class GroupInfoTests(unittest.TestCase):
         self.assertEqual(self.client.post.call_count, 1)
 
 
+class ProfilePictureTests(unittest.TestCase):
+    """Opt-in profile-picture metadata uses the R15 boundary pattern."""
+
+    TOKEN = "0123456789abcdef" * 4
+    CHAT = "100@g.us"
+    OTHER = "200@s.whatsapp.net"
+    FOUND: ClassVar[dict[str, Any]] = {
+        "success": True,
+        "message": "Profile picture retrieved",
+        "jid": "100@g.us",
+        "has_picture": True,
+        "status": "available",
+        "id": "picture-id",
+        "type": "image",
+        "direct_path": "/v/t62/photo",
+    }
+
+    def setUp(self):
+        self._env = patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_BRIDGE_TOKEN": self.TOKEN,
+                "WHATSAPP_MCP_ENABLE_PROFILE_PICTURE": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": f" {self.CHAT} , {self.OTHER} ",
+            },
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self._session_patch = patch("requests.Session", autospec=True)
+        self.session = self._session_patch.start()
+        self.addCleanup(self._session_patch.stop)
+        self.client = self.session.return_value.__enter__.return_value
+        self.response = self.client.post.return_value
+        self.response.status_code = 200
+        self.response.iter_content.return_value = [json.dumps(self.FOUND).encode()]
+
+    def test_disabled_by_default_without_bridge_calls(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_PROFILE_PICTURE": ""}):
+            self.assertEqual(
+                whatsapp.get_profile_picture(self.CHAT),
+                {"success": False, "message": "Profile picture is disabled"},
+            )
+        self.session.assert_not_called()
+
+    def test_recipient_must_be_allowlisted_canonical_jid(self):
+        for jid in ("100", "100@lid", "100@s.whatsapp.net", "200@g.us", f" {self.CHAT}"):
+            with self.subTest(jid=jid):
+                self.assertEqual(
+                    whatsapp.get_profile_picture(jid),
+                    {"success": False, "message": "Recipient is not allowed"},
+                )
+        self.session.assert_not_called()
+
+    def test_missing_token_fails_before_http(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            self.assertEqual(
+                whatsapp.get_profile_picture(self.CHAT),
+                {"success": False, "message": "Bridge credential is not configured"},
+            )
+        self.session.assert_not_called()
+
+    def test_success_is_bounded_and_closes_response(self):
+        self.assertEqual(whatsapp.get_profile_picture(self.CHAT, preview=False), self.FOUND)
+        self.client.post.assert_called_once_with(
+            "http://127.0.0.1:8080/api/profile-picture",
+            json={"jid": self.CHAT, "preview": False},
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+            allow_redirects=False,
+            stream=True,
+            timeout=(3, 20),
+        )
+        self.response.iter_content.assert_called_once_with(chunk_size=8192)
+        self.response.close.assert_called_once_with()
+        self.assertIs(self.client.trust_env, False)
+
+    def test_status_results_and_omitted_metadata(self):
+        for status, has_picture in (("not_set", False), ("unauthorized", False)):
+            payload = {
+                "success": True, "message": "status", "jid": self.CHAT,
+                "has_picture": has_picture, "status": status,
+            }
+            self.response.iter_content.return_value = [json.dumps(payload).encode()]
+            self.assertEqual(
+                whatsapp.get_profile_picture(self.CHAT),
+                {
+                    "success": True, "message": "Profile picture retrieved",
+                    "jid": self.CHAT, "has_picture": False, "status": status,
+                },
+            )
+
+    def test_malformed_payload_is_rejected(self):
+        for payload in (
+            {"success": False},
+            {**self.FOUND, "jid": self.OTHER},
+            {**self.FOUND, "has_picture": "true"},
+            {**self.FOUND, "status": "other"},
+            {**self.FOUND, "has_picture": False},
+            {**self.FOUND, "status": "not_set"},
+            {**self.FOUND, "id": 1},
+            {**self.FOUND, "direct_path": "/v/../secret"},
+            {**self.FOUND, "direct_path": "https://evil.example/photo"},
+        ):
+            with self.subTest(payload=payload):
+                self.response.iter_content.return_value = [json.dumps(payload).encode()]
+                self.assertEqual(
+                    whatsapp.get_profile_picture(self.CHAT),
+                    {"success": False, "message": "Invalid bridge response"},
+                )
+
+    def test_response_size_and_chunk_types_are_bounded(self):
+        for chunks in (
+            [b"x" * (64 * 1024 + 1)],
+            [b"x" * (64 * 1024), b"y"],
+            ["not bytes"],
+        ):
+            with self.subTest(chunks=len(chunks)):
+                self.response.iter_content.return_value = chunks
+                self.assertEqual(
+                    whatsapp.get_profile_picture(self.CHAT),
+                    {"success": False, "message": "Invalid bridge response"},
+                )
+                self.response.close.assert_called()
+
+    def test_disabled_allowlist_and_http_errors_map_safely(self):
+        for code, body, message in (
+            (403, {"success": False, "message": "Profile picture is disabled"}, "Profile picture is disabled"),
+            (403, {"success": False, "message": "Recipient is not allowed"}, "Recipient is not allowed"),
+            (403, {"success": False, "message": "other"}, "Bridge rejected profile picture (HTTP 403)"),
+            (400, {"success": False, "message": "Invalid profile JID"}, "Bridge rejected profile picture (HTTP 400)"),
+            (502, {"success": False, "message": "failed"}, "Bridge failed to retrieve profile picture (HTTP 502)"),
+        ):
+            with self.subTest(code=code, body=body):
+                self.response.status_code = code
+                self.response.iter_content.return_value = [json.dumps(body).encode()]
+                self.assertEqual(
+                    whatsapp.get_profile_picture(self.CHAT),
+                    {"success": False, "message": message},
+                )
+
+    def test_request_failure_never_retries(self):
+        import requests
+
+        self.client.post.side_effect = requests.Timeout("fixture")
+        self.assertEqual(
+            whatsapp.get_profile_picture(self.CHAT),
+            {"success": False, "message": "Bridge request failed"},
+        )
+        self.assertEqual(self.client.post.call_count, 1)
+
+
 class TextSendTests(unittest.TestCase):
     """The bridge message id is surfaced only when it is a bounded token."""
 
@@ -1613,6 +1763,20 @@ class MediaActionTests(unittest.TestCase):
             "media_path": "voice.ogg",
             "media_type": "audio",
         }
+
+    def test_send_file_caption_payload_and_validation(self):
+        self.assertEqual(whatsapp.send_file(self.CHAT, self.PATH, "line one\nline two\ttab"), (True, "Media sent"))
+        assert self.client.post.call_args.kwargs["json"] == {
+            "recipient": self.CHAT,
+            "media_path": self.PATH,
+            "caption": "line one\nline two\ttab",
+        }
+        self.client.post.reset_mock()
+        for caption in ("bad\x01caption", "a" * 1025, "\U0001F600" * 1024 + "x"):
+            with self.subTest(caption=caption[:12]):
+                self.assertEqual(whatsapp.send_file(self.CHAT, self.PATH, caption), (False, "Invalid caption"))
+        self.assertEqual(whatsapp._send_media(self.CHAT, "voice.ogg", "audio", "not allowed"), (False, "Captions are not supported for audio"))
+        self.client.post.assert_not_called()
 
     def test_send_mappings_are_distinct(self):
         for code, body, message in (

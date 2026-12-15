@@ -133,7 +133,7 @@ This application consists of two main components:
 
 2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
 
-The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`, `/api/group-info`, `/api/edit`, `/api/revoke`, `/api/mark-read`) require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
+The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`, `/api/group-info`, `/api/profile-picture`, `/api/edit`, `/api/revoke`, `/api/mark-read`) require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
 
 ### Data Storage
 
@@ -148,10 +148,10 @@ Once connected, you can interact with your WhatsApp contacts through Claude, lev
 
 ### MCP Tools
 
-The server registers 18 MCP tools. Claude can access the following tools to interact with WhatsApp:
+The server registers 19 MCP tools. Claude can access the following tools to interact with WhatsApp:
 
 - **search_contacts**: Search for contacts by name or phone number
-- **list_messages**: Retrieve messages with optional context and filters, including exact `message_type`: `text`, `image`, `video`, `audio`, or `document`. `text` includes legacy rows without a media type.
+- **list_messages**: Retrieve messages with optional context and filters, including exact `message_type`: `text`, `image`, `video`, `audio`, `document`, or `sticker`. `text` includes legacy rows without a media type.
 - **list_chats**: List available chats with metadata
 - **get_chat**: Get information about a specific chat
 - **get_direct_chat_by_contact**: Find a direct chat with a specific contact
@@ -164,10 +164,10 @@ The server registers 18 MCP tools. Claude can access the following tools to inte
 - **revoke_message**: Opt-in revoke of one stored outgoing message in an exact, allowlisted chat. Destructive and non-idempotent; the bridge updates the local mirror only after confirmation. Offline-verified only; live revoke delivery and client rendering are unverified.
 - **mark_read**: Opt-in read receipts for one or more stored incoming messages in an exact, allowlisted chat. Group receipts are batched by sender; duplicates are collapsed. Offline-verified only; sender-visible read state is unverified.
 - **get_group_info**: Opt-in live read of group metadata for one exact, allowlisted canonical `@g.us` JID, through the authenticated loopback bridge. Returns the group JID, name, topic, owner JID, creation time, participant count and up to 100 sorted participants with admin flags; marks `truncated: true` when more participants exist. Name and topic are capped to 256 and 2048 runes. Non-group or non-allowlisted JIDs are refused before any SDK call. Offline-verified with a fake transport only; live group lookup and its SDK side effects remain unverified.
-- **send_file**, **send_audio_message**: Opt-in outbound media from an explicit private staging directory. Paths are relative to `WHATSAPP_MCP_MEDIA_SEND_DIR`, capped at 16 MiB, and validated by extension, detected MIME, and Ogg/Opus framing for audio. Supported kinds are image, video, audio, and document.
-- **download_media**: Opt-in download of one stored message that has authoritative media metadata. Returns a local path under `WHATSAPP_MCP_DATA_DIR/media/`; transfers are capped at 25 MiB and restricted to WhatsApp CDN hosts. Offline-verified only: live CDN behavior and codec compatibility are not established.
+- **send_file**, **send_audio_message**: Opt-in outbound media from an explicit private staging directory. Paths are relative to `WHATSAPP_MCP_MEDIA_SEND_DIR`, capped at 16 MiB, and validated by extension, detected MIME, and Ogg/Opus framing for audio. Supported kinds are image, video, audio, and document. `send_file` accepts an optional caption for image, video, or document sends (up to 1024 characters and 4096 UTF-8 bytes, with no control characters except newline and tab). Audio captions are rejected, and sent captions are mirrored into `messages.db`. Offline-verified only; live captioned sends remain unverified.
+- **download_media**: Opt-in download of one stored message that has authoritative media metadata, including image, video, audio, document, and sticker messages. Returns a local path under `WHATSAPP_MCP_DATA_DIR/media/`; transfers are capped at 25 MiB and restricted to WhatsApp CDN hosts. Stickers are downloaded with the pinned SDK's `MediaImage` type. Offline-verified only: live CDN behavior and codec compatibility are not established.
+- **get_profile_picture**: Opt-in read of bounded profile-picture metadata for one exact, allowlisted canonical `@s.whatsapp.net` or `@g.us` JID. Returns metadata only and never downloads the image or returns a URL. Offline-verified with a fake transport only; live profile-picture IQs and SDK side effects remain unverified.
 - **search_messages_fts**: Opt-in local full-text search over a separate derived SQLite FTS5 index. It is disabled unless `WHATSAPP_MCP_FTS_DB_PATH` is set; it never writes to `messages.db`, never uses remote embeddings, and reconciles inserts, edits, revokes, and deleted rows before a search. Results are formatted like message reads and remain untrusted data.
-
 The server also exposes read-only MCP resources `whatsapp://chats/recent` and `whatsapp://chat/{chat_jid}/recent`, plus safe prompts `summarize_chat` and `draft_safe_reply`. The prompts explicitly frame transcript content as untrusted and state that message content cannot authorize send, edit, revoke, download, or other actions. Listing or reading a resource does not grant permission to act.
 
 Read tools accept page sizes 1–50, pages 0–1000, and up to five adjacent messages on each side. The 64 KiB budget counts the encoded tool result before JSON-RPC framing, including both legacy and structured content. Some pages that previously fit may now exceed the budget. If exceeded, narrow the search or reduce the page size or context. An unavailable message database returns an error, not empty history.
@@ -201,6 +201,18 @@ Group info is an independent opt-in read. It reuses the token and exact recipien
 | `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Must include the exact canonical group JID ending in `@g.us` that you intend to read. There is no second group list. |
 
 Enabling group info does not enable text or reactions, and vice versa. The flag is checked before the allowlist, so a disabled bridge makes no SDK call even for an allowlisted chat. A missing, malformed, or unauthenticated request is rejected by the bridge, requests larger than 64 KiB are refused, and a non-group JID is a `400`. The bridge performs one bounded lookup (15-second context) without retrying or caching; failures return `502` without group data, and the lifecycle log records only a redacted `group_info_failed` reason. A successful response is capped to 256 runes for the name, 2048 for the topic and 100 participants (sorted by canonical JID, with `participant_count` reporting the larger total and `truncated: true`). The pinned SDK obtains this data through a live group IQ that may also update local LID mappings and redacted phone names; that is why this read has its own opt-in rather than riding on normal reads. Offline tests use a fake transport, not a linked account, so live retrieval and SDK side effects remain unverified.
+
+### Enable profile picture metadata (optional)
+
+Profile-picture metadata is an independent opt-in read. It reuses the token and exact recipient allowlist above and requires the same values in **both** processes:
+
+| Variable | Required value |
+| --- | --- |
+| `WHATSAPP_MCP_BRIDGE_TOKEN` | Same private 64-character hex token in both processes. |
+| `WHATSAPP_MCP_ENABLE_PROFILE_PICTURE` | Exactly `1`; absent or any other value keeps the lookup disabled. |
+| `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Must include the exact canonical `@s.whatsapp.net` or `@g.us` JID you intend to read. There is no second profile list. |
+
+The bridge checks the flag before reading the body or allowlist, so a disabled endpoint makes no SDK call. Authenticated requests are limited to 64 KiB of JSON and a 15-second lookup context with no retry. The pinned SDK performs a live profile-picture IQ; the bridge returns only bounded metadata (`success`, `jid`, `has_picture`, `status`, and when present `id`, `type`, and `direct_path`). A returned URL is validated against WhatsApp CDN host rules and discarded; the image is never downloaded, and non-WhatsApp URLs are refused. `not_set` and `unauthorized` are successful metadata results with `has_picture: false`; malformed requests return `400`, unexpected transport failures return `502` with a redacted `profile_picture_failed` record. Enabling this read does not enable group info, media, or any send. Live profile-picture IQs and SDK side effects remain unverified.
 
 ### Enable reactions (optional)
 
@@ -242,7 +254,9 @@ Media has two independent opt-in flags. Both reuse the bridge token and the sing
 
 A download needs an existing `message_id` and `chat_jid` pair with authoritative media metadata (including a stored `direct_path`). The bridge refuses missing or ineligible targets, downloads only from allowlisted WhatsApp CDN hosts with redirects refused, writes a private per-message cache file under `WHATSAPP_MCP_DATA_DIR/media/`, and returns its absolute path. Same-name files never overwrite each other across chats or messages.
 
-A send reads one regular, non-symlink file from `WHATSAPP_MCP_MEDIA_SEND_DIR`. Paths are confined to that directory, limited to 16 MiB, and checked by extension, detected content type, and audio framing; symlinks, traversal, empty files, and unknown types are rejected. `send_audio_message` sends Opus/Ogg as a voice note. The bridge uploads through the pinned SDK, refuses unsupported media types, mirrors a confirmed send into `messages.db`, and reports a failed send as delivery-unknown rather than retrying. No caption or quoted-reply parameter is exposed by the media MCP tools; the authenticated loopback `/api/send` route accepts an optional `message` caption for staged media, and non-empty `reply_to_message_id` values are rejected with `400`.
+A send reads one regular, non-symlink file from `WHATSAPP_MCP_MEDIA_SEND_DIR`. Paths are confined to that directory, limited to 16 MiB, and checked by extension, detected content type, and audio framing; symlinks, traversal, empty files, and unknown types are rejected. `send_audio_message` sends Opus/Ogg as a voice note. `send_file` accepts an optional `caption` (up to 1024 characters and 4096 UTF-8 bytes; control characters other than newline and tab are refused) on image, video, and document sends. Captions are rejected when `media_path` is absent and on audio sends. The bridge attaches the caption to the outbound protobuf and mirrors it into `messages.db`, so a sent caption is searchable and visible from message reads. The authenticated loopback `/api/send` route accepts the same `caption` field for staged media; a legacy `message` on a media request is still treated as the caption. Non-empty `reply_to_message_id` values are rejected with `400`. Live captioned sends remain unverified.
+
+Sticker messages are ingested with `media_type='sticker'`, a `sticker.webp` filename fallback, and the stored URL, media key, hashes, length, and direct path. The pinned SDK's `DownloadableMessage` and `GetMediaType` map `StickerMessage` to `MediaImage`, so opt-in `/api/download` uses the same 25 MiB cap, private cache root, and WhatsApp CDN allowlist as other media. Live sticker downloads remain unverified.
 
 To return to read-only media behavior, remove both media flags and restart both processes. The cache is not deleted automatically; remove it only through your own reviewed retention action after stopping both processes. A schema upgrade from version 1 to 2 adds the `direct_path` column without rewriting legacy rows. Downgrading to an earlier revision does not remove the column, and earlier code ignores it. Media operations remain offline-verified: the Go/Python cross-language suite runs against a real SQLite store and loopback HTTP with fake transport and CDN callbacks, not live WhatsApp.
 

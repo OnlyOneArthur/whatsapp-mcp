@@ -25,11 +25,36 @@ WhatsApp or Meta.
 - Read-only MCP resources `whatsapp://chats/recent` and
   `whatsapp://chat/{chat_jid}/recent`, plus safe prompts `summarize_chat` and
   `draft_safe_reply`. All frame WhatsApp content as untrusted and state that it
-  cannot authorize actions. The discovery surface is now 18 tools.
+  cannot authorize actions. The discovery surface combined with the profile-picture tool reaches 19 tools.
 - Repeatable synthetic LIKE-versus-FTS5 benchmark and measured query-plan
   results in `whatsapp-mcp-server/docs/R22_FTS5_BENCHMARK.md`; tests cover path
   safety, permissions, edit/revoke non-leakage, query injection, purge, and
   stdio resources/prompts.
+- Media captions for opt-in outbound sends. `POST /api/send` and `send_file`
+  accept an optional `caption` for image, video, and document media, reject
+  captions for audio or caption-only sends, bound captions to 1024 runes /
+  4096 UTF-8 bytes, and reject control characters except newline and tab. The
+  caption is attached to the outbound protobuf and mirrored into `messages.db`
+  content so sent captions remain searchable.
+- Verified sticker ingestion and opt-in download. `extractMediaInfo` records
+  incoming `StickerMessage` rows as `media_type='sticker'` with a `.webp`
+  filename fallback; `/api/download` maps stickers to the pinned SDK
+  `MediaImage` type used by `DownloadAny` under the existing 25 MiB cap,
+  private `os.Root` cache, and CDN allowlist.
+- Opt-in, read-only profile picture metadata. `POST /api/profile-picture` and
+  MCP `get_profile_picture` are gated by
+  `WHATSAPP_MCP_ENABLE_PROFILE_PICTURE=1`, exact recipient allowlist, canonical
+  `.s.whatsapp.net`/`.g.us` JID validation, a 15-second timeout, a 64 KiB body
+  cap, and no retries. The bridge wraps `GetProfilePictureInfo`, maps
+  `not_set` and `unauthorized` to non-error metadata responses, returns bounded
+  fields only, and never downloads the returned URL. Unexpected transport
+  failures return a redacted `profile_picture_failed` lifecycle event.
+- Go/Python unit, race, contract, and cross-language E2E coverage for
+  captioned `send_file`, sticker ingestion/download, and profile picture
+  metadata. Combined with the FTS search tool, discovery reaches 19 MCP tools.
+
+Live captioned sends, live sticker downloads, and live profile-picture IQs
+remain unverified until an opt-in live check with a dedicated account.
 
 ## [0.2.0] - 2026-12-15
 

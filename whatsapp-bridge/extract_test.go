@@ -38,6 +38,14 @@ func captionedVideo(caption string) *waProto.Message {
 	}}
 }
 
+func stickerMessage() *waProto.Message {
+	return &waProto.Message{StickerMessage: &waProto.StickerMessage{
+		URL: proto.String(extractFixtureURL), DirectPath: proto.String("/d/fixture-sticker"),
+		MediaKey: []byte("sticker-key"), FileSHA256: []byte("sticker-sha"), FileEncSHA256: []byte("sticker-enc-sha"),
+		FileLength: proto.Uint64(44),
+	}}
+}
+
 func captionedDocument(caption, filename string) *waProto.Message {
 	return &waProto.Message{DocumentMessage: &waProto.DocumentMessage{
 		Caption: proto.String(caption), FileName: proto.String(filename), URL: proto.String(extractFixtureURL), DirectPath: proto.String("/d/fixture-document"),
@@ -118,6 +126,7 @@ func TestExtractMediaInfoReportsMediaAndDocuments(t *testing.T) {
 		{"video", captionedVideo("caption"), "video", ""},
 		{"document keeps filename", captionedDocument("caption", "invoice.pdf"), "document", "invoice.pdf"},
 		{"document without filename", captionedDocument("caption", ""), "document", "document_"},
+		{"sticker", stickerMessage(), "sticker", "sticker.webp"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mediaType, filename, url, mediaKey, sha, encSHA, length, directPath := extractMediaInfo(tc.msg)
@@ -132,6 +141,16 @@ func TestExtractMediaInfoReportsMediaAndDocuments(t *testing.T) {
 					url, len(mediaKey), len(sha), len(encSHA), length)
 			}
 		})
+	}
+}
+
+func TestExtractMediaInfoReportsSticker(t *testing.T) {
+	mediaType, filename, url, mediaKey, sha, encSHA, length, directPath := extractMediaInfo(stickerMessage())
+	if mediaType != "sticker" || filename != "sticker.webp" || url != extractFixtureURL || directPath != "/d/fixture-sticker" {
+		t.Fatalf("sticker = %q %q %q %q", mediaType, filename, url, directPath)
+	}
+	if len(mediaKey) == 0 || len(sha) == 0 || len(encSHA) == 0 || length != 44 {
+		t.Fatalf("sticker metadata incomplete: key=%d sha=%d enc=%d length=%d", len(mediaKey), len(sha), len(encSHA), length)
 	}
 }
 

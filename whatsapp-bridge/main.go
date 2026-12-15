@@ -313,6 +313,7 @@ type SendMessageRequest struct {
 	Message          string `json:"message"`
 	MediaPath        string `json:"media_path,omitempty"`
 	MediaType        string `json:"media_type,omitempty"`
+	Caption          string `json:"caption,omitempty"`
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 }
 
@@ -407,6 +408,13 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 	if aud := msg.GetAudioMessage(); aud != nil {
 		return "audio", "audio_" + time.Now().Format("20060102_150405") + ".ogg",
 			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength(), aud.GetDirectPath()
+	}
+
+	// Stickers use the image key namespace at the SDK layer, but keep their own
+	// stored media type so search and download policy can address them.
+	if sticker := msg.GetStickerMessage(); sticker != nil {
+		return "sticker", "sticker.webp",
+			sticker.GetURL(), sticker.GetMediaKey(), sticker.GetFileSHA256(), sticker.GetFileEncSHA256(), sticker.GetFileLength(), sticker.GetDirectPath()
 	}
 
 	// Check for document message
@@ -519,6 +527,7 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, services ...any) {
 	var media *mediaService
 	var groupInfo *groupInfoService
+	var profilePicture *profilePictureService
 	var actions *actionService
 	for _, service := range services {
 		switch typed := service.(type) {
@@ -526,6 +535,8 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			media = typed
 		case *groupInfoService:
 			groupInfo = typed
+		case *profilePictureService:
+			profilePicture = typed
 		case *actionService:
 			actions = typed
 		}
@@ -580,6 +591,10 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			}
 			return
 		}
+		if req.Caption != "" && req.MediaPath == "" {
+			http.Error(w, "Caption requires media_path", http.StatusBadRequest)
+			return
+		}
 		if req.MediaPath != "" {
 			if media == nil {
 				http.Error(w, "Media sending is disabled", http.StatusForbidden)
@@ -602,7 +617,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 				return
 			}
 			response, status := media.sendMedia(r.Context(), mediaSendInput{
-				Recipient: req.Recipient, Message: req.Message, MediaPath: req.MediaPath, MediaType: req.MediaType,
+				Recipient: req.Recipient, Message: req.Message, MediaPath: req.MediaPath, MediaType: req.MediaType, Caption: req.Caption,
 			})
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
@@ -711,6 +726,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
 	}))
 	mux.HandleFunc("/api/group-info", protect(groupInfo.handle))
+	mux.HandleFunc("/api/profile-picture", protect(profilePicture.handle))
 	mux.HandleFunc("/api/download", protect(func(w http.ResponseWriter, r *http.Request) {
 		if media == nil || os.Getenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") != "1" {
 			http.Error(w, "Media downloads are disabled", http.StatusForbidden)
@@ -977,7 +993,7 @@ func main() {
 		}
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
 		return ok, message, messageID, nil
-	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle))
+	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
 }

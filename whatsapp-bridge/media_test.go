@@ -176,7 +176,7 @@ func TestMediaDownloadRejectsOversizedTransfers(t *testing.T) {
 func TestMediaDownloadRejectsIneligibleMetadata(t *testing.T) {
 	store := mediaFixtureStore(t)
 	seedMediaTarget(t, store, "BAD-PATH", "caption", "image", "https://evil.example/x", "fixture.jpg")
-	seedMediaTarget(t, store, "BAD-TYPE", "caption", "sticker", "/v/t62/fixture", "fixture.webp")
+	seedMediaTarget(t, store, "BAD-TYPE", "caption", "animation", "/v/t62/fixture", "fixture.bin")
 	service := fakeMediaService(store)
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD", "1")
 	mux := mediaMux(t, service)
@@ -185,6 +185,26 @@ func TestMediaDownloadRejectsIneligibleMetadata(t *testing.T) {
 		if res.Code != http.StatusConflict {
 			t.Fatalf("%s = %d %q", id, res.Code, res.Body.String())
 		}
+	}
+}
+
+func TestMediaDownloadSupportsSticker(t *testing.T) {
+	store := mediaFixtureStore(t)
+	seedMediaTarget(t, store, "STICKER-1", "caption", "sticker", "/v/t62/sticker", "fixture.webp")
+	service := fakeMediaService(store)
+	var downloadedType whatsmeow.MediaType
+	service.download = func(_ context.Context, _ string, _, _, _ []byte, mediaType whatsmeow.MediaType, file *os.File) error {
+		downloadedType = mediaType
+		_, err := file.Write([]byte("sticker-bytes"))
+		return err
+	}
+	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD", "1")
+	res := postMediaJSON(t, mediaMux(t, service), "/api/download", `{"message_id":"STICKER-1","chat_jid":"`+mediaChat+`"}`)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"filename":"fixture.webp"`) {
+		t.Fatalf("sticker download = %d %q", res.Code, res.Body.String())
+	}
+	if downloadedType != whatsmeow.MediaImage {
+		t.Fatalf("sticker SDK media type = %q, want %q", downloadedType, whatsmeow.MediaImage)
 	}
 }
 
@@ -366,6 +386,99 @@ func TestMediaSendMirrorsImageAndAudio(t *testing.T) {
 	}
 }
 
+func TestMediaSendAttachesCaptionsAndPersists(t *testing.T) {
+	store := mediaFixtureStore(t)
+	sendDir := t.TempDir()
+	service := fakeMediaService(store)
+	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
+	t.Setenv("WHATSAPP_MCP_MEDIA_SEND_DIR", sendDir)
+	mux := mediaMux(t, service)
+	files := map[string][]byte{
+		"photo.png": pngFixture,
+		"clip.mp4":  append([]byte("\x00\x00\x00\x18ftypmp42"), bytes.Repeat([]byte{2}, 32)...),
+		"note.pdf":  []byte("%PDF-1.4 fixture"),
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(sendDir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sent []*waProto.Message
+	sentID := 0
+	service.send = func(_ context.Context, _ types.JID, msg *waProto.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		sent = append(sent, msg)
+		sentID++
+		return whatsmeow.SendResponse{ID: types.MessageID("CAPTION-" + strconv.Itoa(sentID)), Timestamp: time.Now().UTC()}, nil
+	}
+	for _, tc := range []struct{ file, caption string }{
+		{"photo.png", "image caption"},
+		{"clip.mp4", "video caption"},
+		{"note.pdf", "document caption"},
+	} {
+		res := postMediaJSON(t, mux, "/api/send", `{"recipient":"`+mediaChat+`","media_path":"`+tc.file+`","caption":"`+tc.caption+`"}`)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s send = %d %q", tc.file, res.Code, res.Body.String())
+		}
+	}
+	if len(sent) != 3 || sent[0].GetImageMessage().GetCaption() != "image caption" ||
+		sent[1].GetVideoMessage().GetCaption() != "video caption" ||
+		sent[2].GetDocumentMessage().GetCaption() != "document caption" {
+		t.Fatalf("outbound captions = %v", sent)
+	}
+	for id, want := range map[string]string{"CAPTION-1": "image caption", "CAPTION-2": "video caption", "CAPTION-3": "document caption"} {
+		var content string
+		if err := store.db.QueryRow(`SELECT content FROM messages WHERE id = ? AND chat_jid = ?`, id, mediaChat).Scan(&content); err != nil {
+			t.Fatal(err)
+		}
+		if content != want {
+			t.Errorf("stored content for %s = %q, want %q", id, content, want)
+		}
+	}
+}
+
+func TestMediaSendRejectsInvalidCaptions(t *testing.T) {
+	store := mediaFixtureStore(t)
+	sendDir := t.TempDir()
+	service := fakeMediaService(store)
+	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
+	t.Setenv("WHATSAPP_MCP_MEDIA_SEND_DIR", sendDir)
+	mux := mediaMux(t, service)
+	if err := os.WriteFile(filepath.Join(sendDir, "photo.png"), pngFixture, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sendDir, "voice.ogg"), append([]byte("OggS\x00"), bytes.Repeat([]byte{1}, 32)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	uploads := 0
+	service.upload = func(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+		uploads++
+		return whatsmeow.UploadResponse{}, errors.New("must not upload")
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"caption without media", `{"recipient":"` + mediaChat + `","caption":"orphan"}`},
+		{"control character", `{"recipient":"` + mediaChat + `","media_path":"photo.png","caption":"bad\u0001caption"}`},
+		{"oversized caption", `{"recipient":"` + mediaChat + `","media_path":"photo.png","caption":"` + strings.Repeat("a", maxMediaCaptionRunes+1) + `"}`},
+		{"audio caption", `{"recipient":"` + mediaChat + `","media_path":"voice.ogg","media_type":"audio","caption":"no audio captions"}`},
+		{"legacy message on audio", `{"recipient":"` + mediaChat + `","media_path":"voice.ogg","media_type":"audio","message":"no audio captions"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := postMediaJSON(t, mux, "/api/send", tc.body)
+			if res.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", res.Code, res.Body.String())
+			}
+		})
+	}
+	if uploads != 0 {
+		t.Fatalf("invalid captions reached upload %d times", uploads)
+	}
+	valid := fakeMediaService(store)
+	service.upload = valid.upload
+	res := postMediaJSON(t, mux, "/api/send", `{"recipient":"`+mediaChat+`","media_path":"photo.png","caption":"line one\nline two\ttab"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("allowed whitespace caption = %d %q", res.Code, res.Body.String())
+	}
+}
+
 func TestMediaHTTPTransportBoundsAndHosts(t *testing.T) {
 	calls := 0
 	client := mediaHTTPClient(&http.Transport{})
@@ -399,6 +512,9 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func TestMediaFilenameSanitizer(t *testing.T) {
+	if got := sanitizeMediaFilename("", "sticker"); got != "sticker.webp" {
+		t.Errorf("sticker fallback = %q, want sticker.webp", got)
+	}
 	for _, tc := range []struct{ in, want string }{
 		{"../../evil.jpg", "evil.jpg"},
 		{"photo?.png", "photo.png"},

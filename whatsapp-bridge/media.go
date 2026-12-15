@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
@@ -30,6 +31,8 @@ const (
 	maxMediaSendBytes     = 16 * 1024 * 1024
 	maxMediaPathBytes     = 4096
 	maxMediaFilenameBytes = 120
+	maxMediaCaptionRunes  = 1024
+	maxMediaCaptionBytes  = 4096
 	mediaCacheDirName     = "media"
 )
 
@@ -101,6 +104,10 @@ func mediaTypeForDownload(mediaType string) (whatsmeow.MediaType, bool) {
 		return whatsmeow.MediaAudio, true
 	case "document":
 		return whatsmeow.MediaDocument, true
+	case "sticker":
+		// whatsmeow maps StickerMessage to MediaImage; the stored type remains
+		// sticker so policy and search can distinguish it.
+		return whatsmeow.MediaImage, true
 	default:
 		return "", false
 	}
@@ -312,6 +319,8 @@ func sanitizeMediaFilename(name, mediaType string) string {
 			ext = "ogg"
 		case "document":
 			ext = "bin"
+		case "sticker":
+			ext = "webp"
 		}
 		mt := sanitizeMediaSegment(mediaType, "media")
 		if mt == "" || mt == "media" {
@@ -580,6 +589,22 @@ type mediaSendInput struct {
 	Message   string
 	MediaPath string
 	MediaType string
+	Caption   string
+}
+
+// validateMediaCaption bounds user-supplied caption text and rejects control
+// bytes that would make the stored row unsafe to render. Newlines and tabs are
+// the only controls WhatsApp captions legitimately carry.
+func validateMediaCaption(caption string) error {
+	if !utf8.ValidString(caption) || len(caption) > maxMediaCaptionBytes || utf8.RuneCountInString(caption) > maxMediaCaptionRunes {
+		return errors.New("invalid caption")
+	}
+	for _, r := range caption {
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+			return errors.New("invalid caption")
+		}
+	}
+	return nil
 }
 
 func (service *mediaService) sendMedia(ctx context.Context, input mediaSendInput) (SendMessageResponse, int) {
@@ -642,6 +667,18 @@ func (service *mediaService) sendMedia(ctx context.Context, input mediaSendInput
 	if (declared == "audio" || kind == "audio") && (len(data) < 4 || string(data[:4]) != "OggS") {
 		return SendMessageResponse{Success: false, Message: "Invalid audio file"}, http.StatusBadRequest
 	}
+	caption := input.Caption
+	if caption == "" {
+		caption = input.Message
+	}
+	if caption != "" {
+		if err := validateMediaCaption(caption); err != nil {
+			return SendMessageResponse{Success: false, Message: "Invalid caption"}, http.StatusBadRequest
+		}
+		if kind == "audio" {
+			return SendMessageResponse{Success: false, Message: "Captions are not supported for audio"}, http.StatusBadRequest
+		}
+	}
 	base = sanitizeMediaFilename(base, kind)
 
 	sdkType, ok := mediaTypeForDownload(kind)
@@ -659,7 +696,7 @@ func (service *mediaService) sendMedia(ctx context.Context, input mediaSendInput
 		emitSendFailure(service.lifecycle, err)
 		return SendMessageResponse{Success: false, Message: "Media upload failed; delivery may be unknown"}, http.StatusBadGateway
 	}
-	message := buildOutboundMediaMessage(kind, ext, base, input.Message, uploadResp)
+	message := buildOutboundMediaMessage(kind, ext, base, caption, uploadResp)
 	sendResp, err := service.send(ctx, recipientJID, message)
 	if err != nil {
 		emitSendFailure(service.lifecycle, err)
@@ -677,7 +714,7 @@ func (service *mediaService) sendMedia(ctx context.Context, input mediaSendInput
 		}
 		persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), mirrorStoreTimeout)
 		defer cancelPersist()
-		if err := service.store.StoreMessageWithDirectPath(persistCtx, messageID, recipientJID.ToNonAD().String(), "", sender, input.Message,
+		if err := service.store.StoreMessageWithDirectPath(persistCtx, messageID, recipientJID.ToNonAD().String(), "", sender, caption,
 			sentAt, true, kind, base, uploadResp.URL, uploadResp.MediaKey, uploadResp.FileSHA256, uploadResp.FileEncSHA256, uploadResp.FileLength, uploadResp.DirectPath); err != nil {
 			emitStoreFailure(service.lifecycle)
 		}
@@ -728,7 +765,7 @@ func buildOutboundMediaMessage(kind, ext, filename, caption string, upload whats
 			PTT:           proto.Bool(true),
 		}}
 	case "document":
-		return &waProto.Message{DocumentMessage: &waE2E.DocumentMessage{
+		msg := &waE2E.DocumentMessage{
 			Mimetype:      proto.String(documentMIMEForExt(ext)),
 			FileName:      proto.String(filename),
 			URL:           proto.String(upload.URL),
@@ -737,7 +774,11 @@ func buildOutboundMediaMessage(kind, ext, filename, caption string, upload whats
 			FileSHA256:    upload.FileSHA256,
 			FileEncSHA256: upload.FileEncSHA256,
 			FileLength:    proto.Uint64(length),
-		}}
+		}
+		if caption != "" {
+			msg.Caption = proto.String(caption)
+		}
+		return &waProto.Message{DocumentMessage: msg}
 	default:
 		return nil
 	}

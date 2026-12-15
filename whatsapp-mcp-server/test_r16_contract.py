@@ -77,7 +77,7 @@ class MessageTypeContractTests(StoreTestCase):
             self.store_env(),
             self.assertRaises(ValueError),
         ):
-            whatsapp.list_messages(message_type="sticker", include_context=False)
+            whatsapp.list_messages(message_type="animation", include_context=False)
 
 
 class ContextBatchContractTests(StoreTestCase):

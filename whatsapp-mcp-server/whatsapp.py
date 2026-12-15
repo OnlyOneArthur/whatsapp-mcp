@@ -14,7 +14,13 @@ import requests
 from pydantic import PlainSerializer
 from typing_extensions import TypedDict
 
-MESSAGES_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db')
+MESSAGES_DB_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..",
+    "whatsapp-bridge",
+    "store",
+    "messages.db",
+)
 WHATSAPP_API_BASE_URL = "http://127.0.0.1:8080/api"
 logger = logging.getLogger(__name__)
 
@@ -152,14 +158,14 @@ def _like_pattern(value: str) -> str:
     return f"%{escaped}%"
 
 
-_MESSAGE_TYPES = frozenset({"text", "image", "video", "audio", "document"})
+_MESSAGE_TYPES = frozenset({"text", "image", "video", "audio", "document", "sticker"})
 
 
 def _message_type_condition(value: str) -> tuple[str, list[object]]:
     normalized = value.lower()
     if normalized not in _MESSAGE_TYPES:
         raise ValueError(
-            "message_type must be text, image, video, audio, or document"
+            "message_type must be text, image, video, audio, document, or sticker"
         )
     if normalized == "text":
         return "(messages.media_type IS NULL OR messages.media_type = '')", []
@@ -222,8 +228,11 @@ def _phone_from_jid(jid: str) -> str:
         return identity[1]
     return ""
 
+
 # Pydantic's structured JSON gets an explicit zone; legacy text keeps its raw datetime format.
-StoreTimestamp = Annotated[datetime, PlainSerializer(_normalize_utc, return_type=datetime, when_used="json")]
+StoreTimestamp = Annotated[
+    datetime, PlainSerializer(_normalize_utc, return_type=datetime, when_used="json")
+]
 
 
 @dataclass
@@ -231,11 +240,14 @@ class Message:
     timestamp: StoreTimestamp
     sender: str
     content: str
-    is_from_me: bool | int | None  # SQLite and the legacy wire format use integer flags.
+    is_from_me: (
+        bool | int | None
+    )  # SQLite and the legacy wire format use integer flags.
     chat_jid: str
     id: str
     chat_name: str | None = None
     media_type: str | None = None
+
 
 @dataclass
 class Chat:
@@ -251,17 +263,20 @@ class Chat:
         """Determine if chat is a group based on JID pattern."""
         return self.jid.endswith("@g.us")
 
+
 @dataclass
 class Contact:
     phone_number: str
     name: str | None
     jid: str
 
+
 @dataclass
 class MessageContext:
     message: Message
     before: list[Message]
     after: list[Message]
+
 
 _NAME_LOOKUP_BATCH_SIZE = 500
 _CONTEXT_CHAT_BATCH_SIZE = 50
@@ -290,11 +305,7 @@ def _sender_lookup_jid(
     if is_from_me or not chat_jid:
         return None
     chat_identity = _contact_identity(chat_jid)
-    if (
-        chat_identity is None
-        or chat_identity[0] != "pn"
-        or chat_identity[1] != user
-    ):
+    if chat_identity is None or chat_identity[0] != "pn" or chat_identity[1] != user:
         return None
     return chat_jid
 
@@ -355,9 +366,7 @@ def _prefetch_sender_names(
         key = (message.sender, message.chat_jid, False)
         if key in name_cache:
             continue
-        lookup_jid = _sender_lookup_jid(
-            message.sender, message.chat_jid, False
-        )
+        lookup_jid = _sender_lookup_jid(message.sender, message.chat_jid, False)
         if lookup_jid is None:
             name_cache[key] = message.sender
             continue
@@ -556,7 +565,7 @@ def list_messages(
     include_context: bool = True,
     context_before: int = 1,
     context_after: int = 1,
-    message_type: str | None = None
+    message_type: str | None = None,
 ) -> str:
     """Get messages matching the specified criteria with optional context.
 
@@ -637,10 +646,7 @@ def list_messages(
                 and context_after >= 0
                 and len({message.chat_jid for message in result})
                 <= _CONTEXT_CHAT_BATCH_SIZE
-                and all(
-                    message.chat_jid and message.id
-                    for message in result
-                )
+                and all(message.chat_jid and message.id for message in result)
             )
             contexts = None
             if batchable:
@@ -916,9 +922,7 @@ def _load_message_contexts(
         # nearest-first order; ``after`` was collected far-to-near.
         after_messages.reverse()
         contexts.append(
-            MessageContext(
-                message=target, before=before_messages, after=after_messages
-            )
+            MessageContext(message=target, before=before_messages, after=after_messages)
         )
 
     return contexts
@@ -940,9 +944,7 @@ def get_message_context(
     conn = None
     try:
         conn = open_message_db()
-        return _load_message_context(
-            conn, message_id, before, after, chat_jid=chat_jid
-        )
+        return _load_message_context(conn, message_id, before, after, chat_jid=chat_jid)
     except sqlite3.Error:
         logger.warning("Message database read failed")
         raise MessageStoreError("Message database read failed") from None
@@ -997,8 +999,7 @@ def list_chats(
         params: list[object] = []
         if query:
             where_clauses.append(
-                "(LOWER(c.name) LIKE LOWER(?) ESCAPE '\\' "
-                "OR c.jid LIKE ? ESCAPE '\\')"
+                "(LOWER(c.name) LIKE LOWER(?) ESCAPE '\\' OR c.jid LIKE ? ESCAPE '\\')"
             )
             pattern = _like_pattern(query)
             params.extend([pattern, pattern])
@@ -1256,6 +1257,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Chat | None:
         if conn is not None:
             conn.close()
 
+
 _BRIDGE_MESSAGE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _REPLY_TARGET = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
@@ -1278,16 +1280,18 @@ def send_message(
     if os.getenv("WHATSAPP_MCP_ENABLE_TEXT_SEND") != "1":
         return False, "Text sending is disabled", None
     allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    if not re.fullmatch(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient) or not any(
-        recipient == entry.strip() for entry in allowed
-    ):
+    if not re.fullmatch(
+        r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient
+    ) or not any(recipient == entry.strip() for entry in allowed):
         return False, "Recipient is not allowed", None
     token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured", None
     if not message.strip():
         return False, "Message is required", None
-    if reply_to_message_id is not None and not _REPLY_TARGET.fullmatch(reply_to_message_id):
+    if reply_to_message_id is not None and not _REPLY_TARGET.fullmatch(
+        reply_to_message_id
+    ):
         return False, "Invalid reply target", None
     payload = {"recipient": recipient, "message": message}
     if reply_to_message_id is not None:
@@ -1295,7 +1299,9 @@ def send_message(
 
     try:
         with requests.Session() as session:
-            session.trust_env = False  # The loopback credential must not go through a proxy.
+            session.trust_env = (
+                False  # The loopback credential must not go through a proxy.
+            )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/send",
                 json=payload,
@@ -1312,7 +1318,11 @@ def send_message(
     if 400 <= response.status_code < 500:
         return False, f"Bridge rejected the send (HTTP {response.status_code})", None
     if response.status_code != 200:
-        return False, f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown", None
+        return (
+            False,
+            f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown",
+            None,
+        )
     try:
         result = response.json()
     except ValueError:
@@ -1321,13 +1331,10 @@ def send_message(
         return True, "Message sent", _bridge_message_id(result.get("message_id"))
     return False, "Bridge did not confirm the send; delivery may be unknown", None
 
+
 _REACTION_CHAT_JID = re.compile(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)")
 _REACTION_MAX_EMOJI_BYTES = 64
-_REACTION_TARGET_INELIGIBLE_MARKER = (
-    "Message target "
-    "is "
-    "not eligible"
-)
+_REACTION_TARGET_INELIGIBLE_MARKER = "Message target is not eligible"
 
 
 def _valid_reaction_emoji(emoji: str) -> bool:
@@ -1373,7 +1380,9 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
 
     try:
         with requests.Session() as session:
-            session.trust_env = False  # The loopback credential must not go through a proxy.
+            session.trust_env = (
+                False  # The loopback credential must not go through a proxy.
+            )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/react",
                 json={"chat_jid": chat_jid, "message_id": target_id, "emoji": emoji},
@@ -1393,7 +1402,10 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
     if 400 <= response.status_code < 500:
         return False, f"Bridge rejected the reaction (HTTP {response.status_code})"
     if response.status_code != 200:
-        return False, f"Bridge failed to confirm reaction (HTTP {response.status_code}); delivery may be unknown"
+        return (
+            False,
+            f"Bridge failed to confirm reaction (HTTP {response.status_code}); delivery may be unknown",
+        )
     try:
         result = response.json()
     except ValueError:
@@ -1401,6 +1413,7 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
     if isinstance(result, dict) and result.get("success") is True:
         return True, "Reaction sent"
     return False, "Bridge did not confirm the reaction; delivery may be unknown"
+
 
 def _media_path_is_valid(media_path: object) -> bool:
     if not isinstance(media_path, str) or not media_path or len(media_path) > 4096:
@@ -1413,18 +1426,23 @@ def _media_path_is_valid(media_path: object) -> bool:
     return all(part not in ("", ".", "..") for part in parts)
 
 
-_MEDIA_BRIDGE_MESSAGES = frozenset({
-    "Invalid media path",
-    "Media file is empty",
-    "Media file is too large",
-    "Unsupported or invalid media file",
-    "Invalid media type",
-    "Invalid audio file",
-    "Media upload failed; delivery may be unknown",
-    "WhatsApp send failed; delivery may be unknown",
-    "Media sending is disabled",
-    "Media downloads are disabled",
-})
+_MEDIA_BRIDGE_MESSAGES = frozenset(
+    {
+        "Invalid media path",
+        "Media file is empty",
+        "Media file is too large",
+        "Unsupported or invalid media file",
+        "Invalid media type",
+        "Invalid audio file",
+        "Media upload failed; delivery may be unknown",
+        "WhatsApp send failed; delivery may be unknown",
+        "Media sending is disabled",
+        "Media downloads are disabled",
+        "Invalid caption",
+        "Caption requires media_path",
+        "Captions are not supported for audio",
+    }
+)
 
 
 def _media_bridge_message(response: requests.Response, fallback: str) -> str:
@@ -1432,7 +1450,11 @@ def _media_bridge_message(response: requests.Response, fallback: str) -> str:
         result = response.json()
     except ValueError:
         result = None
-    if isinstance(result, dict) and isinstance(result.get("message"), str) and result["message"] in _MEDIA_BRIDGE_MESSAGES:
+    if (
+        isinstance(result, dict)
+        and isinstance(result.get("message"), str)
+        and result["message"] in _MEDIA_BRIDGE_MESSAGES
+    ):
         return result["message"]
     body = getattr(response, "text", "")
     if isinstance(body, str) and body.strip() in _MEDIA_BRIDGE_MESSAGES:
@@ -1440,25 +1462,57 @@ def _media_bridge_message(response: requests.Response, fallback: str) -> str:
     return fallback
 
 
-def _send_media(recipient: str, media_path: str, media_type: str | None) -> tuple[bool, str]:
+_MAX_MEDIA_CAPTION_RUNES = 1024
+_MAX_MEDIA_CAPTION_BYTES = 4096
+
+
+def _media_caption_is_valid(caption: str) -> bool:
+    if len(caption) > _MAX_MEDIA_CAPTION_RUNES:
+        return False
+    try:
+        encoded = caption.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    if len(encoded) > _MAX_MEDIA_CAPTION_BYTES:
+        return False
+    return all(
+        ch in ("\n", "\t") or ord(ch) >= 0x20 and ord(ch) != 0x7F for ch in caption
+    )
+
+
+def _send_media(
+    recipient: str,
+    media_path: str,
+    media_type: str | None,
+    caption: str | None = None,
+) -> tuple[bool, str]:
     if os.getenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND") != "1":
         return False, "Media sending is disabled"
     allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    if not re.fullmatch(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient) or not any(
-        recipient == entry.strip() for entry in allowed
-    ):
+    if not re.fullmatch(
+        r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient
+    ) or not any(recipient == entry.strip() for entry in allowed):
         return False, "Recipient is not allowed"
     token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured"
     if not _media_path_is_valid(media_path):
         return False, "Invalid media path"
+    if caption is not None:
+        if not _media_caption_is_valid(caption):
+            return False, "Invalid caption"
+        if media_type == "audio":
+            return False, "Captions are not supported for audio"
     payload: dict[str, str] = {"recipient": recipient, "media_path": media_path}
     if media_type is not None:
         payload["media_type"] = media_type
+    if caption is not None:
+        payload["caption"] = caption
     try:
         with requests.Session() as session:
-            session.trust_env = False  # The loopback credential must not go through a proxy.
+            session.trust_env = (
+                False  # The loopback credential must not go through a proxy.
+            )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/send",
                 json=payload,
@@ -1480,7 +1534,10 @@ def _send_media(recipient: str, media_path: str, media_type: str | None) -> tupl
         if detail:
             return False, detail
     if response.status_code != 200:
-        return False, f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown"
+        return (
+            False,
+            f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown",
+        )
     try:
         result = response.json()
     except ValueError:
@@ -1512,13 +1569,17 @@ def _action_recipient_allowed(chat_jid: str) -> bool:
     )
 
 
-def _post_action(path: str, payload: dict[str, Any], action: str, success_message: str) -> tuple[bool, str]:
+def _post_action(
+    path: str, payload: dict[str, Any], action: str, success_message: str
+) -> tuple[bool, str]:
     token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured"
     try:
         with requests.Session() as session:
-            session.trust_env = False  # The loopback credential must not go through a proxy.
+            session.trust_env = (
+                False  # The loopback credential must not go through a proxy.
+            )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}{path}",
                 json=payload,
@@ -1535,7 +1596,10 @@ def _post_action(path: str, payload: dict[str, Any], action: str, success_messag
     if 400 <= response.status_code < 500:
         return False, f"Bridge rejected the {action} (HTTP {response.status_code})"
     if response.status_code != 200:
-        return False, f"Bridge failed to confirm the {action} (HTTP {response.status_code}); delivery may be unknown"
+        return (
+            False,
+            f"Bridge failed to confirm the {action} (HTTP {response.status_code}); delivery may be unknown",
+        )
     try:
         result = response.json()
     except ValueError:
@@ -1587,7 +1651,10 @@ def mark_read(chat_jid: str, message_ids: list[str]) -> tuple[bool, str]:
         return False, "Read receipts are disabled"
     if not _action_recipient_allowed(chat_jid):
         return False, "Recipient is not allowed"
-    if not isinstance(message_ids, list) or not 1 <= len(message_ids) <= _ACTION_MAX_IDS:
+    if (
+        not isinstance(message_ids, list)
+        or not 1 <= len(message_ids) <= _ACTION_MAX_IDS
+    ):
         return False, "Invalid message ids"
     deduped: list[str] = []
     seen: set[str] = set()
@@ -1703,11 +1770,13 @@ def _validated_group_info(expected_jid: str, group: object) -> GroupInfo | None:
             or not isinstance(is_super_admin, bool)
         ):
             return None
-        validated.append({
-            "jid": jid,
-            "is_admin": is_admin,
-            "is_super_admin": is_super_admin,
-        })
+        validated.append(
+            {
+                "jid": jid,
+                "is_admin": is_admin,
+                "is_super_admin": is_super_admin,
+            }
+        )
     return {
         "jid": group["jid"],
         "name": group["name"],
@@ -1734,7 +1803,9 @@ def get_group_info(chat_jid: str) -> GroupInfoResult:
 
     try:
         with requests.Session() as session:
-            session.trust_env = False  # The loopback credential must not go through a proxy.
+            session.trust_env = (
+                False  # The loopback credential must not go through a proxy.
+            )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/group-info",
                 json={"chat_jid": chat_jid},
@@ -1759,7 +1830,9 @@ def get_group_info(chat_jid: str) -> GroupInfoResult:
             return _group_info_failure(bridge_message)
         return _group_info_failure("Bridge rejected group info (HTTP 403)")
     if 400 <= response.status_code < 500:
-        return _group_info_failure(f"Bridge rejected group info (HTTP {response.status_code})")
+        return _group_info_failure(
+            f"Bridge rejected group info (HTTP {response.status_code})"
+        )
     if response.status_code != 200:
         return _group_info_failure(
             f"Bridge failed to retrieve group info (HTTP {response.status_code})"
@@ -1776,11 +1849,132 @@ def get_group_info(chat_jid: str) -> GroupInfoResult:
     return {"success": True, "message": "Group info retrieved", "group": group}
 
 
+class ProfilePictureResult(TypedDict):
+    success: bool
+    message: str
+    jid: NotRequired[str | None]
+    has_picture: NotRequired[bool | None]
+    status: NotRequired[str | None]
+    id: NotRequired[str | None]
+    type: NotRequired[str | None]
+    direct_path: NotRequired[str | None]
 
 
-def send_file(recipient: str, media_path: str) -> tuple[bool, str]:
+_PROFILE_JID = re.compile(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)")
+_PROFILE_STATUSES = frozenset({"available", "not_set", "unauthorized"})
+
+
+def _profile_picture_failure(message: str) -> ProfilePictureResult:
+    return {"success": False, "message": message}
+
+
+def _validated_profile_picture(
+    expected_jid: str, payload: object
+) -> ProfilePictureResult | None:
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        return None
+    if payload.get("jid") != expected_jid:
+        return None
+    has_picture = payload.get("has_picture")
+    status = payload.get("status")
+    if not isinstance(has_picture, bool) or status not in _PROFILE_STATUSES:
+        return None
+    if status == "available" and not has_picture:
+        return None
+    if status != "available" and has_picture:
+        return None
+    result: ProfilePictureResult = {
+        "success": True,
+        "message": "Profile picture retrieved",
+        "jid": expected_jid,
+        "has_picture": has_picture,
+        "status": status,
+    }
+    for field in ("id", "type", "direct_path"):
+        value = payload.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str) or len(value) > 4096:
+            return None
+        if (
+            field == "direct_path"
+            and value
+            and (
+                not value.startswith("/")
+                or value.startswith("//")
+                or ".." in value
+                or "://" in value
+            )
+        ):
+            return None
+        result[field] = value
+    return result
+
+
+def get_profile_picture(jid: str, preview: bool = True) -> ProfilePictureResult:
+    if os.getenv("WHATSAPP_MCP_ENABLE_PROFILE_PICTURE") != "1":
+        return _profile_picture_failure("Profile picture is disabled")
+    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
+    if not _PROFILE_JID.fullmatch(jid) or not any(
+        jid == entry.strip() for entry in allowed
+    ):
+        return _profile_picture_failure("Recipient is not allowed")
+    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+        return _profile_picture_failure("Bridge credential is not configured")
+
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.post(
+                f"{WHATSAPP_API_BASE_URL}/profile-picture",
+                json={"jid": jid, "preview": preview},
+                headers={"Authorization": f"Bearer {token}"},
+                allow_redirects=False,
+                stream=True,
+                timeout=(3, 20),
+            )
+            try:
+                raw = _bounded_group_response(response)
+            finally:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+    except requests.RequestException:
+        return _profile_picture_failure("Bridge request failed")
+    if raw is None:
+        return _profile_picture_failure("Invalid bridge response")
+    if response.status_code == 403:
+        bridge_message = _bridge_json_message(raw)
+        if bridge_message in {
+            "Profile picture is disabled",
+            "Recipient is not allowed",
+        }:
+            return _profile_picture_failure(bridge_message)
+        return _profile_picture_failure("Bridge rejected profile picture (HTTP 403)")
+    if 400 <= response.status_code < 500:
+        return _profile_picture_failure(
+            f"Bridge rejected profile picture (HTTP {response.status_code})"
+        )
+    if response.status_code != 200:
+        return _profile_picture_failure(
+            f"Bridge failed to retrieve profile picture (HTTP {response.status_code})"
+        )
+    try:
+        payload = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return _profile_picture_failure("Invalid bridge response")
+    result = _validated_profile_picture(jid, payload)
+    if result is None:
+        return _profile_picture_failure("Invalid bridge response")
+    return result
+
+
+def send_file(
+    recipient: str, media_path: str, caption: str | None = None
+) -> tuple[bool, str]:
     """Send one operator-approved file from the bridge media send directory."""
-    return _send_media(recipient, media_path, None)
+    return _send_media(recipient, media_path, None, caption)
 
 
 def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
@@ -1804,7 +1998,9 @@ def download_media(message_id: str, chat_jid: str) -> tuple[bool, str, str | Non
         return False, "Invalid message id", None
     try:
         with requests.Session() as session:
-            session.trust_env = False  # The loopback credential must not go through a proxy.
+            session.trust_env = (
+                False  # The loopback credential must not go through a proxy.
+            )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/download",
                 json={"chat_jid": chat_jid, "message_id": target_id},
@@ -1823,7 +2019,11 @@ def download_media(message_id: str, chat_jid: str) -> tuple[bool, str, str | Non
     if 400 <= response.status_code < 500:
         return False, "Invalid media request", None
     if response.status_code != 200:
-        return False, f"Bridge failed to download media (HTTP {response.status_code})", None
+        return (
+            False,
+            f"Bridge failed to download media (HTTP {response.status_code})",
+            None,
+        )
     try:
         result = response.json()
     except ValueError:

@@ -394,29 +394,24 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             ),
             (True, "Media sent"),
         )
-        with requests.Session() as session:
-            session.trust_env = False
-            caption_send = session.post(
-                f"{manifest['base_url']}/send",
-                json={
-                    "recipient": manifest["direct_chat"],
-                    "message": "Cross-language media caption",
-                    "media_path": manifest["media_path"],
-                },
-                headers={"Authorization": f"Bearer {manifest['token']}"},
-                allow_redirects=False,
-                timeout=(3, 25),
-            )
-        self.assertEqual(caption_send.status_code, 200)
-        caption_body = caption_send.json()
-        self.assertTrue(caption_body["success"])
-        caption_id = caption_body["message_id"]
-        self.assertRegex(caption_id, MESSAGE_ID)
+        self.assertEqual(
+            whatsapp.send_file(
+                manifest["direct_chat"],
+                manifest["media_path"],
+                caption="Cross-language media caption",
+            ),
+            (True, "Media sent"),
+        )
         mirrored_media = whatsapp.list_messages(
             chat_jid=manifest["direct_chat"], limit=50, include_context=False
         )
         self.assertIn("Cross-language media caption", mirrored_media)
-        self.assertIn(f"[id: {caption_id}]", mirrored_media)
+        caption_match = re.search(
+            r"\[id: ([^\]]+)\].*Cross-language media caption", mirrored_media
+        )
+        self.assertIsNotNone(caption_match, mirrored_media)
+        assert caption_match is not None
+        caption_id = caption_match.group(1)
         self.assertIn(
             f"[image - Message ID: {caption_id} - Chat JID: {manifest['direct_chat']}]",
             mirrored_media,
@@ -662,6 +657,58 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
                 "group": expected_group,
             },
         )
+
+
+        # h. Opt-in profile-picture metadata, including startup/auth/gates.
+        whatsapp.WHATSAPP_API_BASE_URL = manifest["startup_base_url"]
+        self.assertEqual(
+            whatsapp.get_profile_picture(manifest["direct_chat"]),
+            {"success": False, "message": "Bridge rejected profile picture (HTTP 404)"},
+        )
+        whatsapp.WHATSAPP_API_BASE_URL = manifest["base_url"]
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": "f" * 64}):
+            self.assertEqual(
+                whatsapp.get_profile_picture(manifest["direct_chat"]),
+                {"success": False, "message": "Bridge rejected profile picture (HTTP 401)"},
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": "short"}):
+            self.assertEqual(
+                whatsapp.get_profile_picture(manifest["direct_chat"]),
+                {"success": False, "message": "Bridge credential is not configured"},
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_PROFILE_PICTURE": "0"}):
+            self.assertEqual(
+                whatsapp.get_profile_picture(manifest["direct_chat"]),
+                {"success": False, "message": "Profile picture is disabled"},
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ALLOWED_RECIPIENTS": manifest["group_chat"]}):
+            self.assertEqual(
+                whatsapp.get_profile_picture(manifest["direct_chat"]),
+                {"success": False, "message": "Recipient is not allowed"},
+            )
+        self.assertEqual(
+            whatsapp.get_profile_picture(manifest["direct_chat"]),
+            {
+                "success": True,
+                "message": "Profile picture retrieved",
+                "jid": manifest["direct_chat"],
+                "has_picture": True,
+                "status": "available",
+                "id": manifest["profile_picture_id"],
+                "type": manifest["profile_picture_type"],
+                "direct_path": manifest["profile_picture_direct_path"],
+            },
+        )
+        with requests.Session() as session:
+            session.trust_env = False
+            base = manifest["base_url"]
+            unauthenticated = session.post(
+                f"{base}/profile-picture",
+                json={"jid": manifest["direct_chat"]},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+        self.assertEqual(unauthenticated.status_code, 401)
 
 
 if __name__ == "__main__":
