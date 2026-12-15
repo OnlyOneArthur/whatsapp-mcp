@@ -27,10 +27,10 @@ WhatsApp linked-device service
 | [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react`, `/api/group-info`, `/api/profile-picture`, `/api/download`, `/api/edit`, `/api/revoke` and `/api/mark-read` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/group-info` permits an opt-in live group metadata/participant read for one exact allowlisted canonical `@g.us` JID; `/api/profile-picture` permits an opt-in metadata-only profile-picture lookup for one exact allowlisted canonical `@s.whatsapp.net` or `@g.us` JID, validates and discards returned URLs, and never downloads the image; staged `/api/send` media accepts a bounded optional `caption` for image, video, and document uploads and rejects captions for audio; `/api/download` and staged `/api/send` media are opt-in, token-gated, and bounded to allowlisted CDN hosts and rooted local paths; media URLs are parsed as HTTPS with no userinfo and the default or `443` port, downloads run under a 25-second deadline, and media sends reject quoted replies rather than ignore them. `/api/edit`, `/api/revoke` and `/api/mark-read` each have an independent opt-in flag, accept only eligible stored messages in an exact allowlisted chat, and change the local mirror only after SDK confirmation. |
 | WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
 | App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, media metadata, and an optional authoritative `direct_path`. `PRAGMA user_version = 2` marks the layout; the upgrade adds `direct_path` without rewriting legacy rows, and downgrade leaves the ignored column in place. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched; the opt-in media cache lives under `WHATSAPP_MCP_DATA_DIR/media/`. |
-| [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media downloads and staged sends are separate opt-ins with exact recipient policy; disabled media tools perform no file or network I/O. Group info, profile-picture metadata, edits, revokes and read receipts are separate opt-ins and reuse the same token and exact allowlist. The download tool is not read-only because it writes a private cache file, but it is idempotent and open-world. |
+| [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media downloads and staged sends are separate opt-ins with exact recipient policy; disabled media tools perform no file or network I/O. Group info, profile-picture metadata, edits, revokes and read receipts are separate opt-ins and reuse the same token and exact allowlist. Optional local FTS5 search reads a separate derived database, and read-only resources and safe prompts expose recent-message context without granting action authority. The download tool is not read-only because it writes a private cache file, but it is idempotent and open-world. |
 | MCP client | Owns stdio subprocess lifecycle and user-facing confirmation UX. Model instructions and client hints do not constitute authorization at the server. |
 
-Stdio tools (18): `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `get_group_info`, `get_profile_picture`, `send_file`, `send_audio_message`, `download_media`, `edit_message`, `revoke_message`, `mark_read`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
+Stdio tools (19): `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `get_group_info`, `get_profile_picture`, `send_file`, `send_audio_message`, `download_media`, `edit_message`, `revoke_message`, `mark_read`, `search_messages_fts`. The server also exposes read-only resources `whatsapp://chats/recent` and `whatsapp://chat/{chat_jid}/recent`, plus safe prompts `summarize_chat` and `draft_safe_reply`. No Streamable HTTP or per-send confirmation is implemented. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
 
 ## Media captions and stickers (R14)
 
@@ -155,6 +155,35 @@ reply sends one `ExtendedTextMessage` with `StanzaID` set to the stored id,
 bytes on a rune boundary) as `QuotedMessage.Conversation`. The send stays
 single-attempt with no retry, and a refusal or SDK failure happens before any
 WhatsApp I/O. Client rendering of the quoted block is offline-verified only.
+
+## Local FTS5 and MCP resources (R22)
+
+`search_messages_fts` is an independent opt-in that is disabled unless
+`WHATSAPP_MCP_FTS_DB_PATH` names an absolute private derived path. It opens the
+source `messages.db` read-only, reconciles inserts, edits, revokes and deleted
+rows before searching, and stores only a local SQLite FTS5 index. The path may
+not alias or use a symlink to `messages.db` or `whatsapp.db`; created parents are
+`0700`, the index is `0600`, and `DELETE` journal mode avoids persistent WAL
+sidecars. Queries are bounded literal terms joined with `AND`, so punctuation
+and FTS5 operators cannot inject syntax or columns. `whatsapp-ops prune-media`
+and `whatsapp-ops export` are separate operator-only Go CLI commands; they are not
+MCP tools. `fts_index --purge` removes only the derived FTS database and its
+SQLite sidecars. Benchmarks are synthetic and machine-specific; see
+[R22_FTS5_BENCHMARK.md](../whatsapp-mcp-server/docs/R22_FTS5_BENCHMARK.md).
+Read-only resources and the two safe prompts frame message content as untrusted
+and cannot authorize an action.
+
+## Operator data operations (R20)
+
+`whatsapp-bridge/cmd/whatsapp-ops` is an operator-only Go CLI, not exposed by
+the bridge HTTP API or MCP. `export` reads messages read-only and writes JSONL
+atomically outside the data directory; `prune-media` defaults to a dry run and
+requires a matching confirmation token before deleting rooted media-cache files;
+`backup` uses `VACUUM INTO` and excludes `whatsapp.db`; `restore-verify` performs
+a non-destructive integrity and count drill against a fresh target. No command
+has a scheduler or implicit retention purge. Offline tests cover parity,
+confirmation, alias/traversal rejection and session exclusion; a real operator
+data restore and live WhatsApp session recovery remain unverified.
 
 ## Connection lifecycle (R08)
 

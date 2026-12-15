@@ -359,7 +359,7 @@ class MCPResourcePromptAndToolTests(FTSStoreTestCase):
         ):
             await session.initialize()
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            self.assertEqual(len(tools), 18)
+            self.assertEqual(len(tools), 19)
             tool = tools["search_messages_fts"]
             assert tool.annotations is not None
             self.assertTrue(tool.annotations.readOnlyHint)

@@ -18,6 +18,8 @@ from unittest.mock import patch
 
 import requests
 
+import fts_index
+import main
 import whatsapp
 
 MANIFEST_PATH = os.environ.get("WHATSAPP_MCP_CROSS_LANGUAGE_MANIFEST")
@@ -709,6 +711,61 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
                 timeout=(3, 25),
             )
         self.assertEqual(unauthenticated.status_code, 401)
+
+
+
+    def test_z_captioned_media_fts_revoke_purge(self):
+        """Sent caption mirror -> FTS5 search -> revoke -> derived purge."""
+        manifest = self.manifest
+        caption = "Wave 4 captioned media FTS needle"
+        fts_path = Path(manifest["data_dir"]).parent / "wave4-fts" / "index.db"
+        with patch.dict(
+            os.environ, {"WHATSAPP_MCP_FTS_DB_PATH": str(fts_path)}
+        ):
+            self.assertEqual(
+                whatsapp.send_file(
+                    manifest["direct_chat"], manifest["media_path"], caption=caption
+                ),
+                (True, "Media sent"),
+            )
+            mirrored = whatsapp.list_messages(
+                chat_jid=manifest["direct_chat"], limit=50, include_context=False
+            )
+            caption_match = re.search(
+                r"\[id: ([^\]]+)\][^\n]*" + re.escape(caption), mirrored
+            )
+            if caption_match is None:
+                self.fail(f"sent caption is missing from mirror: {mirrored}")
+            assert caption_match is not None
+            caption_id = caption_match.group(1)
+
+            found = main.search_messages_fts(caption)
+            self.assertIn(f"[id: {caption_id}]", found)
+            self.assertIn(caption, found)
+
+            self.assertEqual(
+                whatsapp.revoke_message(manifest["direct_chat"], caption_id),
+                (True, "Message revoked"),
+            )
+            revoked = whatsapp.get_message_context(
+                caption_id, before=0, after=0, chat_jid=manifest["direct_chat"]
+            )
+            self.assertEqual(revoked.message.content, manifest["revoked_placeholder"])
+            after_revoke = main.search_messages_fts(caption)
+            self.assertNotIn(caption, after_revoke)
+            self.assertNotIn(f"[id: {caption_id}]", after_revoke)
+            placeholder = main.search_messages_fts(
+                manifest["revoked_placeholder"], chat_jid=manifest["direct_chat"]
+            )
+            self.assertIn(f"[id: {caption_id}]", placeholder)
+
+            db_path = Path(manifest["data_dir"]) / "messages.db"
+            source_bytes = db_path.read_bytes()
+            fts_index.purge_fts_index(fts_path)
+            self.assertFalse(fts_path.exists())
+            for suffix in ("-wal", "-shm", "-journal"):
+                self.assertFalse(Path(str(fts_path) + suffix).exists())
+            self.assertEqual(db_path.read_bytes(), source_bytes)
 
 
 if __name__ == "__main__":

@@ -501,13 +501,13 @@ func TestCrossLanguageE2E(t *testing.T) {
 	if !plainSeen || !quoteSeen {
 		t.Fatalf("captured text sends: plain=%v quote=%v, want both", plainSeen, quoteSeen)
 	}
-	if len(uploadKinds) != 4 || uploadKinds[0] != whatsmeow.MediaImage ||
+	if len(uploadKinds) != 5 || uploadKinds[0] != whatsmeow.MediaImage ||
 		uploadKinds[1] != whatsmeow.MediaAudio || uploadKinds[2] != whatsmeow.MediaImage ||
-		uploadKinds[3] != whatsmeow.MediaImage {
-		t.Fatalf("media upload kinds = %v, want [image audio image image]", uploadKinds)
+		uploadKinds[3] != whatsmeow.MediaImage || uploadKinds[4] != whatsmeow.MediaImage {
+		t.Fatalf("media upload kinds = %v, want [image audio image image image]", uploadKinds)
 	}
-	if len(sentMedia) != 3 {
-		t.Fatalf("media send count = %d, want 3", len(sentMedia))
+	if len(sentMedia) != 4 {
+		t.Fatalf("media send count = %d, want 4", len(sentMedia))
 	}
 	if sentMedia[0].GetImageMessage() == nil {
 		t.Fatalf("first media send is not an image")
@@ -517,6 +517,9 @@ func TestCrossLanguageE2E(t *testing.T) {
 	}
 	if got := sentMedia[2].GetImageMessage().GetCaption(); got != "Cross-language media caption" {
 		t.Fatalf("captioned image media send caption = %q", got)
+	}
+	if got := sentMedia[3].GetImageMessage().GetCaption(); got != "Wave 4 captioned media FTS needle" {
+		t.Fatalf("cross-feature captioned media send caption = %q", got)
 	}
 
 	const (
