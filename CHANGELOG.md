@@ -6,6 +6,8 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-15
+
 ### Fixed
 
 - Wave 3 audit hardening: protected local env/venv/cache paths in `.gitignore`
