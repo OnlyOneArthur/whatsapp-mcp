@@ -107,8 +107,10 @@ whatsapp-ops restore-verify --backup /private/backups/messages-2026-12-15.db \
   `<target-dir>/messages.db` only when the target directory is fresh or empty,
   uses mode `0700` for the target directory and `0600` for the database, and
   refuses a non-empty target.
-- The drill runs `PRAGMA integrity_check` and requires `ok`, requires
-  `PRAGMA user_version` 2, and reports chat and message counts. With
+- The drill runs `PRAGMA integrity_check` and requires `ok`, then reads the
+  database summary and accepts `PRAGMA user_version` 1 or 2, so operators can
+  verify pre-v0.2.0 v1 backups as well as current v2 backups. Versions 0 and
+  newer than 2 are rejected. The audit reports chat and message counts. With
   `--source-data-dir`, it also compares those counts with the source
   `messages.db` and fails on a mismatch. Audit fields are `command`,
   `integrity_ok`, `user_version`, `chats`, `messages`, `source_reconciled`, and

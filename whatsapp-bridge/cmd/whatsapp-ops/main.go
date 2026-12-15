@@ -645,19 +645,15 @@ func runBackup(args []string, stdout io.Writer) error {
 	if _, err := os.Lstat(sourcePath); err != nil {
 		return errUnavailable
 	}
-	tempFile, err := os.CreateTemp(filepath.Dir(outputPath), ".whatsapp-ops-backup-*")
+	tempDir, err := os.MkdirTemp(filepath.Dir(outputPath), ".whatsapp-ops-backup-*")
 	if err != nil {
 		return errOutput
 	}
-	tempPath := tempFile.Name()
-	if err := tempFile.Close(); err != nil {
-		_ = os.Remove(tempPath)
+	defer func() { _ = os.RemoveAll(tempDir) }()
+	if err := os.Chmod(tempDir, 0700); err != nil {
 		return errOutput
 	}
-	if err := os.Remove(tempPath); err != nil {
-		return errOutput
-	}
-	defer func() { _ = os.Remove(tempPath) }()
+	tempPath := filepath.Join(tempDir, "messages.db")
 	if err := vacuumInto(sourcePath, tempPath); err != nil {
 		return err
 	}
@@ -673,9 +669,6 @@ func runBackup(args []string, stdout io.Writer) error {
 	}
 	if err := os.Link(tempPath, outputPath); err != nil {
 		return errors.New("could not create the backup file")
-	}
-	if err := os.Remove(tempPath); err != nil {
-		return errOutput
 	}
 	return writeAudit(stdout, struct {
 		Command         string `json:"command"`
@@ -743,14 +736,14 @@ func runRestoreVerify(args []string, stdout io.Writer) error {
 	if err := os.Chmod(restoredPath, 0600); err != nil {
 		return errRestore
 	}
+	if err := checkIntegrity(restoredPath); err != nil {
+		return err
+	}
 	summary, err := readDBSummary(restoredPath)
 	if err != nil {
 		return errRestore
 	}
-	if err := checkIntegrity(restoredPath); err != nil {
-		return err
-	}
-	if summary.userVersion != 2 {
+	if summary.userVersion != 1 && summary.userVersion != 2 {
 		return errors.New("backup uses an unsupported message schema version")
 	}
 	sourceReconciled := false

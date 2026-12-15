@@ -515,6 +515,70 @@ func TestBackupRestoreRejectSourceMismatch(t *testing.T) {
 	}
 }
 
+func TestRestoreVerifyAcceptsV1Backup(t *testing.T) {
+	dataDir := newSyntheticDataDir(t)
+	backupPath := filepath.Join(dataDir, "messages.db")
+	db, err := sql.Open("sqlite3", backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("ALTER TABLE messages DROP COLUMN direct_path; PRAGMA user_version = 1;"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	targetDir := filepath.Join(t.TempDir(), "restored-v1")
+	code, stdout, stderr := runCLI(t, "restore-verify", "--backup", backupPath, "--target-dir", targetDir)
+	if code != 0 {
+		t.Fatalf("v1 restore exit %d, stderr %q", code, stderr)
+	}
+	audit := decodeAudit(t, stdout)
+	if audit["integrity_ok"] != true || audit["user_version"] != float64(1) ||
+		audit["chats"] != float64(2) || audit["messages"] != float64(3) {
+		t.Fatalf("unexpected v1 restore audit: %#v", audit)
+	}
+	assertAbsent(t, stdout+stderr, sessionSentinel, dataDir, backupPath, targetDir, "chat1@s.whatsapp.net", "hello one")
+}
+
+func TestRestoreVerifyRejectsUnsupportedSchemaVersion(t *testing.T) {
+	cases := []struct {
+		name   string
+		pragma string
+	}{
+		{"zero", "PRAGMA user_version = 0"},
+		{"future", "PRAGMA user_version = 99"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := newSyntheticDataDir(t)
+			backupPath := filepath.Join(dataDir, "messages.db")
+			db, err := sql.Open("sqlite3", backupPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(tc.pragma); err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			code, stdout, stderr := runCLI(t, "restore-verify", "--backup", backupPath, "--target-dir", filepath.Join(t.TempDir(), "restored"))
+			if code == 0 {
+				t.Fatalf("restore accepted unsupported schema version: %s", stdout)
+			}
+			if !strings.Contains(stderr, "unsupported message schema version") {
+				t.Fatalf("unexpected error: %q", stderr)
+			}
+			assertAbsent(t, stdout+stderr, sessionSentinel, dataDir, backupPath, "chat1@s.whatsapp.net", "hello one")
+		})
+	}
+}
+
 func assertDBRowCount(t *testing.T, path string, want int) {
 	t.Helper()
 	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro")
