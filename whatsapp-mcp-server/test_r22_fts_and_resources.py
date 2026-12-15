@@ -325,6 +325,20 @@ class SyncAndSearchTests(FTSStoreTestCase):
                         db.execute("PRAGMA busy_timeout").fetchone(), (5000,)
                     )
 
+    def test_sync_false_detects_same_size_same_mtime_update(self):
+        self.assertIn("alpha beta", self.search("alpha"))
+        before = self.db_path.stat()
+        self.update("m1", "100@g.us", "ALPHA BETA")
+        os.utime(self.db_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = self.db_path.stat()
+        self.assertEqual(after.st_size, before.st_size)
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+        with (
+            self.env(),
+            self.assertRaisesRegex(fts_index.FTSIndexError, "stale"),
+        ):
+            fts_index.search_messages_fts("alpha", sync=False)
+
     def test_query_builder_is_literal_and_bounded(self):
         self.assertEqual(self.search("nothing-here"), "No messages to display.")
         for query in (

@@ -1012,13 +1012,21 @@ func contentDigest(path string) (string, error) {
 		return "", err
 	}
 	defer db.Close()
+	var userVersion int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&userVersion); err != nil {
+		return "", errUnavailable
+	}
+	messageColumns := "id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length"
+	if userVersion >= 2 {
+		messageColumns += ", direct_path"
+	}
 	digest := sha256.New()
 	if err := digestTable(db, digest, "chats", "SELECT jid, name, last_message_time FROM chats ORDER BY jid"); err != nil {
 		return "", err
 	}
 	if err := digestTable(db, digest,
 		"messages",
-		"SELECT id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length FROM messages ORDER BY chat_jid, id",
+		"SELECT "+messageColumns+" FROM messages ORDER BY chat_jid, id",
 	); err != nil {
 		return "", err
 	}

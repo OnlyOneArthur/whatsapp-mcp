@@ -280,6 +280,13 @@ func mediaDataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if info, err := os.Lstat(abs); err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("media data directory is unavailable")
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
 	if err := os.MkdirAll(abs, 0700); err != nil {
 		return "", err
 	}

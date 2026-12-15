@@ -230,28 +230,45 @@ def _row_key(chat_jid: str, message_id: str) -> str:
     return f"{chat_jid}\x1f{message_id}"
 
 
-def _source_state(source_path: Path) -> dict[str, int]:
+def _source_change_counter(source_path: Path) -> int:
+    with source_path.open("rb") as source_file:
+        header = source_file.read(28)
+    if len(header) < 28:
+        raise FTSIndexError("Message database header is unavailable")
+    return int.from_bytes(header[24:28], "big")
+
+
+def _source_state(
+    source_path: Path, conn: sqlite3.Connection | None = None
+) -> dict[str, int]:
     info = source_path.stat()
-    conn = sqlite3.connect(
-        source_path.as_uri() + "?mode=ro", uri=True, timeout=1, isolation_level=None
-    )
-    try:
+    owns_connection = conn is None
+    if conn is None:
+        conn = sqlite3.connect(
+            source_path.as_uri() + "?mode=ro", uri=True, timeout=1,
+            isolation_level=None,
+        )
         conn.execute("PRAGMA busy_timeout=5000")
+    try:
         row = conn.execute(
             "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM messages"
         ).fetchone()
     finally:
-        conn.close()
+        if owns_connection:
+            conn.close()
     return {
         "source_mtime_ns": info.st_mtime_ns,
         "source_size": info.st_size,
         "source_rows": int(row[0]),
         "source_max_rowid": int(row[1]),
+        "source_change_counter": _source_change_counter(source_path),
     }
 
 
-def _store_source_state(conn: sqlite3.Connection, source_path: Path) -> None:
-    for key, value in _source_state(source_path).items():
+def _store_source_state(
+    conn: sqlite3.Connection, source_state: dict[str, int]
+) -> None:
+    for key, value in source_state.items():
         conn.execute(
             "INSERT INTO fts_meta (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -269,6 +286,9 @@ def _assert_source_fresh(path: Path, source_path: Path) -> None:
                 "SELECT key, value FROM fts_meta WHERE key LIKE 'source_%'"
             )
         }
+        current = _source_state(source_path)
+    except FTSIndexError:
+        raise
     except (OSError, sqlite3.Error):
         raise FTSIndexError(
             "FTS index is stale; run sync before searching"
@@ -276,7 +296,7 @@ def _assert_source_fresh(path: Path, source_path: Path) -> None:
     finally:
         if conn is not None:
             conn.close()
-    if stored != _source_state(source_path):
+    if stored != current:
         raise FTSIndexError("FTS index is stale; run sync before searching")
 
 
@@ -310,6 +330,8 @@ def sync_fts_index() -> int:
         )
         source.execute("PRAGMA query_only=ON")
         source.execute("PRAGMA busy_timeout=5000")
+        source.execute("BEGIN")
+        source_state = _source_state(source_path, source)
         derived = _connect(path, writable=True)
         _ensure_schema(derived)
         derived.execute("BEGIN IMMEDIATE")
@@ -421,7 +443,7 @@ def sync_fts_index() -> int:
         for key, fts_rowid in stale:
             derived.execute("DELETE FROM messages_fts WHERE rowid = ?", (fts_rowid,))
             derived.execute("DELETE FROM fts_documents WHERE doc_key = ?", (key,))
-        _store_source_state(derived, source_path)
+        _store_source_state(derived, source_state)
         derived.execute("COMMIT")
         return indexed
     except FTSIndexError:

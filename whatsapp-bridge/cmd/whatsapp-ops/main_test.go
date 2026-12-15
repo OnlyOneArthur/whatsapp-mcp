@@ -737,3 +737,29 @@ func TestPruneMediaRejectsSwappedInode(t *testing.T) {
 		t.Fatal("prune did not report rejection of the swapped file")
 	}
 }
+
+func TestRestoreVerifyRejectsDirectPathMutation(t *testing.T) {
+	dataDir := newSyntheticDataDir(t)
+	backupPath := filepath.Join(t.TempDir(), "backup.db")
+	if code, _, stderr := runCLI(t, "backup", "--data-dir", dataDir, "--output", backupPath); code != 0 {
+		t.Fatalf("backup failed: %s", stderr)
+	}
+	db, err := sql.Open("sqlite3", backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE messages SET direct_path = '/tampered' WHERE id = 'm1'"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCLI(t, "restore-verify", "--backup", backupPath, "--target-dir", filepath.Join(t.TempDir(), "restore"), "--source-data-dir", dataDir)
+	if code == 0 {
+		t.Fatal("restore accepted a direct_path-only mutation")
+	}
+	if !strings.Contains(stderr, "content digest") {
+		t.Fatalf("unexpected restore error: %q", stderr)
+	}
+}
