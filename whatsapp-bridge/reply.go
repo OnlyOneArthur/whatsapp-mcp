@@ -68,6 +68,9 @@ func (store *MessageStore) lookupReplyTarget(ctx context.Context, chatJID, messa
 	if strings.TrimSpace(content) == "" {
 		return nil, fmt.Errorf("%w: target has no text to quote", errReplyTargetIneligible)
 	}
+	if content == revokedMessageContent {
+		return nil, fmt.Errorf("%w: target message is revoked", errReplyTargetIneligible)
+	}
 	return &replyTarget{StanzaID: messageID, Sender: sender, Content: content}, nil
 }
 

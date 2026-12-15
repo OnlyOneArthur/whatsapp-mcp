@@ -141,15 +141,19 @@ func buildReactionMessage(chat types.JID, target ReactionTarget, messageID, emoj
 // falling back to another chat or a guessed author.
 func (store *MessageStore) GetReactionTarget(chatJID, messageID string) (ReactionTarget, error) {
 	var target ReactionTarget
+	var content string
 	err := store.db.QueryRow(
-		"SELECT sender, is_from_me FROM messages WHERE chat_jid = ? AND id = ?",
+		"SELECT sender, is_from_me, content FROM messages WHERE chat_jid = ? AND id = ?",
 		chatJID, messageID,
-	).Scan(&target.Sender, &target.IsFromMe)
+	).Scan(&target.Sender, &target.IsFromMe, &content)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReactionTarget{}, errReactionTargetNotFound
 	}
 	if err != nil {
 		return ReactionTarget{}, err
+	}
+	if content == revokedMessageContent {
+		return ReactionTarget{}, fmt.Errorf("%w: target message is revoked", errReactionTargetIneligible)
 	}
 	return target, nil
 }

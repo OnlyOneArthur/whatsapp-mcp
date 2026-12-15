@@ -317,11 +317,15 @@ func TestR08CancelsReconnectBeforeDisconnect(t *testing.T) {
 			close(reconnectDone)
 		}()
 
+		sessionClosed := make(chan struct{})
 		storeClosed := make(chan struct{})
 		err := drainBridge(budget, nil, newBridgeWork(), func() {}, func() error {
 			return closeBridge(budget, cancelSocket, func() {
 				// Like the pin's socketLock, Disconnect waits on the active dial.
 				<-reconnectDone
+			}, func() error {
+				close(sessionClosed)
+				return nil
 			}, func() error {
 				close(storeClosed)
 				return nil
@@ -329,6 +333,11 @@ func TestR08CancelsReconnectBeforeDisconnect(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("drain error = %v; in-flight reconnect must be canceled before Disconnect waits for it", err)
+		}
+		select {
+		case <-sessionClosed:
+		default:
+			t.Fatal("session store did not close after Disconnect")
 		}
 		select {
 		case <-storeClosed:

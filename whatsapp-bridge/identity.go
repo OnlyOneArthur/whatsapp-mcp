@@ -110,13 +110,18 @@ type accountIdentity struct {
 	pn types.JID
 }
 
-// normalizeOwnJID keeps a usable JID in non-AD form and otherwise reports the
-// zero JID, so an unknown namespace stays unknown.
+// normalizeOwnJID keeps a usable PN JID in non-AD form and otherwise reports the
+// zero JID, so an unknown or non-PN namespace stays unknown.
 func normalizeOwnJID(j types.JID) types.JID {
-	if j.User == "" || j.Server == "" {
+	if j.User == "" {
 		return types.JID{}
 	}
-	return j.ToNonAD()
+	switch j.Server {
+	case types.DefaultUserServer, types.LegacyUserServer, types.HostedServer:
+		return j.ToNonAD()
+	default:
+		return types.JID{}
+	}
 }
 
 // Set replaces the snapshot. An empty or malformed JID clears it instead of
