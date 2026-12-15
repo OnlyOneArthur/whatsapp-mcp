@@ -227,6 +227,7 @@ func TestValidateMediaURLRejectsSSRFBypasses(t *testing.T) {
 		"https://user@mmg.whatsapp.net/x",
 		"https://mmg.whatsapp.net:8443/x",
 		"http://mmg.whatsapp.net/x",
+		"https://pps.whatsapp.net/v/t62/profile",
 	} {
 		if err := validateMediaURL(rawURL); err == nil {
 			t.Errorf("accepted bypass URL %q", rawURL)
@@ -441,6 +442,7 @@ func TestMediaSendRejectsInvalidCaptions(t *testing.T) {
 	sendDir := t.TempDir()
 	service := fakeMediaService(store)
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
+	t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", "1")
 	t.Setenv("WHATSAPP_MCP_MEDIA_SEND_DIR", sendDir)
 	mux := mediaMux(t, service)
 	if err := os.WriteFile(filepath.Join(sendDir, "photo.png"), pngFixture, 0600); err != nil {

@@ -264,6 +264,44 @@ func TestProfilePictureRejectsNonWhatsAppURLAndDirectPath(t *testing.T) {
 	}
 }
 
+func TestProfilePictureAcceptsPPSHostAndRejectsSpoofedURLs(t *testing.T) {
+	for _, tc := range []struct {
+		name, rawURL string
+		accepted     bool
+	}{
+		{"pps", "https://pps.whatsapp.net/v/t62/photo", true},
+		{"mmg", "https://mmg.whatsapp.net/v/t62/photo", true},
+		{"pps suffix spoof", "https://pps.whatsapp.net.evil.example/v/t62/photo", false},
+		{"http", "http://pps.whatsapp.net/v/t62/photo", false},
+		{"userinfo", "https://user:secret@pps.whatsapp.net/v/t62/photo", false},
+		{"non-default port", "https://pps.whatsapp.net:8443/v/t62/photo", false},
+		{"empty path", "https://pps.whatsapp.net", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enableProfilePicture(t, profileDirect)
+			service := &profilePictureService{lookup: func(context.Context, types.JID, *whatsmeow.GetProfilePictureParams) (*types.ProfilePictureInfo, error) {
+				return &types.ProfilePictureInfo{
+					URL:        tc.rawURL,
+					ID:         "picture-id",
+					Type:       "image",
+					DirectPath: "/v/t62/photo",
+				}, nil
+			}}
+			res := postProfilePicture(t, profileTestHandler(t, service), `{"jid":"`+profileDirect+`"}`)
+			want := http.StatusOK
+			if !tc.accepted {
+				want = http.StatusBadGateway
+			}
+			if res.Code != want {
+				t.Fatalf("status = %d, want %d: %s", res.Code, want, res.Body.String())
+			}
+			if !tc.accepted && (strings.Contains(res.Body.String(), "evil.example") || strings.Contains(res.Body.String(), "secret")) {
+				t.Fatalf("rejected response leaked URL: %s", res.Body.String())
+			}
+		})
+	}
+}
+
 func TestProfilePictureTransportFailureLogIsRedacted(t *testing.T) {
 	enableProfilePicture(t, profileDirect)
 	var logs bytes.Buffer

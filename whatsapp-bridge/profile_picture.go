@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -114,6 +115,27 @@ func capProfileText(value string, limit int) (string, bool) {
 	return value, true
 }
 
+func validateProfilePictureURL(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return errors.New("invalid profile picture URL")
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") || parsed.Opaque != "" || parsed.User != nil {
+		return errors.New("profile picture URL must use HTTPS without credentials")
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return errors.New("profile picture URL must use the default HTTPS port")
+	}
+	if parsed.Path == "" {
+		return errors.New("profile picture URL must include a path")
+	}
+	host := parsed.Hostname()
+	if !strings.EqualFold(host, "pps.whatsapp.net") && !allowedMediaCDNHost(host) {
+		return errors.New("profile picture host is not allowed")
+	}
+	return nil
+}
+
 func writeProfilePictureJSON(w http.ResponseWriter, status int, response ProfilePictureResponse) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -176,7 +198,7 @@ func (s *profilePictureService) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if info.URL != "" {
-		if err := validateMediaURL(info.URL); err != nil {
+		if err := validateProfilePictureURL(info.URL); err != nil {
 			emitProfilePictureFailure(s.logger, err)
 			profilePictureFailure(w, http.StatusBadGateway, "Profile picture lookup failed")
 			return

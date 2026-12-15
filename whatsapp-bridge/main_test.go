@@ -86,6 +86,35 @@ func TestRESTTextPolicy(t *testing.T) {
 	}
 }
 
+func TestCaptionWithoutMediaRespectsTextSendGate(t *testing.T) {
+	for _, tc := range []struct {
+		name, enabled, recipient, message string
+		status                            int
+	}{
+		{"disabled", "0", "100@g.us", "Text sending is disabled", http.StatusForbidden},
+		{"enabled", "1", "100@g.us", "Caption requires media_path", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", fixtureToken)
+			t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", tc.enabled)
+			t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "100@g.us")
+			calls := 0
+			mux := http.NewServeMux()
+			registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string) (bool, string, string, error) {
+				calls++
+				return true, "Sent", "", nil
+			}, nil)
+			req := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(`{"recipient":"`+tc.recipient+`","caption":"orphan"}`))
+			req.Header.Set("Authorization", "Bearer "+fixtureToken)
+			res := httptest.NewRecorder()
+			mux.ServeHTTP(res, req)
+			if res.Code != tc.status || !strings.Contains(res.Body.String(), tc.message) || calls != 0 {
+				t.Fatalf("status/calls = %d/%d, want %d/0; body %s", res.Code, calls, tc.status, res.Body.String())
+			}
+		})
+	}
+}
+
 func TestRESTSendCancellation(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", fixtureToken)
 	t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", "1")

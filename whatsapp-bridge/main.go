@@ -591,10 +591,6 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			}
 			return
 		}
-		if req.Caption != "" && req.MediaPath == "" {
-			http.Error(w, "Caption requires media_path", http.StatusBadRequest)
-			return
-		}
 		if req.MediaPath != "" {
 			if media == nil {
 				http.Error(w, "Media sending is disabled", http.StatusForbidden)
@@ -626,6 +622,10 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		}
 		if !enabled {
 			http.Error(w, "Text sending is disabled", http.StatusForbidden)
+			return
+		}
+		if req.Caption != "" && req.MediaPath == "" {
+			http.Error(w, "Caption requires media_path", http.StatusBadRequest)
 			return
 		}
 		if !allowed[req.Recipient] {
