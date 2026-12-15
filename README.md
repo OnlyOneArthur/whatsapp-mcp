@@ -151,6 +151,7 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_message_context**: Retrieve context around a specific message
 - **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID. A confirmed send also returns the bridge `message_id`, and the bridge mirrors the sent text into `messages.db` so it is readable before the echo arrives; on failure `message_id` is null. An optional `reply_to_message_id` quotes one message already stored in that same chat; the quoted text and author are read from local records, never from the request. Quoted framing is offline-verified only until a live test opts in.
 - **send_reaction**: Opt-in reaction to one stored `(chat_jid, message_id)` pair in an exact, allowlisted chat. Offline-verified only; live framing and echo are unverified.
+- **get_group_info**: Opt-in live read of group metadata for one exact, allowlisted canonical `@g.us` JID, through the authenticated loopback bridge. Returns the group JID, name, topic, owner JID, creation time, participant count and up to 100 sorted participants with admin flags; marks `truncated: true` when more participants exist. Name and topic are capped to 256 and 2048 runes. Non-group or non-allowlisted JIDs are refused before any SDK call. Offline-verified with a fake transport only; live group lookup and its SDK side effects remain unverified.
 - **send_file**, **send_audio_message**: Opt-in outbound media from an explicit private staging directory. Paths are relative to `WHATSAPP_MCP_MEDIA_SEND_DIR`, capped at 16 MiB, and validated by extension, detected MIME, and Ogg/Opus framing for audio. Supported kinds are image, video, audio, and document.
 - **download_media**: Opt-in download of one stored message that has authoritative media metadata. Returns a local path under `WHATSAPP_MCP_DATA_DIR/media/`; transfers are capped at 25 MiB and restricted to WhatsApp CDN hosts. Offline-verified only: live CDN behavior and codec compatibility are not established.
 
@@ -173,6 +174,18 @@ Read-only usage needs no credential or recipient list. To enable text sending, s
 Use your launcher's private environment configuration; never commit or share the token. Start the bridge first, then restart the MCP client so its subprocess sees the settings. Confirm sends in the client where supported: the allowlist limits destinations, not whether each send was intended. A timeout can mean delivery is unknown; verify before retrying. Quoted replies reuse the same enable flag, allowlist, and token, with no extra configuration: pass the target's `message_id` from a read tool as `reply_to_message_id`. The target must already be stored in the same chat, its author must be a canonical device-free JID, and its text must be present; otherwise the bridge refuses with `404` or `409` and nothing is sent. How WhatsApp clients render the quoted block is offline-verified only. The offline tests use a fake transport, not live delivery.
 
 To return to read-only mode, remove `WHATSAPP_MCP_ENABLE_TEXT_SEND` from both launch environments and restart both processes. No database migration is needed. If reverting to an earlier revision, stop both processes first and do not restart the legacy unauthenticated bridge.
+
+### Enable group info (optional)
+
+Group info is an independent opt-in read. It reuses the token and exact recipient allowlist above and requires the same values in **both** processes:
+
+| Variable | Required value |
+| --- | --- |
+| `WHATSAPP_MCP_BRIDGE_TOKEN` | Same private 64-character hex token in both processes. |
+| `WHATSAPP_MCP_ENABLE_GROUP_INFO` | Exactly `1`; absent or any other value keeps group info disabled. |
+| `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Must include the exact canonical group JID ending in `@g.us` that you intend to read. There is no second group list. |
+
+Enabling group info does not enable text or reactions, and vice versa. The flag is checked before the allowlist, so a disabled bridge makes no SDK call even for an allowlisted chat. A missing, malformed, or unauthenticated request is rejected by the bridge, requests larger than 64 KiB are refused, and a non-group JID is a `400`. The bridge performs one bounded lookup (15-second context) without retrying or caching; failures return `502` without group data, and the lifecycle log records only a redacted `group_info_failed` reason. A successful response is capped to 256 runes for the name, 2048 for the topic and 100 participants (sorted by canonical JID, with `participant_count` reporting the larger total and `truncated: true`). The pinned SDK obtains this data through a live group IQ that may also update local LID mappings and redacted phone names; that is why this read has its own opt-in rather than riding on normal reads. Offline tests use a fake transport, not a linked account, so live retrieval and SDK side effects remain unverified.
 
 ### Enable reactions (optional)
 

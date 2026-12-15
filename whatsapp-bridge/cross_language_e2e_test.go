@@ -50,6 +50,13 @@ type crossLanguageManifest struct {
 	LatestContent       string `json:"latest_content"`
 	MissingID           string `json:"missing_id"`
 	FailureRecipient    string `json:"failure_recipient"`
+	GroupInfoName       string `json:"group_info_name"`
+	GroupInfoTopic      string `json:"group_info_topic"`
+	GroupInfoOwnerJID   string `json:"group_info_owner_jid"`
+	GroupInfoCreatedAt  string `json:"group_info_created_at"`
+	GroupInfoAdminJID   string `json:"group_info_admin_jid"`
+	GroupInfoSuperAdmin string `json:"group_info_super_admin_jid"`
+	GroupInfoCount      int    `json:"group_info_participant_count"`
 }
 
 type capturedTextSend struct {
@@ -119,6 +126,10 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 		groupContent     = "Group fixture text"
 		latestContent    = "Latest direct text"
 		groupAuthor      = fixturePeerPN + "@s.whatsapp.net"
+		groupInfoName    = "Fixture group info"
+		groupInfoTopic   = "Fixture group topic"
+		groupInfoCreated = "2020-01-02T03:04:05Z"
+		groupInfoSuper   = "16660000000@s.whatsapp.net"
 		ownJID           = fixtureOwnerPN + "@s.whatsapp.net"
 		failureRecipient = "199@s.whatsapp.net"
 	)
@@ -131,6 +142,7 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_ENABLE_REACTION_SEND", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
+	t.Setenv("WHATSAPP_MCP_ENABLE_GROUP_INFO", "1")
 	sendDir := filepath.Join(root, "media-send")
 	if err := os.MkdirAll(sendDir, 0700); err != nil {
 		t.Fatalf("create media send dir: %v", err)
@@ -181,6 +193,7 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 	var captureMu sync.Mutex
 	var sentTexts []capturedTextSend
 	var sentReactions []capturedReactionSend
+	var groupLookups int
 	sendSequence := 0
 	sendText := func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
 		recipientJID, parseErr := types.ParseJID(recipient)
@@ -282,8 +295,33 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 			return whatsmeow.SendResponse{ID: types.MessageID(id), Timestamp: time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)}, nil
 		},
 	}
+	groupInfo := &groupInfoService{lookup: func(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			return nil, errors.New("missing group lookup deadline")
+		}
+		if jid.String() != groupChat {
+			return nil, fmt.Errorf("unexpected group lookup jid %s", jid)
+		}
+		captureMu.Lock()
+		groupLookups++
+		captureMu.Unlock()
+		return &types.GroupInfo{
+			JID:          jid,
+			GroupName:    types.GroupName{Name: groupInfoName},
+			GroupTopic:   types.GroupTopic{Topic: groupInfoTopic},
+			OwnerJID:     types.NewJID("999", types.HiddenUserServer),
+			OwnerPN:      types.NewJID(fixtureOwnerPN, types.DefaultUserServer),
+			GroupCreated: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC),
+			Participants: []types.GroupParticipant{
+				{JID: types.NewJID("999", types.HiddenUserServer), PhoneNumber: types.NewJID(fixturePeerPN, types.DefaultUserServer), IsAdmin: true},
+				{JID: types.NewJID("16660000000", types.DefaultUserServer), IsSuperAdmin: true},
+			},
+			ParticipantCount: 2,
+		}, nil
+	}}
+
 	enabledMux := http.NewServeMux()
-	registerRESTRoutesWithReactions(enabledMux, sendText, reactions, media)
+	registerRESTRoutesWithReactions(enabledMux, sendText, reactions, media, groupInfo)
 	baseURL := startCrossLanguageServer(t, enabledMux)
 	startupURL := startCrossLanguageServer(t, http.NewServeMux())
 	var mediaEnvMu sync.Mutex
@@ -334,6 +372,13 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 		LatestContent:       latestContent,
 		MissingID:           missingID,
 		FailureRecipient:    failureRecipient,
+		GroupInfoName:       groupInfoName,
+		GroupInfoTopic:      groupInfoTopic,
+		GroupInfoOwnerJID:   ownJID,
+		GroupInfoCreatedAt:  groupInfoCreated,
+		GroupInfoAdminJID:   groupAuthor,
+		GroupInfoSuperAdmin: groupInfoSuper,
+		GroupInfoCount:      2,
 	}
 	manifestPath := filepath.Join(root, "cross-language-e2e.json")
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
@@ -360,6 +405,9 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 
 	captureMu.Lock()
 	defer captureMu.Unlock()
+	if groupLookups != 1 {
+		t.Fatalf("group info lookup count = %d, want 1", groupLookups)
+	}
 	var plainSeen, quoteSeen bool
 	for _, captured := range sentTexts {
 		message := captured.message

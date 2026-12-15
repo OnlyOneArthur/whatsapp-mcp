@@ -463,6 +463,123 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             self.assertEqual(disallowed_media_send.status_code, 403)
             self.assertIn("Media sending is disabled", disallowed_media_send.text)
 
+        # e. Real HTTP /api/group-info, including startup/auth/allowlist/malformed.
+        whatsapp.WHATSAPP_API_BASE_URL = manifest["startup_base_url"]
+        self.assertEqual(
+            whatsapp.get_group_info(manifest["group_chat"]),
+            {"success": False, "message": "Bridge rejected group info (HTTP 404)"},
+        )
+        whatsapp.WHATSAPP_API_BASE_URL = manifest["base_url"]
+
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": "f" * 64}):
+            self.assertEqual(
+                whatsapp.get_group_info(manifest["group_chat"]),
+                {"success": False, "message": "Bridge rejected group info (HTTP 401)"},
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": "short"}):
+            self.assertEqual(
+                whatsapp.get_group_info(manifest["group_chat"]),
+                {"success": False, "message": "Bridge credential is not configured"},
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_GROUP_INFO": "0"}):
+            self.assertEqual(
+                whatsapp.get_group_info(manifest["group_chat"]),
+                {"success": False, "message": "Group info is disabled"},
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ALLOWED_RECIPIENTS": manifest["direct_chat"]}):
+            self.assertEqual(
+                whatsapp.get_group_info(manifest["group_chat"]),
+                {"success": False, "message": "Recipient is not allowed"},
+            )
+            self.assertEqual(
+                whatsapp.get_group_info(manifest["direct_chat"]),
+                {"success": False, "message": "Recipient is not allowed"},
+            )
+
+        with requests.Session() as session:
+            session.trust_env = False
+            base = manifest["base_url"]
+            headers = {"Authorization": f"Bearer {manifest['token']}"}
+            unauthenticated = session.post(
+                f"{base}/group-info",
+                json={"chat_jid": manifest["group_chat"]},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+            wrong_token = session.post(
+                f"{base}/group-info",
+                json={"chat_jid": manifest["group_chat"]},
+                headers={"Authorization": "Bearer " + "e" * 64},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+            malformed = session.post(
+                f"{base}/group-info",
+                data=b"{",
+                headers=headers,
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+            not_allowlisted = session.post(
+                f"{base}/group-info",
+                json={"chat_jid": "120363000000000099@g.us"},
+                headers=headers,
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+            oversized = session.post(
+                f"{base}/group-info",
+                data=("{\"chat_jid\":\"" + "a" * (65 << 10) + "\"}").encode(),
+                headers=headers,
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+            wrong_method = session.get(
+                f"{base}/group-info",
+                headers=headers,
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+        self.assertEqual(unauthenticated.status_code, 401)
+        self.assertEqual(wrong_token.status_code, 401)
+        self.assertEqual(malformed.status_code, 400)
+        self.assertIn("Invalid request format", malformed.text)
+        self.assertEqual(not_allowlisted.status_code, 403)
+        self.assertIn("Recipient is not allowed", not_allowlisted.text)
+        self.assertEqual(oversized.status_code, 413)
+        self.assertIn("Request too large", oversized.text)
+        self.assertEqual(wrong_method.status_code, 405)
+
+        expected_group = {
+            "jid": manifest["group_chat"],
+            "name": manifest["group_info_name"],
+            "topic": manifest["group_info_topic"],
+            "owner_jid": manifest["group_info_owner_jid"],
+            "created_at": manifest["group_info_created_at"],
+            "participant_count": manifest["group_info_participant_count"],
+            "participants": [
+                {
+                    "jid": manifest["group_info_admin_jid"],
+                    "is_admin": True,
+                    "is_super_admin": False,
+                },
+                {
+                    "jid": manifest["group_info_super_admin_jid"],
+                    "is_admin": False,
+                    "is_super_admin": True,
+                },
+            ],
+            "truncated": False,
+        }
+        self.assertEqual(
+            whatsapp.get_group_info(manifest["group_chat"]),
+            {
+                "success": True,
+                "message": "Group info retrieved",
+                "group": expected_group,
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

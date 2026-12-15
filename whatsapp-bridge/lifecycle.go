@@ -24,6 +24,7 @@ const (
 	eventShutdownIncomplete  = "shutdown_incomplete"
 	eventSendFailed          = "send_failed"
 	eventReactionFailed      = "reaction_failed"
+	eventGroupInfoFailed     = "group_info_failed"
 	eventStoreFailed         = "store_failed"
 	eventMediaDownloadFailed = "media_download_failed"
 	eventStreamReplaced      = "stream_replaced"
@@ -112,6 +113,15 @@ func emitReactionFailure(logger *slog.Logger, err error) {
 		return
 	}
 	logger.Error(eventReactionFailed, "reason", sendFailureReason(err))
+}
+
+// emitGroupInfoFailure records a failed live group lookup. It reuses the send
+// vocabulary and deliberately omits the JID, subject and participant names.
+func emitGroupInfoFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Warn(eventGroupInfoFailed, "reason", sendFailureReason(err))
 }
 
 // emitStoreFailure records that a delivered message could not be written to

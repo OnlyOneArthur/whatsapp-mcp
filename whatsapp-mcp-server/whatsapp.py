@@ -1,3 +1,4 @@
+import json
 import logging
 import os.path
 import re
@@ -7,10 +8,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, NotRequired
 
 import requests
 from pydantic import PlainSerializer
+from typing_extensions import TypedDict
 
 MESSAGES_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db')
 WHATSAPP_API_BASE_URL = "http://127.0.0.1:8080/api"
@@ -1482,6 +1484,172 @@ def _send_media(recipient: str, media_path: str, media_type: str | None) -> tupl
     if isinstance(result, dict) and result.get("success") is True:
         return True, "Media sent"
     return False, "Bridge did not confirm the send; delivery may be unknown"
+
+
+class GroupInfoParticipant(TypedDict):
+    jid: str
+    is_admin: bool
+    is_super_admin: bool
+
+
+class GroupInfo(TypedDict):
+    jid: str
+    name: str
+    topic: str
+    owner_jid: str
+    created_at: str
+    participant_count: int
+    participants: list[GroupInfoParticipant]
+    truncated: bool
+
+
+class GroupInfoResult(TypedDict):
+    success: bool
+    message: str
+    group: NotRequired[GroupInfo | None]
+
+
+def _group_info_failure(message: str) -> GroupInfoResult:
+    return {"success": False, "message": message}
+
+
+_GROUP_JID = re.compile(r"[0-9]+(?:-[0-9]+)?@g\.us")
+_MAX_GROUP_INFO_RESPONSE_BYTES = 64 * 1024
+_MAX_GROUP_PARTICIPANTS = 100
+
+
+def _bounded_group_response(response: requests.Response) -> bytes | None:
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        iterator = response.iter_content(chunk_size=8192)
+        for chunk in iterator:
+            if not isinstance(chunk, (bytes, bytearray)):
+                return None
+            total += len(chunk)
+            if total > _MAX_GROUP_INFO_RESPONSE_BYTES:
+                return None
+            chunks.append(bytes(chunk))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return b"".join(chunks)
+
+
+def _bridge_json_message(raw: bytes) -> str | None:
+    try:
+        payload = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(payload, dict) and isinstance(payload.get("message"), str):
+        return payload["message"]
+    return None
+
+
+def _validated_group_info(expected_jid: str, group: object) -> GroupInfo | None:
+    if not isinstance(group, dict):
+        return None
+    text_fields = ("jid", "name", "topic", "owner_jid", "created_at")
+    if any(not isinstance(group.get(field), str) for field in text_fields):
+        return None
+    if group["jid"] != expected_jid:
+        return None
+    count = group.get("participant_count")
+    truncated = group.get("truncated")
+    participants = group.get("participants")
+    if (
+        isinstance(count, bool)
+        or not isinstance(count, int)
+        or count < 0
+        or not isinstance(truncated, bool)
+        or not isinstance(participants, list)
+        or len(participants) > _MAX_GROUP_PARTICIPANTS
+    ):
+        return None
+    validated: list[GroupInfoParticipant] = []
+    for participant in participants:
+        if not isinstance(participant, dict):
+            return None
+        jid = participant.get("jid")
+        is_admin = participant.get("is_admin")
+        is_super_admin = participant.get("is_super_admin")
+        if (
+            not isinstance(jid, str)
+            or not jid
+            or not isinstance(is_admin, bool)
+            or not isinstance(is_super_admin, bool)
+        ):
+            return None
+        validated.append({
+            "jid": jid,
+            "is_admin": is_admin,
+            "is_super_admin": is_super_admin,
+        })
+    return {
+        "jid": group["jid"],
+        "name": group["name"],
+        "topic": group["topic"],
+        "owner_jid": group["owner_jid"],
+        "created_at": group["created_at"],
+        "participant_count": count,
+        "participants": validated,
+        "truncated": truncated,
+    }
+
+
+def get_group_info(chat_jid: str) -> GroupInfoResult:
+    if os.getenv("WHATSAPP_MCP_ENABLE_GROUP_INFO") != "1":
+        return _group_info_failure("Group info is disabled")
+    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
+    if not _GROUP_JID.fullmatch(chat_jid) or not any(
+        chat_jid == entry.strip() for entry in allowed
+    ):
+        return _group_info_failure("Recipient is not allowed")
+    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+        return _group_info_failure("Bridge credential is not configured")
+
+    try:
+        with requests.Session() as session:
+            session.trust_env = False  # The loopback credential must not go through a proxy.
+            response = session.post(
+                f"{WHATSAPP_API_BASE_URL}/group-info",
+                json={"chat_jid": chat_jid},
+                headers={"Authorization": f"Bearer {token}"},
+                allow_redirects=False,
+                stream=True,
+                timeout=(3, 20),
+            )
+            try:
+                raw = _bounded_group_response(response)
+            finally:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+    except requests.RequestException:
+        return _group_info_failure("Bridge request failed")
+    if raw is None:
+        return _group_info_failure("Invalid bridge response")
+    if response.status_code == 403:
+        bridge_message = _bridge_json_message(raw)
+        if bridge_message in {"Group info is disabled", "Recipient is not allowed"}:
+            return _group_info_failure(bridge_message)
+        return _group_info_failure("Bridge rejected group info (HTTP 403)")
+    if 400 <= response.status_code < 500:
+        return _group_info_failure(f"Bridge rejected group info (HTTP {response.status_code})")
+    if response.status_code != 200:
+        return _group_info_failure(
+            f"Bridge failed to retrieve group info (HTTP {response.status_code})"
+        )
+    try:
+        payload = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return _group_info_failure("Invalid bridge response")
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        return _group_info_failure("Bridge did not confirm group info")
+    group = _validated_group_info(chat_jid, payload.get("group"))
+    if group is None:
+        return _group_info_failure("Invalid bridge response")
+    return {"success": True, "message": "Group info retrieved", "group": group}
 
 
 def send_file(recipient: str, media_path: str) -> tuple[bool, str]:

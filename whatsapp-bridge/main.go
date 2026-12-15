@@ -516,10 +516,16 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 
 // registerRESTRoutesWithReactions registers the loopback surface. Reactions
 // need an explicit transport, so a nil service leaves /api/react closed.
-func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, mediaServices ...*mediaService) {
+func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, services ...any) {
 	var media *mediaService
-	if len(mediaServices) > 0 {
-		media = mediaServices[0]
+	var groupInfo *groupInfoService
+	for _, service := range services {
+		switch typed := service.(type) {
+		case *mediaService:
+			media = typed
+		case *groupInfoService:
+			groupInfo = typed
+		}
 	}
 	token := os.Getenv("WHATSAPP_MCP_BRIDGE_TOKEN")
 	_, tokenErr := hex.DecodeString(token)
@@ -700,6 +706,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		}
 		json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
 	}))
+	mux.HandleFunc("/api/group-info", protect(groupInfo.handle))
 	mux.HandleFunc("/api/download", protect(func(w http.ResponseWriter, r *http.Request) {
 		if media == nil || os.Getenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") != "1" {
 			http.Error(w, "Media downloads are disabled", http.StatusForbidden)
@@ -959,7 +966,7 @@ func main() {
 		}
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
 		return ok, message, messageID, nil
-	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle))
+	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
 }
