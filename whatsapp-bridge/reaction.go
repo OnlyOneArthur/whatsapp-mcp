@@ -146,7 +146,7 @@ func (store *MessageStore) GetReactionTarget(chatJID, messageID string) (Reactio
 	var target ReactionTarget
 	var content string
 	err := store.db.QueryRow(
-		"SELECT sender, is_from_me, content FROM messages WHERE chat_jid = ? AND id = ?",
+		"SELECT COALESCE(sender, ''), COALESCE(is_from_me, 0), COALESCE(content, '') FROM messages WHERE chat_jid = ? AND id = ?",
 		chatJID, messageID,
 	).Scan(&target.Sender, &target.IsFromMe, &content)
 	if errors.Is(err, sql.ErrNoRows) {

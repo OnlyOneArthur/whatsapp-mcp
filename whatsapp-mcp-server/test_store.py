@@ -1010,6 +1010,26 @@ class PublicWrapperValidationTests(unittest.TestCase):
             whatsapp.search_contacts("x" * 513)
 
 
+class PublicSearchQueryValidationTests(StoreTestCase):
+    def setUp(self):
+        super().setUp()
+        self.chat("100@g.us", "Validation Chat", "2025-01-01 00:00:00")
+        self.message("m1", "100@g.us", "1", "hello", "2025-01-01 00:00:00")
+
+    def test_list_messages_validates_query_when_present(self):
+        self.assertIsInstance(self.list_text(chat_jid="100@g.us", query="x" * 512), str)
+        for query in ("x" * 513, 123):
+            with self.subTest(query_type=type(query).__name__), self.assertRaises(ValueError):
+                cast(Any, whatsapp.list_messages)(include_context=False, query=query)
+
+    def test_list_chats_validates_query_when_present(self):
+        with self.store_env():
+            self.assertEqual(len(whatsapp.list_chats(query="x" * 512)), 0)
+            for query in ("x" * 513, 123):
+                with self.subTest(query_type=type(query).__name__), self.assertRaises(ValueError):
+                    cast(Any, whatsapp.list_chats)(query=query)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1064,14 +1084,18 @@ class ReactionSendTests(unittest.TestCase):
             )
         self.session.assert_not_called()
 
-    def test_message_id_is_required(self):
-        for message_id in ("", "   "):
-            with self.subTest(message_id=message_id):
+    def test_message_id_is_required_and_utf8_byte_bounded(self):
+        for message_id in ("", "   ", "x" * 129, "é" * 65):
+            with self.subTest(message_id=message_id[:8]):
                 self.assertEqual(
                     whatsapp.send_reaction(self.CHAT, message_id, self.EMOJI),
                     (False, "Message id is required"),
                 )
         self.session.assert_not_called()
+        self.assertEqual(
+            whatsapp.send_reaction(self.CHAT, "é" * 64, self.EMOJI),
+            (True, "Reaction sent"),
+        )
 
     def test_invalid_emoji_is_refused(self):
         for emoji in (
@@ -1118,8 +1142,9 @@ class ReactionSendTests(unittest.TestCase):
             json={"chat_jid": self.CHAT, "message_id": "MSG1", "emoji": self.EMOJI},
             headers={"Authorization": f"Bearer {self.TOKEN}"},
             allow_redirects=False,
-            timeout=(3, 25),
+            timeout=(3, 32),
         )
+        self.assertGreater(self.client.post.call_args.kwargs["timeout"][1], 25)
         self.assertIs(self.client.trust_env, False)
 
     def test_unconfirmed_success_is_not_reported_as_sent(self):
@@ -1577,7 +1602,7 @@ class MediaActionTests(unittest.TestCase):
             json={"recipient": self.CHAT, "media_path": self.PATH},
             headers={"Authorization": f"Bearer {self.TOKEN}"},
             allow_redirects=False,
-            timeout=(3, 25),
+            timeout=(3, 32),
         )
         self.assertIs(self.client.trust_env, False)
 
@@ -1627,6 +1652,7 @@ class MediaActionTests(unittest.TestCase):
             (True, "Media downloaded", "/private/cache/photo.png"),
         )
         assert self.client.post.call_args.kwargs["json"] == {"chat_jid": self.CHAT, "message_id": "MSG1"}
+        assert self.client.post.call_args.kwargs["timeout"] == (3, 32)
         for code, message in (
             (404, "Message target not found"),
             (409, "Message target is not eligible"),
@@ -1726,6 +1752,7 @@ class ActionSendTests(unittest.TestCase):
     def test_edit_validation_is_bounded_and_trimmed(self):
         self.assertEqual(whatsapp.edit_message(self.CHAT, "   ", "new"), (False, "Message id is required"))
         self.assertEqual(whatsapp.edit_message(self.CHAT, "x" * 129, "new"), (False, "Message id is required"))
+        self.assertEqual(whatsapp.edit_message(self.CHAT, "é" * 65, "new"), (False, "Message id is required"))
         self.assertEqual(whatsapp.edit_message(self.CHAT, "MSG1", "   "), (False, "Message is required"))
         self.assertEqual(whatsapp.edit_message(self.CHAT, "MSG1", "👍" * 1366), (False, "Message is too long"))
         self.assertEqual(
@@ -1737,9 +1764,20 @@ class ActionSendTests(unittest.TestCase):
             json={"chat_jid": self.CHAT, "message_id": "MSG1", "message": "new text"},
             headers={"Authorization": f"Bearer {self.TOKEN}"},
             allow_redirects=False,
-            timeout=(3, 25),
+            timeout=(3, 32),
         )
         self.assertIs(self.client.trust_env, False)
+
+    def test_action_ids_use_utf8_byte_limit(self):
+        self.client.reset_mock()
+        self.assertEqual(whatsapp.edit_message(self.CHAT, "é" * 64, "new"), (True, "Message edited"))
+        self.assertEqual(whatsapp.revoke_message(self.CHAT, "é" * 64), (True, "Message revoked"))
+        self.assertEqual(whatsapp.mark_read(self.CHAT, ["é" * 64]), (True, "Messages marked read"))
+        self.session.reset_mock()
+        self.client.reset_mock()
+        self.assertEqual(whatsapp.revoke_message(self.CHAT, "é" * 65), (False, "Message id is required"))
+        self.assertEqual(whatsapp.mark_read(self.CHAT, ["é" * 65]), (False, "Invalid message id"))
+        self.session.assert_not_called()
 
     def test_revoke_posts_exactly_once(self):
         self.assertEqual(whatsapp.revoke_message(self.CHAT, " MSG1 "), (True, "Message revoked"))
@@ -1748,7 +1786,7 @@ class ActionSendTests(unittest.TestCase):
             json={"chat_jid": self.CHAT, "message_id": "MSG1"},
             headers={"Authorization": f"Bearer {self.TOKEN}"},
             allow_redirects=False,
-            timeout=(3, 25),
+            timeout=(3, 32),
         )
 
     def test_mark_read_deduplicates_in_first_seen_order(self):
@@ -1761,11 +1799,11 @@ class ActionSendTests(unittest.TestCase):
             json={"chat_jid": self.CHAT, "message_ids": ["B", "A", "C"]},
             headers={"Authorization": f"Bearer {self.TOKEN}"},
             allow_redirects=False,
-            timeout=(3, 25),
+            timeout=(3, 32),
         )
 
     def test_mark_read_rejects_malformed_lists(self):
-        for ids in ([], ["x"] * 51, [""], ["   "], ["x" * 129], "MSG1", None, [5]):
+        for ids in ([], ["x"] * 51, [""], ["   "], ["x" * 129], ["é" * 65], "MSG1", None, [5]):
             with self.subTest(ids=str(ids)[:20]):
                 self.assertFalse(whatsapp.mark_read(self.CHAT, ids)[0])  # type: ignore[arg-type]
         self.session.assert_not_called()

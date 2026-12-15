@@ -7,8 +7,8 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_NO_CACHE=1
 WORKDIR /app
 COPY whatsapp-mcp-server/pyproject.toml whatsapp-mcp-server/uv.lock ./
-RUN uv sync --locked --no-dev --no-install-project
-RUN uv pip install --python /app/.venv/bin/python --no-deps "setuptools==84.2.1"
+RUN uv sync --locked --no-dev --no-install-project \
+    && uv pip install --python /app/.venv/bin/python --no-deps "setuptools==84.2.1"
 COPY whatsapp-mcp-server/ ./
 RUN uv build --wheel --no-build-isolation --offline --out-dir /out \
     && uv pip install --python /app/.venv/bin/python --no-deps --no-index /out/*.whl

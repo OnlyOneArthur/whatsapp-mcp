@@ -606,7 +606,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			})
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
-			json.NewEncoder(w).Encode(response)
+			_ = json.NewEncoder(w).Encode(response)
 			return
 		}
 		if !enabled {
@@ -641,7 +641,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 				w.WriteHeader(http.StatusBadGateway)
 			}
 		}
-		json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message, MessageID: messageID})
+		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message, MessageID: messageID})
 	}))
 	mux.HandleFunc("/api/react", protect(func(w http.ResponseWriter, r *http.Request) {
 		if reactions == nil {
@@ -672,7 +672,8 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Invalid chat JID", http.StatusBadRequest)
 			return
 		}
-		if strings.TrimSpace(req.MessageID) == "" {
+		messageID, ok := actionMessageID(req.MessageID)
+		if !ok {
 			http.Error(w, "Message id is required", http.StatusBadRequest)
 			return
 		}
@@ -680,7 +681,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Invalid emoji", http.StatusBadRequest)
 			return
 		}
-		target, err := reactions.lookup(req.ChatJID, req.MessageID)
+		target, err := reactions.lookup(req.ChatJID, messageID)
 		if errors.Is(err, errReactionTargetNotFound) {
 			http.Error(w, "Message target not found", http.StatusNotFound)
 			return
@@ -693,7 +694,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Message target lookup failed", http.StatusInternalServerError)
 			return
 		}
-		if _, err := buildReactionMessage(chat, target, req.MessageID, req.Emoji); errors.Is(err, errReactionTargetIneligible) {
+		if _, err := buildReactionMessage(chat, target, messageID, req.Emoji); errors.Is(err, errReactionTargetIneligible) {
 			http.Error(w, "Message target identity is not verified", http.StatusConflict)
 			return
 		} else if err != nil {
@@ -702,12 +703,12 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
 		defer cancel()
-		success, message := reactions.send(ctx, chat, req.MessageID, target, req.Emoji)
+		success, message := reactions.send(ctx, chat, messageID, target, req.Emoji)
 		w.Header().Set("Content-Type", "application/json")
 		if !success {
 			w.WriteHeader(http.StatusBadGateway)
 		}
-		json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
+		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
 	}))
 	mux.HandleFunc("/api/group-info", protect(groupInfo.handle))
 	mux.HandleFunc("/api/download", protect(func(w http.ResponseWriter, r *http.Request) {
@@ -743,7 +744,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		response, status := media.downloadMedia(ctx, req)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(response)
+		_ = json.NewEncoder(w).Encode(response)
 	}))
 	registerActionRoutes(mux, protect, actions)
 }
@@ -981,6 +982,13 @@ func main() {
 	<-ctx.Done()
 }
 
+const groupInfoNameTimeout = 5 * time.Second
+
+// lookupGroupInfo is a test seam around the SDK's unbounded group-info call.
+var lookupGroupInfo = func(ctx context.Context, client *whatsmeow.Client, jid types.JID) (*types.GroupInfo, error) {
+	return client.GetGroupInfo(ctx, jid)
+}
+
 // GetChatName determines the appropriate name for a chat based on JID and other info
 func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, jid types.JID, chatJID string, conversation interface{}, sender string, logger waLog.Logger) string {
 	// First, check if chat already exists in database with a name
@@ -1007,17 +1015,17 @@ func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *Me
 			var displayName, convName *string
 			// Try to extract the fields we care about regardless of the exact type
 			v := reflect.ValueOf(conversation)
-			if v.Kind() == reflect.Ptr && !v.IsNil() {
+			if v.Kind() == reflect.Pointer && !v.IsNil() {
 				v = v.Elem()
 
 				// Try to find DisplayName field
-				if displayNameField := v.FieldByName("DisplayName"); displayNameField.IsValid() && displayNameField.Kind() == reflect.Ptr && !displayNameField.IsNil() {
+				if displayNameField := v.FieldByName("DisplayName"); displayNameField.IsValid() && displayNameField.Kind() == reflect.Pointer && !displayNameField.IsNil() {
 					dn := displayNameField.Elem().String()
 					displayName = &dn
 				}
 
 				// Try to find Name field
-				if nameField := v.FieldByName("Name"); nameField.IsValid() && nameField.Kind() == reflect.Ptr && !nameField.IsNil() {
+				if nameField := v.FieldByName("Name"); nameField.IsValid() && nameField.Kind() == reflect.Pointer && !nameField.IsNil() {
 					n := nameField.Elem().String()
 					convName = &n
 				}
@@ -1031,10 +1039,14 @@ func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *Me
 			}
 		}
 
-		// If we didn't get a name, try group info. A failed lookup leaves the
-		// name empty so a later message retries instead of caching a placeholder.
+		// If we didn't get a name, try group info under a short bound so a
+		// stalled SDK call cannot block ingestion or shutdown. A failed lookup
+		// leaves the name empty so a later message retries instead of caching
+		// a placeholder.
 		if name == "" {
-			groupInfo, err := client.GetGroupInfo(ctx, jid)
+			infoCtx, cancel := context.WithTimeout(ctx, groupInfoNameTimeout)
+			groupInfo, err := lookupGroupInfo(infoCtx, client, jid)
+			cancel()
 			if err == nil && groupInfo.Name != "" {
 				name = groupInfo.Name
 			}
@@ -1075,12 +1087,15 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 			continue
 		}
 
-		// Try to parse the JID
+		// Try to parse the JID and normalize it to the same device-free identity
+		// live ingestion uses for chats and messages.
 		jid, err := types.ParseJID(chatJID)
 		if err != nil {
 			logger.Warnf("Skipped history conversation with invalid JID")
 			continue
 		}
+		jid = jid.ToNonAD()
+		chatJID = jid.String()
 
 		// Resolve the chat name lazily: an empty or all-skipped conversation must
 		// not trigger a name lookup.

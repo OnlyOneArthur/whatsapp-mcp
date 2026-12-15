@@ -173,6 +173,79 @@ func TestAuditM1EmptyHistoryConversationSkipsChatNameLookup(t *testing.T) {
 	}
 }
 
+// L1: nullable legacy columns must produce eligibility errors, not scan errors.
+func TestAuditL1NullColumnsDoNotBreakLookups(t *testing.T) {
+	store := replyFixtureStore(t)
+	seedReplyTarget(t, store, "NULLLOOKUP", replyChat, replyAuthor, "placeholder", false)
+	if _, err := store.db.ExecContext(t.Context(),
+		`UPDATE messages SET sender = NULL, content = NULL, is_from_me = NULL, media_type = NULL
+		 WHERE id = ? AND chat_jid = ?`, "NULLLOOKUP", replyChat); err != nil {
+		t.Fatalf("void columns: %v", err)
+	}
+	target, err := store.GetReactionTarget(replyChat, "NULLLOOKUP")
+	if err != nil {
+		t.Fatalf("GetReactionTarget on NULL row: %v", err)
+	}
+	if target.Sender != "" || target.IsFromMe {
+		t.Fatalf("GetReactionTarget = %+v, want empty sender and false from-me", target)
+	}
+	if _, err := store.lookupReplyTarget(t.Context(), replyChat, "NULLLOOKUP"); !errors.Is(err, errReplyTargetIneligible) {
+		t.Fatalf("lookupReplyTarget err = %v, want ineligible", err)
+	}
+	media := &mediaService{store: store}
+	if _, err := media.lookupTarget(t.Context(), replyChat, "NULLLOOKUP"); !errors.Is(err, errMediaTargetIneligible) {
+		t.Fatalf("lookupTarget err = %v, want media ineligible", err)
+	}
+}
+
+// L2: history must normalise device-qualified conversation IDs before storage.
+func TestAuditL2HistoryNormalizesDeviceQualifiedJID(t *testing.T) {
+	canonical := types.NewJID("123", types.DefaultUserServer)
+	raw := "123:5@s.whatsapp.net"
+	store := newIngestFixture(t, canonical.String())
+	handleHistorySync(t.Context(), nil, store, ownAccount(types.JID{}), &events.HistorySync{Data: &waProto.HistorySync{
+		Conversations: []*waProto.Conversation{{
+			ID: proto.String(raw),
+			Messages: []*waProto.HistorySyncMsg{
+				historyEntry("HDEV", 100, false, "", "history text"),
+			},
+		}},
+	}}, waLog.Stdout("test", "INFO", false))
+	var canonicalRows, rawRows int
+	if err := store.db.QueryRow(`SELECT count(*) FROM messages WHERE id = 'HDEV' AND chat_jid = ?`, canonical.String()).Scan(&canonicalRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRow(`SELECT count(*) FROM messages WHERE id = 'HDEV' AND chat_jid = ?`, raw).Scan(&rawRows); err != nil {
+		t.Fatal(err)
+	}
+	if canonicalRows != 1 || rawRows != 0 {
+		t.Fatalf("history rows canonical/raw = %d/%d, want 1/0", canonicalRows, rawRows)
+	}
+}
+
+// L5: GetChatName bounds the SDK group-info lookup even on a background context.
+func TestAuditL5GetChatNameBoundsGroupInfoLookup(t *testing.T) {
+	store := newFixtureStore(t)
+	original := lookupGroupInfo
+	t.Cleanup(func() { lookupGroupInfo = original })
+	var deadline time.Time
+	lookupGroupInfo = func(ctx context.Context, _ *whatsmeow.Client, _ types.JID) (*types.GroupInfo, error) {
+		deadline, _ = ctx.Deadline()
+		return &types.GroupInfo{GroupName: types.GroupName{Name: "Bounded group"}}, nil
+	}
+	name := GetChatName(t.Context(), nil, store, types.NewJID("120363000000000001", types.GroupServer),
+		groupInfoChat, nil, "", waLog.Stdout("test", "INFO", false))
+	if name != "Bounded group" {
+		t.Fatalf("GetChatName = %q, want Bounded group", name)
+	}
+	if deadline.IsZero() {
+		t.Fatal("group-info lookup received no deadline")
+	}
+	if remaining := time.Until(deadline); remaining <= 0 || remaining > groupInfoNameTimeout {
+		t.Fatalf("group-info deadline remaining = %v, want positive and <= %v", remaining, groupInfoNameTimeout)
+	}
+}
+
 // M3: StoreMessage rejects timestamps outside the RFC3339/Python-safe range.
 func TestAuditM3StoreMessageRejectsOutOfRangeTimestamps(t *testing.T) {
 	for _, tc := range []struct {

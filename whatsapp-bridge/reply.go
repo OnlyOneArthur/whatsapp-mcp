@@ -54,7 +54,7 @@ func (store *MessageStore) lookupReplyTarget(ctx context.Context, chatJID, messa
 	}
 	var sender, content string
 	err := store.db.QueryRowContext(ctx,
-		`SELECT sender, content FROM messages WHERE id = ? AND chat_jid = ?`,
+		`SELECT COALESCE(sender, ''), COALESCE(content, '') FROM messages WHERE id = ? AND chat_jid = ?`,
 		messageID, chatJID).Scan(&sender, &content)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errReplyTargetNotFound

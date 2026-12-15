@@ -190,6 +190,16 @@ only HTTP 204. `/livez` proves
 the process is alive; it does **not** prove a WhatsApp session is linked or
 healthy. The MCP container waits for the bridge health condition before start.
 
+Two intentional design choices are worth calling out:
+
+- `/livez` is process liveness only. A `LoggedOut` event does not automatically
+  cancel the process, because that would race the SDK's session deletion;
+  operators review the logs and restart the container deliberately.
+- SQLite stays in `DELETE` journal mode because the MCP server mounts `/data`
+  read-only. WAL mode needs `-shm` writes that fail on a read-only mount;
+  `restart: unless-stopped` recovers crash journals on the writable bridge
+  container.
+
 ## Verified in this checkout
 
 - `docker compose config -q`: pass.

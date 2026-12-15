@@ -359,6 +359,8 @@ func TestRESTReactionRejectsDisallowedAndMalformedRequests(t *testing.T) {
 		{"multiple values", `{"chat_jid":"123@s.whatsapp.net","message_id":"MSG1","emoji":"x"}{}`, http.StatusBadRequest},
 		{"empty message id", `{"chat_jid":"123@s.whatsapp.net","message_id":"","emoji":"x"}`, http.StatusBadRequest},
 		{"whitespace message id", `{"chat_jid":"123@s.whatsapp.net","message_id":"   ","emoji":"x"}`, http.StatusBadRequest},
+		{"ascii message id over byte limit", `{"chat_jid":"123@s.whatsapp.net","message_id":"` + strings.Repeat("a", 129) + `","emoji":"x"}`, http.StatusBadRequest},
+		{"unicode message id over byte limit", `{"chat_jid":"123@s.whatsapp.net","message_id":"` + strings.Repeat("é", 65) + `","emoji":"x"}`, http.StatusBadRequest},
 		{"empty emoji", `{"chat_jid":"123@s.whatsapp.net","message_id":"MSG1","emoji":""}`, http.StatusBadRequest},
 		{"oversized", `{"chat_jid":"123@s.whatsapp.net","message_id":"MSG1","emoji":"` + strings.Repeat("a", 64<<10) + `"}`, http.StatusRequestEntityTooLarge},
 	}

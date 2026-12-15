@@ -4,6 +4,12 @@
 *.db-journal
 claude_desktop_config.json
 whatsapp.log
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pi-lens*
 # Go bridge build output and local store inside the package directory
 whatsapp-bridge/whatsapp-client
 whatsapp-bridge/store/

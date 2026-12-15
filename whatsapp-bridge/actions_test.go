@@ -407,6 +407,94 @@ func TestMarkReadRouteGroupBatchingAndEligibility(t *testing.T) {
 	}
 }
 
+func TestMarkReadContinuesAllGroupsAfterBatchFailure(t *testing.T) {
+	enableActions(t)
+	store := replyFixtureStore(t)
+	const middleSender = "222@s.whatsapp.net"
+	seedActionRow(t, store, "G1", actionGroup, actionGroupA, "one", false, "")
+	seedActionRow(t, store, "G2", actionGroup, middleSender, "two", false, "")
+	seedActionRow(t, store, "G3", actionGroup, actionGroupB, "three", false, "")
+
+	var calls []string
+	var logBuf strings.Builder
+	actions := &actionService{
+		lookupMarkRead: store.lookupMarkReadTargets,
+		markRead: func(_ context.Context, _ []types.MessageID, _ time.Time, _ types.JID, sender types.JID) error {
+			calls = append(calls, sender.String())
+			if sender.String() == middleSender {
+				return errors.New("batch failure")
+			}
+			return nil
+		},
+		lifecycle: newLifecycleLogger(&logBuf),
+	}
+	res := postAction(t, newActionTestMux(actions), "/api/mark-read",
+		`{"chat_jid":"`+actionGroup+`","message_ids":["G1","G2","G3"]}`)
+	if res.Code != http.StatusBadGateway {
+		t.Fatalf("status=%d body=%s, want 502", res.Code, res.Body.String())
+	}
+	want := []string{actionGroupA, middleSender, actionGroupB}
+	if strings.Join(calls, ",") != strings.Join(want, ",") {
+		t.Fatalf("calls = %v, want every group in sorted order %v", calls, want)
+	}
+	if !strings.Contains(logBuf.String(), `"msg":"`+eventMarkReadFailed+`"`) {
+		t.Fatalf("mark_read_failed not logged: %s", logBuf.String())
+	}
+	if strings.Contains(res.Body.String(), actionGroupA) || strings.Contains(res.Body.String(), middleSender) ||
+		strings.Contains(res.Body.String(), actionGroupB) {
+		t.Fatalf("response leaked sender identifiers: %s", res.Body.String())
+	}
+}
+
+func TestEditAndRevokeMirrorsRejectConcurrentContentChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body, racedContent, wantContent, transportMessage string
+	}{
+		{"edit loses to concurrent revoke", "/api/edit",
+			`{"chat_jid":"` + actionChat + `","message_id":"RACE","message":"new"}`,
+			revokedMessageContent, revokedMessageContent, "Message edited"},
+		{"revoke loses to concurrent edit", "/api/revoke",
+			`{"chat_jid":"` + actionChat + `","message_id":"RACE"}`,
+			"concurrent edit", "concurrent edit", "Message revoked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enableActions(t)
+			store := replyFixtureStore(t)
+			seedActionRow(t, store, "RACE", actionChat, actionAuthor, "old", true, "")
+			race := func() (bool, string) {
+				if _, err := store.db.ExecContext(t.Context(),
+					`UPDATE messages SET content = ? WHERE chat_jid = ? AND id = ?`,
+					tc.racedContent, actionChat, "RACE"); err != nil {
+					t.Fatalf("concurrent update: %v", err)
+				}
+				return true, tc.transportMessage
+			}
+			actions := &actionService{
+				lookupEdit:   store.lookupEditTarget,
+				lookupRevoke: store.lookupRevokeTarget,
+				edit: func(context.Context, types.JID, string, string) (bool, string) {
+					return race()
+				},
+				revoke: func(context.Context, types.JID, string) (bool, string) {
+					return race()
+				},
+				store:     store,
+				lifecycle: newLifecycleLogger(&strings.Builder{}),
+			}
+			res := postAction(t, newActionTestMux(actions), tc.path, tc.body)
+			if res.Code != http.StatusConflict {
+				t.Fatalf("status=%d body=%s, want 409", res.Code, res.Body.String())
+			}
+			if strings.Contains(res.Body.String(), `"success":true`) || strings.Contains(res.Body.String(), tc.transportMessage) {
+				t.Fatalf("conflicting mirror returned success response: %s", res.Body.String())
+			}
+			if content, _ := actionRowContent(t, store, actionChat, "RACE"); content != tc.wantContent {
+				t.Fatalf("content = %q, want concurrent %q", content, tc.wantContent)
+			}
+		})
+	}
+}
+
 func TestActionMirrorSurvivesCanceledRequestContext(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, body, want string

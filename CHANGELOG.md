@@ -6,6 +6,20 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+### Fixed
+
+- Wave 3 audit hardening: protected local env/venv/cache paths in `.gitignore`
+  and build exclusions in `.dockerignore`; fixed multi-package Go CI builds and
+  yamllint warnings; raised the Python bridge read timeout for send, action, and
+  download requests; validated search queries in `list_messages` and
+  `list_chats`; made group mark-read attempt every sender batch; guarded edit
+  and revoke mirrors against stale concurrent writes; coalesced legacy NULL
+  message columns in reaction, reply, and media lookups; normalized history
+  chat JIDs; reported skipped group participants as truncated; bounded message
+  IDs consistently in Go and Python; bounded group-name lookups; removed unused
+  media errors and ignored JSON-encode errors explicitly; merged the server
+  Dockerfile RUN instructions. Added regression coverage for each behavior.
+
 ### Added
 
 - Opt-in R09 media support. The app store schema moves to version 2 with an

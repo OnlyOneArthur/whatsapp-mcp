@@ -571,6 +571,8 @@ def list_messages(
     _validate_page(page)
     _validate_context("context_before", context_before)
     _validate_context("context_after", context_after)
+    if query is not None:
+        _validate_search_query(query)
 
     type_condition = ""
     type_params: list[object] = []
@@ -964,6 +966,8 @@ def list_chats(
     """
     _validate_limit(limit)
     _validate_page(page)
+    if query is not None:
+        _validate_search_query(query)
     conn = None
     try:
         conn = open_message_db()
@@ -1297,7 +1301,7 @@ def send_message(
                 json=payload,
                 headers={"Authorization": f"Bearer {token}"},
                 allow_redirects=False,
-                timeout=(3, 25),
+                timeout=(3, 32),
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown", None
@@ -1362,7 +1366,7 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured"
     target_id = message_id.strip()
-    if not target_id:
+    if not _valid_action_message_id(target_id):
         return False, "Message id is required"
     if not _valid_reaction_emoji(emoji):
         return False, "Invalid emoji"
@@ -1375,7 +1379,7 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
                 json={"chat_jid": chat_jid, "message_id": target_id, "emoji": emoji},
                 headers={"Authorization": f"Bearer {token}"},
                 allow_redirects=False,
-                timeout=(3, 25),
+                timeout=(3, 32),
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown"
@@ -1460,7 +1464,7 @@ def _send_media(recipient: str, media_path: str, media_type: str | None) -> tupl
                 json=payload,
                 headers={"Authorization": f"Bearer {token}"},
                 allow_redirects=False,
-                timeout=(3, 25),
+                timeout=(3, 32),
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown"
@@ -1489,7 +1493,16 @@ def _send_media(recipient: str, media_path: str, media_type: str | None) -> tupl
 _ACTION_CHAT_JID = _REACTION_CHAT_JID
 _ACTION_MAX_MESSAGE_BYTES = 4096
 _ACTION_MAX_IDS = 50
-_ACTION_MAX_ID_CHARS = 128
+_ACTION_MAX_ID_BYTES = 128
+
+
+def _valid_action_message_id(value: str) -> bool:
+    if not value:
+        return False
+    try:
+        return len(value.encode("utf-8")) <= _ACTION_MAX_ID_BYTES
+    except UnicodeEncodeError:
+        return False
 
 
 def _action_recipient_allowed(chat_jid: str) -> bool:
@@ -1511,7 +1524,7 @@ def _post_action(path: str, payload: dict[str, Any], action: str, success_messag
                 json=payload,
                 headers={"Authorization": f"Bearer {token}"},
                 allow_redirects=False,
-                timeout=(3, 25),
+                timeout=(3, 32),
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown"
@@ -1538,7 +1551,7 @@ def edit_message(chat_jid: str, message_id: str, message: str) -> tuple[bool, st
     if not _action_recipient_allowed(chat_jid):
         return False, "Recipient is not allowed"
     target_id = message_id.strip()
-    if not target_id or len(target_id) > _ACTION_MAX_ID_CHARS:
+    if not _valid_action_message_id(target_id):
         return False, "Message id is required"
     new_text = message.strip()
     if not new_text:
@@ -1559,7 +1572,7 @@ def revoke_message(chat_jid: str, message_id: str) -> tuple[bool, str]:
     if not _action_recipient_allowed(chat_jid):
         return False, "Recipient is not allowed"
     target_id = message_id.strip()
-    if not target_id or len(target_id) > _ACTION_MAX_ID_CHARS:
+    if not _valid_action_message_id(target_id):
         return False, "Message id is required"
     return _post_action(
         "/revoke",
@@ -1582,7 +1595,7 @@ def mark_read(chat_jid: str, message_ids: list[str]) -> tuple[bool, str]:
         if not isinstance(raw, str):
             return False, "Invalid message id"
         message_id = raw.strip()
-        if not message_id or len(message_id) > _ACTION_MAX_ID_CHARS:
+        if not _valid_action_message_id(message_id):
             return False, "Invalid message id"
         if message_id not in seen:
             seen.add(message_id)
@@ -1797,7 +1810,7 @@ def download_media(message_id: str, chat_jid: str) -> tuple[bool, str, str | Non
                 json={"chat_jid": chat_jid, "message_id": target_id},
                 headers={"Authorization": f"Bearer {token}"},
                 allow_redirects=False,
-                timeout=(3, 25),
+                timeout=(3, 32),
             )
     except requests.RequestException:
         return False, "Bridge request failed; media may be unavailable", None

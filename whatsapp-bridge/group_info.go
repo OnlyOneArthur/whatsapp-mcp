@@ -157,12 +157,14 @@ func buildGroupInfoView(group *types.GroupInfo) *GroupInfoView {
 
 	total := len(group.Participants)
 	sorted := make([]GroupInfoParticipant, 0, total)
+	dropped := 0
 	for _, participant := range group.Participants {
 		jid := canonicalContactJID(participant.PhoneNumber, participant.JID)
 		if jid == "" {
 			jid = canonicalContactJID(participant.LID, types.JID{})
 		}
 		if jid == "" {
+			dropped++
 			continue
 		}
 		sorted = append(sorted, GroupInfoParticipant{
@@ -178,6 +180,9 @@ func buildGroupInfoView(group *types.GroupInfo) *GroupInfoView {
 	}
 	if len(sorted) > maxGroupParticipants {
 		sorted = sorted[:maxGroupParticipants]
+		view.Truncated = true
+	}
+	if dropped > 0 {
 		view.Truncated = true
 	}
 	view.Participants = sorted

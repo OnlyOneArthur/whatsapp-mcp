@@ -37,8 +37,6 @@ var (
 	errMediaWireLimit        = errors.New("media wire byte limit exceeded")
 	errMediaTargetNotFound   = errors.New("media target not found")
 	errMediaTargetIneligible = errors.New("media target is not eligible")
-	errMediaPathInvalid      = errors.New("invalid media path")
-	errMediaTypeInvalid      = errors.New("invalid media type")
 )
 
 // DownloadMediaRequest identifies one stored media message.
@@ -385,7 +383,7 @@ func (service *mediaService) lookupTarget(ctx context.Context, chatJID, messageI
 	var mediaType, filename, directPath sql.NullString
 	var fileLength sql.NullInt64
 	err := service.store.db.QueryRowContext(ctx,
-		`SELECT content, media_type, filename, direct_path, media_key, file_sha256, file_enc_sha256, file_length
+		`SELECT COALESCE(content, ''), media_type, filename, direct_path, media_key, file_sha256, file_enc_sha256, file_length
 		 FROM messages WHERE id = ? AND chat_jid = ?`, messageID, chatJID).
 		Scan(&target.Content, &mediaType, &filename, &directPath, &target.MediaKey, &target.FileSHA256, &target.FileEncSHA256, &fileLength)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -641,7 +639,7 @@ func (service *mediaService) sendMedia(ctx context.Context, input mediaSendInput
 	if declared != "" && declared != kind {
 		return SendMessageResponse{Success: false, Message: "Invalid media type"}, http.StatusBadRequest
 	}
-	if (declared == "audio" || kind == "audio") && !(len(data) >= 4 && string(data[:4]) == "OggS") {
+	if (declared == "audio" || kind == "audio") && (len(data) < 4 || string(data[:4]) != "OggS") {
 		return SendMessageResponse{Success: false, Message: "Invalid audio file"}, http.StatusBadRequest
 	}
 	base = sanitizeMediaFilename(base, kind)

@@ -28,6 +28,7 @@ const (
 var (
 	errActionTargetNotFound   = errors.New("message target not found")
 	errActionTargetIneligible = errors.New("message target is not eligible")
+	errActionMirrorConflict   = errors.New("message changed concurrently")
 	errActionUnavailable      = errors.New("action transport unavailable")
 )
 
@@ -164,13 +165,14 @@ func (store *MessageStore) lookupMarkReadTargets(ctx context.Context, chat types
 	return targets, nil
 }
 
-func (store *MessageStore) updateMessageContent(ctx context.Context, chatJID, messageID, content string) error {
+func (store *MessageStore) updateMessageContent(ctx context.Context, chatJID, messageID, expectedContent, content string) error {
 	if store == nil {
 		return errors.New("message store unavailable")
 	}
 	result, err := store.db.ExecContext(ctx,
-		`UPDATE messages SET content = ? WHERE chat_jid = ? AND id = ?`,
-		content, chatJID, messageID)
+		`UPDATE messages SET content = ?
+		 WHERE chat_jid = ? AND id = ? AND COALESCE(content, '') = ?`,
+		content, chatJID, messageID, expectedContent)
 	if err != nil {
 		return err
 	}
@@ -179,7 +181,7 @@ func (store *MessageStore) updateMessageContent(ctx context.Context, chatJID, me
 		return err
 	}
 	if rows == 0 {
-		return sql.ErrNoRows
+		return errActionMirrorConflict
 	}
 	return nil
 }
@@ -293,12 +295,16 @@ func deliverMarkRead(ctx context.Context, send markReadFunc, lifecycle *slog.Log
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
+		failed := false
 		for _, key := range keys {
 			entry := groups[key]
 			if err := send(ctx, entry.ids, timestamp, chat, entry.sender); err != nil {
 				emitMarkReadFailure(lifecycle, err)
-				return false, "Read receipt delivery may be unknown"
+				failed = true
 			}
+		}
+		if failed {
+			return false, "Read receipt delivery may be unknown"
 		}
 		return true, "Messages marked read"
 	}
@@ -359,15 +365,19 @@ func mapLookupError(w http.ResponseWriter, err error) {
 	}
 }
 
-func persistActionMirror(ctx context.Context, actions *actionService, chatJID, messageID, content string) {
+func persistActionMirror(ctx context.Context, actions *actionService, chatJID, messageID, expectedContent, content string) error {
 	if actions == nil || actions.store == nil {
-		return
+		return nil
 	}
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mirrorStoreTimeout)
 	defer cancel()
-	if err := actions.store.updateMessageContent(persistCtx, chatJID, messageID, content); err != nil {
+	if err := actions.store.updateMessageContent(persistCtx, chatJID, messageID, expectedContent, content); err != nil {
 		emitStoreFailure(actions.lifecycle)
+		if errors.Is(err, errActionMirrorConflict) {
+			return err
+		}
 	}
+	return nil
 }
 
 func writeActionResponse(w http.ResponseWriter, success bool, message string) {
@@ -418,13 +428,17 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
 		defer cancel()
-		if _, err := actions.lookupEdit(ctx, req.ChatJID, messageID); err != nil {
+		target, err := actions.lookupEdit(ctx, req.ChatJID, messageID)
+		if err != nil {
 			mapLookupError(w, err)
 			return
 		}
 		success, message := actions.edit(ctx, chat, messageID, newText)
 		if success {
-			persistActionMirror(ctx, actions, req.ChatJID, messageID, newText)
+			if err := persistActionMirror(ctx, actions, req.ChatJID, messageID, target.Content, newText); err != nil {
+				http.Error(w, "Message changed concurrently", http.StatusConflict)
+				return
+			}
 		}
 		writeActionResponse(w, success, message)
 	}))
@@ -459,13 +473,17 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
 		defer cancel()
-		if _, err := actions.lookupRevoke(ctx, req.ChatJID, messageID); err != nil {
+		target, err := actions.lookupRevoke(ctx, req.ChatJID, messageID)
+		if err != nil {
 			mapLookupError(w, err)
 			return
 		}
 		success, message := actions.revoke(ctx, chat, messageID)
 		if success {
-			persistActionMirror(ctx, actions, req.ChatJID, messageID, revokedMessageContent)
+			if err := persistActionMirror(ctx, actions, req.ChatJID, messageID, target.Content, revokedMessageContent); err != nil {
+				http.Error(w, "Message changed concurrently", http.StatusConflict)
+				return
+			}
 		}
 		writeActionResponse(w, success, message)
 	}))

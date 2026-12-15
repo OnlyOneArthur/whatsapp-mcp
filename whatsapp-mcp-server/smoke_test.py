@@ -539,7 +539,7 @@ def check_text_send_policy() -> None:
             json={"recipient": "100@g.us", "message": "Fixture"},
             headers={"Authorization": f"Bearer {fixture_token}"},
             allow_redirects=False,
-            timeout=(3, 25),
+            timeout=(3, 32),
         )
         client.post.side_effect = requests.Timeout("fixture")
         assert send_message("100@g.us", "Fixture") == (False, "Bridge request failed; delivery may be unknown", None)
@@ -602,7 +602,7 @@ def check_reaction_send_policy() -> None:
             json={"chat_jid": "100@g.us", "message_id": "MSG1", "emoji": "\U0001F44D"},
             headers={"Authorization": f"Bearer {fixture_token}"},
             allow_redirects=False,
-            timeout=(3, 25),
+            timeout=(3, 32),
         )
         for code, message, body in (
             (404, "Message target not found", "Message target not found\n"),

@@ -243,6 +243,40 @@ func TestGroupInfoCapsAndSortsParticipants(t *testing.T) {
 	}
 }
 
+func TestGroupInfoTruncatedWhenParticipantsLackValidIdentity(t *testing.T) {
+	enableGroupInfo(t, groupInfoChat)
+	participants := make([]types.GroupParticipant, 0, 104)
+	for i := 1; i <= 99; i++ {
+		participants = append(participants, types.GroupParticipant{
+			JID: types.NewJID("1555000"+itoa(i), types.DefaultUserServer),
+		})
+	}
+	for i := 0; i < 5; i++ {
+		participants = append(participants, types.GroupParticipant{})
+	}
+	group := &types.GroupInfo{
+		JID:              types.NewJID("120363000000000001", types.GroupServer),
+		Participants:     participants,
+		ParticipantCount: 104,
+	}
+	res := postGroupInfo(t, groupInfoTestHandler(t, &groupInfoService{
+		lookup: func(context.Context, types.JID) (*types.GroupInfo, error) { return group, nil },
+	}), `{"chat_jid":"`+groupInfoChat+`"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body %s", res.Code, res.Body.String())
+	}
+	var response GroupInfoResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if response.Group == nil || !response.Group.Truncated {
+		t.Fatalf("group = %+v, want truncated=true because five identities were dropped", response.Group)
+	}
+	if len(response.Group.Participants) != 99 || response.Group.ParticipantCount != 104 {
+		t.Fatalf("participants/count = %d/%d, want 99/104", len(response.Group.Participants), response.Group.ParticipantCount)
+	}
+}
+
 func TestGroupInfoValidResponseUsesCanonicalJIDs(t *testing.T) {
 	enableGroupInfo(t, groupInfoChat)
 	group := &types.GroupInfo{

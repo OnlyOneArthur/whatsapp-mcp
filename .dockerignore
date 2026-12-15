@@ -35,3 +35,10 @@ backups
 *.tar.gz
 whatsapp-bridge/whatsapp-client
 *.log
+**/*.log
+.pi-lens*
+whatsapp-bridge/*_test.go
+whatsapp-bridge/cmd/**/*_test.go
+whatsapp-mcp-server/test_*.py
+whatsapp-mcp-server/smoke_test.py
+whatsapp-mcp-server/bench_read_paths.py
