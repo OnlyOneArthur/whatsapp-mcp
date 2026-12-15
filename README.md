@@ -94,7 +94,7 @@ Here's an example of what you can do when it's connected to Claude.
 | macOS | Build and launch unverified. A working C toolchain and CGO are required. |
 | Windows | Build and launch unverified. A compatible C compiler and CGO are required. The shell examples above use POSIX syntax. |
 
-The source checkout is the default install. `v0.1.0` targets Linux amd64 only, verified through local checkout, wheel and sdist synthetic checks and hosted GitHub Actions `ubuntu-latest` CI. macOS and Windows are out of scope for `v0.1.0` and remain unverified. Local Python wheel and source distribution builds were also verified on Linux amd64. Neither includes the Go bridge. No binary, container, or Python package is published. The offline checks do not establish current pairing, reconnect, message delivery, or GUI-client compatibility.
+The source checkout is the default install. `v0.1.0` targets Linux amd64 only, verified through local checkout, wheel and sdist synthetic checks and hosted GitHub Actions `ubuntu-latest` CI. macOS and Windows are out of scope for `v0.1.0` and remain unverified. Local Python wheel and source distribution builds were also verified on Linux amd64. Neither includes the Go bridge. No binary, container image, or Python package is published. The source-only [Docker packaging](docs/DOCKER.md) is not a published image and does not establish live pairing, delivery, or GUI-client compatibility.
 
 ### Optional local Python wheel
 
@@ -116,6 +116,14 @@ and `["-I", "-m", "whatsapp_mcp_server.main"]` as its arguments. Set
 server environment. The installed server refuses missing or relative roots;
 launching `main.py` from a checkout retains its existing fallback. Switching
 launch methods does not move or modify your stores.
+
+### Docker Compose (optional)
+
+A hardened loopback-only Compose topology is available for Linux amd64. The
+bridge publishes no host port, the MCP container shares the bridge's network
+namespace, and both run read-only as UID `10001`. See
+[docs/DOCKER.md](docs/DOCKER.md) for the threat model, pairing, backup/restore
+and the exact runtime checks performed. No container image is published.
 
 ## Architecture Overview
 

@@ -32,6 +32,16 @@ WhatsApp linked-device service
 
 Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
 
+## Container packaging (R17)
+
+The source-only [Docker and Compose packaging](DOCKER.md) keeps the bridge bound
+to `127.0.0.1:8080` with no published host ports. The MCP container shares the
+bridge's network namespace (`network_mode: service:whatsapp-bridge`) rather than
+moving the bridge to `0.0.0.0`; both run read-only as UID `10001`, with a named
+private volume only on the bridge. This changes packaging, not the trust
+boundary: MCP still uses stdio JSON-RPC and the bridge still owns WhatsApp
+connectivity and writes.
+
 ## Inbound edits and revokes
 
 Live ingestion treats `ProtocolMessage_MESSAGE_EDIT` and `ProtocolMessage_REVOKE`
