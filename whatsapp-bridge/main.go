@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"math/rand"
 	"net"
 	"net/http"
@@ -21,6 +20,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -49,11 +49,20 @@ type MessageStore struct {
 	db *sql.DB
 }
 
+// maxStoreTimestampUnix bounds stored timestamps to the RFC3339/Python-safe
+// UTC range 1970-01-01T00:00:01Z..9999-12-31T23:59:59Z.
+const maxStoreTimestampUnix int64 = 253402300799
+
 // storeDSN creates new stores privately without changing existing permissions.
 func storeDSN(name string) (string, error) {
 	dir := os.Getenv("WHATSAPP_MCP_DATA_DIR")
 	if dir == "" {
 		dir = "store"
+		if _, err := os.Stat("go.mod"); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(filepath.Join("whatsapp-bridge", "go.mod")); err == nil {
+				dir = filepath.Join("whatsapp-bridge", "store")
+			}
+		}
 	} else if !filepath.IsAbs(dir) {
 		return "", errors.New("WHATSAPP_MCP_DATA_DIR must be absolute")
 	}
@@ -160,6 +169,9 @@ func (store *MessageStore) StoreMessage(ctx context.Context, id, chatJID, chatNa
 	// Store one canonical instant: callers pass host-local times (history sync
 	// uses time.Unix), and the server both renders and filters on this text.
 	timestamp = timestamp.UTC()
+	if unix := timestamp.Unix(); unix < 1 || unix > maxStoreTimestampUnix {
+		return errors.New("message timestamp is outside the supported UTC range")
+	}
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -309,7 +321,11 @@ func deliverTextMessage(ctx context.Context, send sendMessageFunc, messageStore 
 	if own != nil {
 		sender = authorJID(own.Own(recipientJID))
 	}
-	if err := messageStore.StoreMessage(ctx, messageID, recipientJID.ToNonAD().String(), "", sender, text, sentAt, true,
+	// A confirmed delivery must still be mirrored when the request context is
+	// canceled or expires right after the SDK returns.
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), mirrorStoreTimeout)
+	defer cancelPersist()
+	if err := messageStore.StoreMessage(persistCtx, messageID, recipientJID.ToNonAD().String(), "", sender, text, sentAt, true,
 		"", "", "", nil, nil, nil, 0); err != nil {
 		emitStoreFailure(lifecycle)
 	}
@@ -369,20 +385,21 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 		return
 	}
 
-	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages).
-	// The fallback name stays the sender's user part, as before this change.
-	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
-
 	// Extract text content
 	content := extractTextContent(msg.Message)
 
 	// Extract media info
 	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg.Message)
 
-	// Skip if there's no content and no media
+	// Skip if there's no content and no media before resolving chat names, so
+	// unsupported events never trigger a GetGroupInfo lookup.
 	if content == "" && mediaType == "" {
 		return
 	}
+
+	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages).
+	// The fallback name stays the sender's user part, as before this change.
+	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
 
 	// Store message in database
 	err := messageStore.StoreMessage(
@@ -424,6 +441,7 @@ func newRESTServer(port int, mux *http.ServeMux) *http.Server {
 	return &http.Server{
 		Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: mux,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 	}
 }
 
@@ -516,7 +534,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Invalid reply target", http.StatusBadRequest)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
 		defer cancel()
 		success, message, messageID, sendErr := sendText(ctx, req.Recipient, req.Message, req.ReplyToMessageID)
 		w.Header().Set("Content-Type", "application/json")
@@ -576,6 +594,10 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Message target not found", http.StatusNotFound)
 			return
 		}
+		if errors.Is(err, errReactionTargetIneligible) {
+			http.Error(w, "Message target is not eligible", http.StatusConflict)
+			return
+		}
 		if err != nil {
 			http.Error(w, "Message target lookup failed", http.StatusInternalServerError)
 			return
@@ -587,7 +609,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Invalid request format", http.StatusBadRequest)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
 		defer cancel()
 		success, message := reactions.send(ctx, chat, req.MessageID, target, req.Emoji)
 		w.Header().Set("Content-Type", "application/json")
@@ -656,11 +678,18 @@ func main() {
 		return
 	}
 	dialed := false
+	var closeContainerOnce sync.Once
+	closeSession := func() error {
+		var err error
+		closeContainerOnce.Do(func() { err = container.Close() })
+		return err
+	}
 	defer func() {
-		// ponytail: after dialing, only process exit owns the final session
-		// handles. The pin's Disconnect does not join every SDK store writer.
+		// Fallback for early returns before the drain cleanup is installed.
+		// If a dialed owner is still active (drain timed out), leave the
+		// session container alone rather than closing it underneath that owner.
 		if !dialed {
-			_ = container.Close()
+			_ = closeSession()
 		}
 	}()
 
@@ -702,7 +731,7 @@ func main() {
 				if dialed {
 					client.Disconnect()
 				}
-			}, messageStore.Close)
+			}, closeSession, messageStore.Close)
 		})
 		if err != nil {
 			lifecycle.Warn(eventShutdownIncomplete)
@@ -871,14 +900,12 @@ func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *Me
 			}
 		}
 
-		// If we didn't get a name, try group info
+		// If we didn't get a name, try group info. A failed lookup leaves the
+		// name empty so a later message retries instead of caching a placeholder.
 		if name == "" {
 			groupInfo, err := client.GetGroupInfo(ctx, jid)
 			if err == nil && groupInfo.Name != "" {
 				name = groupInfo.Name
-			} else {
-				// Fallback name for groups
-				name = fmt.Sprintf("Group %s", jid.User)
 			}
 		}
 
@@ -924,9 +951,10 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 			continue
 		}
 
-		// Get appropriate chat name by passing the history sync conversation directly
-		name := GetChatName(ctx, client, messageStore, jid, chatJID, conversation, "", logger)
-
+		// Resolve the chat name lazily: an empty or all-skipped conversation must
+		// not trigger a name lookup.
+		var name string
+		nameResolved := false
 		for _, entry := range conversation.GetMessages() {
 			if ctx.Err() != nil {
 				return
@@ -934,13 +962,17 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 			msg := entry.GetMessage()
 			key := msg.GetKey()
 			ts := msg.GetMessageTimestamp()
-			if key.GetID() == "" || ts == 0 || ts > math.MaxInt64 {
+			if key.GetID() == "" || ts == 0 || ts > uint64(maxStoreTimestampUnix) {
 				continue
 			}
 			content := extractTextContent(msg.GetMessage())
 			mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg.GetMessage())
 			if content == "" && mediaType == "" {
 				continue
+			}
+			if !nameResolved {
+				name = GetChatName(ctx, client, messageStore, jid, chatJID, conversation, "", logger)
+				nameResolved = true
 			}
 			sender := authorFromHistoryMessage(jid, msg, own.Own(jid))
 			if err := messageStore.StoreMessage(ctx, key.GetID(), chatJID, name, sender, content,

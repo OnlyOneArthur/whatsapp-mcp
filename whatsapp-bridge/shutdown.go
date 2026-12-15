@@ -7,7 +7,11 @@ import (
 	"time"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	sendRequestTimeout = 20 * time.Second
+	mirrorStoreTimeout = 5 * time.Second
+	shutdownTimeout    = 30 * time.Second
+)
 
 // withStartupCancellation links signals to the SDK's cancel-only socket
 // context while starting. Removing the link on handoff lets a running socket
@@ -123,7 +127,7 @@ func drainBridge(ctx context.Context, server *http.Server, work *bridgeWork, can
 	}
 }
 
-func closeBridge(ctx context.Context, cancelSocket context.CancelFunc, disconnect func(), closeAppStore func() error) error {
+func closeBridge(ctx context.Context, cancelSocket context.CancelFunc, disconnect func(), closeSession func() error, closeAppStore func() error) error {
 	// A reconnect holds the SDK's socket lock across its dial. Cancel the
 	// socket context before Disconnect waits for that lock.
 	cancelSocket()
@@ -131,5 +135,10 @@ func closeBridge(ctx context.Context, cancelSocket context.CancelFunc, disconnec
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return closeAppStore()
+	sessionErr := closeSession()
+	appErr := closeAppStore()
+	if sessionErr != nil {
+		return sessionErr
+	}
+	return appErr
 }

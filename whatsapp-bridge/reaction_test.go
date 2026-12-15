@@ -191,6 +191,10 @@ func TestGetReactionTargetUsesExactChatAndMessagePair(t *testing.T) {
 	}
 	insert("123@s.whatsapp.net")
 	insert("120363000000000001@g.us")
+	if err := store.StoreMessage(t.Context(), "MSGREVOKED", "123@s.whatsapp.net", "123@s.whatsapp.net", "555@s.whatsapp.net",
+		revokedMessageContent, time.Now(), false, "", "", "", nil, nil, nil, 0); err != nil {
+		t.Fatalf("StoreMessage(revoked): %v", err)
+	}
 
 	target, err := store.GetReactionTarget("123@s.whatsapp.net", "MSG1")
 	if err != nil {
@@ -204,6 +208,9 @@ func TestGetReactionTargetUsesExactChatAndMessagePair(t *testing.T) {
 	}
 	if _, err := store.GetReactionTarget("123@s.whatsapp.net", "MSG2"); !errors.Is(err, errReactionTargetNotFound) {
 		t.Errorf("wrong id error = %v, want errReactionTargetNotFound", err)
+	}
+	if _, err := store.GetReactionTarget("123@s.whatsapp.net", "MSGREVOKED"); !errors.Is(err, errReactionTargetIneligible) {
+		t.Errorf("revoked target error = %v, want errReactionTargetIneligible", err)
 	}
 }
 
@@ -331,6 +338,9 @@ func TestRESTReactionTargetResolution(t *testing.T) {
 	}{
 		{"unknown target", func(string, string) (ReactionTarget, error) { return ReactionTarget{}, errReactionTargetNotFound }, http.StatusNotFound},
 		{"store failure", func(string, string) (ReactionTarget, error) { return ReactionTarget{}, errors.New("boom") }, http.StatusInternalServerError},
+		{"revoked target", func(string, string) (ReactionTarget, error) {
+			return ReactionTarget{}, errReactionTargetIneligible
+		}, http.StatusConflict},
 		{"legacy bare author in group", func(string, string) (ReactionTarget, error) {
 			return ReactionTarget{Sender: "555"}, nil
 		}, http.StatusConflict},

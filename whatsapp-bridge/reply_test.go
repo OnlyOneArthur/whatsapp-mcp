@@ -183,6 +183,7 @@ func TestReplyTargetEligibility(t *testing.T) {
 		{"unknown sentinel", unknownAuthor, "text", true},
 		{"empty content", "15551234567@s.whatsapp.net", "", true},
 		{"whitespace content", "15551234567@s.whatsapp.net", " \n\t", true},
+		{"revoked content", "15551234567@s.whatsapp.net", revokedMessageContent, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := replyFixtureStore(t)
@@ -227,6 +228,7 @@ func TestSendRouteReplyStatuses(t *testing.T) {
 	seedReplyTarget(t, store, "DEVICEID", replyChat, "15551234567:7@s.whatsapp.net", replyQuotedText, false)
 	seedReplyTarget(t, store, "UNKNOWNID", replyChat, unknownAuthor, replyQuotedText, false)
 	seedMediaOnlyTarget(t, store, "EMPTYID", replyChat, replyAuthor)
+	seedReplyTarget(t, store, "REVOKEDID", replyChat, replyAuthor, revokedMessageContent, false)
 
 	for _, tc := range []struct {
 		name   string
@@ -244,6 +246,7 @@ func TestSendRouteReplyStatuses(t *testing.T) {
 		{"device author", `{"recipient":"100@g.us","message":"Fixture","reply_to_message_id":"DEVICEID"}`, http.StatusConflict},
 		{"unknown author", `{"recipient":"100@g.us","message":"Fixture","reply_to_message_id":"UNKNOWNID"}`, http.StatusConflict},
 		{"empty content", `{"recipient":"100@g.us","message":"Fixture","reply_to_message_id":"EMPTYID"}`, http.StatusConflict},
+		{"revoked content", `{"recipient":"100@g.us","message":"Fixture","reply_to_message_id":"REVOKEDID"}`, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seedReplyTarget(t, store, "OTHERCHATID", "200@s.whatsapp.net", "200@s.whatsapp.net", "elsewhere", false)
