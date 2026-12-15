@@ -246,6 +246,36 @@ func TestAuditL5GetChatNameBoundsGroupInfoLookup(t *testing.T) {
 	}
 }
 
+// L5: GetChatName skips the group-info lookup for canceled contexts and nil results.
+func TestAuditL5GetChatNameSkipsNilAndCanceledLookups(t *testing.T) {
+	store := newFixtureStore(t)
+	original := lookupGroupInfo
+	t.Cleanup(func() { lookupGroupInfo = original })
+
+	calls := 0
+	lookupGroupInfo = func(context.Context, *whatsmeow.Client, types.JID) (*types.GroupInfo, error) {
+		calls++
+		return nil, nil
+	}
+	groupJID := types.NewJID("120363000000000001", types.GroupServer)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if name := GetChatName(canceled, nil, store, groupJID, groupInfoChat, nil, "", waLog.Stdout("test", "INFO", false)); name != "" {
+		t.Fatalf("canceled context name = %q, want empty", name)
+	}
+	if calls != 0 {
+		t.Fatalf("group-info lookup ran %d times for canceled context", calls)
+	}
+
+	if name := GetChatName(t.Context(), nil, store, groupJID, groupInfoChat, nil, "", waLog.Stdout("test", "INFO", false)); name != "" {
+		t.Fatalf("nil group-info name = %q, want empty", name)
+	}
+	if calls != 1 {
+		t.Fatalf("group-info lookup calls = %d, want 1", calls)
+	}
+}
+
 // M3: StoreMessage rejects timestamps outside the RFC3339/Python-safe range.
 func TestAuditM3StoreMessageRejectsOutOfRangeTimestamps(t *testing.T) {
 	for _, tc := range []struct {

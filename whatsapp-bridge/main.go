@@ -1043,11 +1043,11 @@ func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *Me
 		// stalled SDK call cannot block ingestion or shutdown. A failed lookup
 		// leaves the name empty so a later message retries instead of caching
 		// a placeholder.
-		if name == "" {
+		if name == "" && ctx.Err() == nil {
 			infoCtx, cancel := context.WithTimeout(ctx, groupInfoNameTimeout)
 			groupInfo, err := lookupGroupInfo(infoCtx, client, jid)
 			cancel()
-			if err == nil && groupInfo.Name != "" {
+			if err == nil && groupInfo != nil && groupInfo.Name != "" {
 				name = groupInfo.Name
 			}
 		}

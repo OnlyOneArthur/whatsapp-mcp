@@ -446,21 +446,23 @@ func TestMarkReadContinuesAllGroupsAfterBatchFailure(t *testing.T) {
 	}
 }
 
-func TestEditAndRevokeMirrorsRejectConcurrentContentChanges(t *testing.T) {
+func TestActionMirrorsResolveRacesAfterTransportSuccess(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, body, racedContent, wantContent, transportMessage string
+		wantStoreFailure                                              bool
 	}{
 		{"edit loses to concurrent revoke", "/api/edit",
 			`{"chat_jid":"` + actionChat + `","message_id":"RACE","message":"new"}`,
-			revokedMessageContent, revokedMessageContent, "Message edited"},
-		{"revoke loses to concurrent edit", "/api/revoke",
+			revokedMessageContent, revokedMessageContent, "Message edited", true},
+		{"revoke supersedes concurrent edit", "/api/revoke",
 			`{"chat_jid":"` + actionChat + `","message_id":"RACE"}`,
-			"concurrent edit", "concurrent edit", "Message revoked"},
+			"concurrent edit", revokedMessageContent, "Message revoked", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			enableActions(t)
 			store := replyFixtureStore(t)
 			seedActionRow(t, store, "RACE", actionChat, actionAuthor, "old", true, "")
+			var logBuf strings.Builder
 			race := func() (bool, string) {
 				if _, err := store.db.ExecContext(t.Context(),
 					`UPDATE messages SET content = ? WHERE chat_jid = ? AND id = ?`,
@@ -479,17 +481,21 @@ func TestEditAndRevokeMirrorsRejectConcurrentContentChanges(t *testing.T) {
 					return race()
 				},
 				store:     store,
-				lifecycle: newLifecycleLogger(&strings.Builder{}),
+				lifecycle: newLifecycleLogger(&logBuf),
 			}
 			res := postAction(t, newActionTestMux(actions), tc.path, tc.body)
-			if res.Code != http.StatusConflict {
-				t.Fatalf("status=%d body=%s, want 409", res.Code, res.Body.String())
+			if res.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s, want 200 after transport success", res.Code, res.Body.String())
 			}
-			if strings.Contains(res.Body.String(), `"success":true`) || strings.Contains(res.Body.String(), tc.transportMessage) {
-				t.Fatalf("conflicting mirror returned success response: %s", res.Body.String())
+			if !strings.Contains(res.Body.String(), `"success":true`) || !strings.Contains(res.Body.String(), tc.transportMessage) {
+				t.Fatalf("response = %s, want success %q", res.Body.String(), tc.transportMessage)
 			}
 			if content, _ := actionRowContent(t, store, actionChat, "RACE"); content != tc.wantContent {
-				t.Fatalf("content = %q, want concurrent %q", content, tc.wantContent)
+				t.Fatalf("content = %q, want %q", content, tc.wantContent)
+			}
+			logged := strings.Contains(logBuf.String(), `"msg":"`+eventStoreFailed+`"`)
+			if logged != tc.wantStoreFailure {
+				t.Fatalf("store_failed logged = %v, want %v: %s", logged, tc.wantStoreFailure, logBuf.String())
 			}
 		})
 	}

@@ -165,14 +165,36 @@ func (store *MessageStore) lookupMarkReadTargets(ctx context.Context, chat types
 	return targets, nil
 }
 
-func (store *MessageStore) updateMessageContent(ctx context.Context, chatJID, messageID, expectedContent, content string) error {
+func (store *MessageStore) updateEditedMessageContent(ctx context.Context, chatJID, messageID, expectedContent, newContent string) error {
 	if store == nil {
 		return errors.New("message store unavailable")
 	}
 	result, err := store.db.ExecContext(ctx,
 		`UPDATE messages SET content = ?
-		 WHERE chat_jid = ? AND id = ? AND COALESCE(content, '') = ?`,
-		content, chatJID, messageID, expectedContent)
+		 WHERE chat_jid = ? AND id = ? AND is_from_me = 1
+		   AND COALESCE(content, '') = ? AND COALESCE(media_type, '') = ''`,
+		newContent, chatJID, messageID, expectedContent)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return errActionMirrorConflict
+	}
+	return nil
+}
+
+func (store *MessageStore) updateRevokedMessageContent(ctx context.Context, chatJID, messageID string) error {
+	if store == nil {
+		return errors.New("message store unavailable")
+	}
+	result, err := store.db.ExecContext(ctx,
+		`UPDATE messages SET content = ?
+		 WHERE chat_jid = ? AND id = ? AND is_from_me = 1 AND COALESCE(content, '') != ?`,
+		revokedMessageContent, chatJID, messageID, revokedMessageContent)
 	if err != nil {
 		return err
 	}
@@ -365,19 +387,15 @@ func mapLookupError(w http.ResponseWriter, err error) {
 	}
 }
 
-func persistActionMirror(ctx context.Context, actions *actionService, chatJID, messageID, expectedContent, content string) error {
+func persistActionMirror(ctx context.Context, actions *actionService, update func(context.Context) error) {
 	if actions == nil || actions.store == nil {
-		return nil
+		return
 	}
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mirrorStoreTimeout)
 	defer cancel()
-	if err := actions.store.updateMessageContent(persistCtx, chatJID, messageID, expectedContent, content); err != nil {
+	if err := update(persistCtx); err != nil {
 		emitStoreFailure(actions.lifecycle)
-		if errors.Is(err, errActionMirrorConflict) {
-			return err
-		}
 	}
-	return nil
 }
 
 func writeActionResponse(w http.ResponseWriter, success bool, message string) {
@@ -435,10 +453,9 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 		}
 		success, message := actions.edit(ctx, chat, messageID, newText)
 		if success {
-			if err := persistActionMirror(ctx, actions, req.ChatJID, messageID, target.Content, newText); err != nil {
-				http.Error(w, "Message changed concurrently", http.StatusConflict)
-				return
-			}
+			persistActionMirror(ctx, actions, func(persistCtx context.Context) error {
+				return actions.store.updateEditedMessageContent(persistCtx, req.ChatJID, messageID, target.Content, newText)
+			})
 		}
 		writeActionResponse(w, success, message)
 	}))
@@ -473,17 +490,15 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
 		defer cancel()
-		target, err := actions.lookupRevoke(ctx, req.ChatJID, messageID)
-		if err != nil {
+		if _, err := actions.lookupRevoke(ctx, req.ChatJID, messageID); err != nil {
 			mapLookupError(w, err)
 			return
 		}
 		success, message := actions.revoke(ctx, chat, messageID)
 		if success {
-			if err := persistActionMirror(ctx, actions, req.ChatJID, messageID, target.Content, revokedMessageContent); err != nil {
-				http.Error(w, "Message changed concurrently", http.StatusConflict)
-				return
-			}
+			persistActionMirror(ctx, actions, func(persistCtx context.Context) error {
+				return actions.store.updateRevokedMessageContent(persistCtx, req.ChatJID, messageID)
+			})
 		}
 		writeActionResponse(w, success, message)
 	}))
