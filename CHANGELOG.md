@@ -6,6 +6,8 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
 - Optional quoted text replies: `POST /api/send` and `send_message` accept
