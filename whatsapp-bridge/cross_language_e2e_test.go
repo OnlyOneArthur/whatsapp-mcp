@@ -57,6 +57,10 @@ type crossLanguageManifest struct {
 	GroupInfoAdminJID   string `json:"group_info_admin_jid"`
 	GroupInfoSuperAdmin string `json:"group_info_super_admin_jid"`
 	GroupInfoCount      int    `json:"group_info_participant_count"`
+	ActionEditID        string `json:"action_edit_id"`
+	ActionEditBefore    string `json:"action_edit_before"`
+	ActionEditAfter     string `json:"action_edit_after"`
+	ActionRevokeID      string `json:"action_revoke_id"`
 }
 
 type capturedTextSend struct {
@@ -119,6 +123,10 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 		groupTargetID    = "3EB0CROSSGROUP0005"
 		latestID         = "3EB0CROSSLATEST0006"
 		missingID        = "3EB0CROSSMISSING9999"
+		actionEditID     = "3EB0CROSSACTIONEDIT07"
+		actionRevokeID   = "3EB0CROSSACTIONREV08"
+		actionEditBefore = "Action edit before"
+		actionEditAfter  = "Action edit after"
 		directContent    = "Direct fixture text"
 		mediaContent     = "Captioned fixture"
 		editedContent    = "Edited fixture content"
@@ -143,6 +151,9 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_GROUP_INFO", "1")
+	t.Setenv("WHATSAPP_MCP_ENABLE_MESSAGE_EDIT", "1")
+	t.Setenv("WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE", "1")
+	t.Setenv("WHATSAPP_MCP_ENABLE_MARK_READ", "1")
 	sendDir := filepath.Join(root, "media-send")
 	if err := os.MkdirAll(sendDir, 0700); err != nil {
 		t.Fatalf("create media send dir: %v", err)
@@ -178,6 +189,8 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 	seed(revokedID, directChat, directName, directChat, revokedContent, base.Add(4*time.Second), false, "", "")
 	seed(groupTargetID, groupChat, groupName, groupAuthor, groupContent, base.Add(5*time.Second), false, "", "")
 	seed(latestID, directChat, directName, directChat, latestContent, base.Add(6*time.Second), false, "", "")
+	seed(actionEditID, directChat, directName, ownJID, actionEditBefore, base.Add(-2*time.Second), true, "", "")
+	seed(actionRevokeID, directChat, directName, ownJID, "Action revoke before", base.Add(-time.Second), true, "", "")
 
 	editEvent := liveEvent(directChat, directChat, "E2E-EDIT-ENVELOPE", false,
 		&waE2E.Message{ProtocolMessage: editEnvelope(editedID, directChat, editedContent)}, nil)
@@ -320,8 +333,24 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 		}, nil
 	}}
 
+	actions := &actionService{
+		lookupEdit:     store.lookupEditTarget,
+		lookupRevoke:   store.lookupRevokeTarget,
+		lookupMarkRead: store.lookupMarkReadTargets,
+		edit: func(context.Context, types.JID, string, string) (bool, string) {
+			return true, "Message edited"
+		},
+		revoke: func(context.Context, types.JID, string) (bool, string) {
+			return true, "Message revoked"
+		},
+		markRead: func(context.Context, []types.MessageID, time.Time, types.JID, types.JID) error {
+			return nil
+		},
+		store:     store,
+		lifecycle: newLifecycleLogger(&strings.Builder{}),
+	}
 	enabledMux := http.NewServeMux()
-	registerRESTRoutesWithReactions(enabledMux, sendText, reactions, media, groupInfo)
+	registerRESTRoutesWithReactions(enabledMux, sendText, reactions, media, groupInfo, actions)
 	baseURL := startCrossLanguageServer(t, enabledMux)
 	startupURL := startCrossLanguageServer(t, http.NewServeMux())
 	var mediaEnvMu sync.Mutex
@@ -379,6 +408,10 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 		GroupInfoAdminJID:   groupAuthor,
 		GroupInfoSuperAdmin: groupInfoSuper,
 		GroupInfoCount:      2,
+		ActionEditID:        actionEditID,
+		ActionEditBefore:    actionEditBefore,
+		ActionEditAfter:     actionEditAfter,
+		ActionRevokeID:      actionRevokeID,
 	}
 	manifestPath := filepath.Join(root, "cross-language-e2e.json")
 	encoded, err := json.MarshalIndent(manifest, "", "  ")

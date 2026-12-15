@@ -514,17 +514,20 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return err
 }
 
-// registerRESTRoutesWithReactions registers the loopback surface. Reactions
-// need an explicit transport, so a nil service leaves /api/react closed.
+// registerRESTRoutesWithReactions registers the loopback surface for every
+// optional service. A nil service leaves its routes closed.
 func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, services ...any) {
 	var media *mediaService
 	var groupInfo *groupInfoService
+	var actions *actionService
 	for _, service := range services {
 		switch typed := service.(type) {
 		case *mediaService:
 			media = typed
 		case *groupInfoService:
 			groupInfo = typed
+		case *actionService:
+			actions = typed
 		}
 	}
 	token := os.Getenv("WHATSAPP_MCP_BRIDGE_TOKEN")
@@ -742,6 +745,13 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(response)
 	}))
+	registerActionRoutes(mux, protect, actions)
+}
+
+// registerRESTRoutesWithActions keeps the message-action-only entry point used
+// by focused tests; production wires every service through main().
+func registerRESTRoutesWithActions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, actions *actionService) {
+	registerRESTRoutesWithReactions(mux, sendText, reactions, actions)
 }
 
 func main() {
@@ -966,7 +976,7 @@ func main() {
 		}
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
 		return ok, message, messageID, nil
-	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle))
+	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
 }

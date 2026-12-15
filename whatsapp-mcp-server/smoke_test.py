@@ -17,7 +17,14 @@ import requests
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from whatsapp import get_group_info, send_message, send_reaction
+from whatsapp import (
+    edit_message,
+    get_group_info,
+    mark_read,
+    revoke_message,
+    send_message,
+    send_reaction,
+)
 
 
 def check_read_only_store(root: Path) -> None:
@@ -151,6 +158,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "get_message_context": ({"message_id"}, {"message", "before", "after"}),
             "send_message": ({"recipient", "message"}, {"success", "message", "message_id"}),
             "send_reaction": ({"chat_jid", "message_id", "emoji"}, {"success", "message"}),
+            "edit_message": ({"chat_jid", "message_id", "message"}, {"success", "message"}),
+            "revoke_message": ({"chat_jid", "message_id"}, {"success", "message"}),
+            "mark_read": ({"chat_jid", "message_ids"}, {"success", "message"}),
             "get_group_info": ({"chat_jid"}, {"success", "message", "group"}),
             "send_file": ({"recipient", "media_path"}, {"success", "message"}),
             "send_audio_message": ({"recipient", "media_path"}, {"success", "message"}),
@@ -172,9 +182,12 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert set(tool.outputSchema["required"]) == outputs - optional_outputs.get(name, set()), name
             annotations = tool.annotations
             assert annotations is not None
-            writes = {"send_message", "send_reaction", "send_file", "send_audio_message", "download_media"}
+            writes = {
+                "send_message", "send_reaction", "edit_message", "revoke_message",
+                "mark_read", "send_file", "send_audio_message", "download_media",
+            }
             assert annotations.readOnlyHint == (name not in writes)
-            assert annotations.destructiveHint is False
+            assert annotations.destructiveHint == (name == "revoke_message")
             assert annotations.idempotentHint == (
                 name not in {"send_message", "send_file", "send_audio_message"}
             )
@@ -191,6 +204,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ]}),
             ("send_reaction", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("send_reaction", "emoji", {"type": "string", "minLength": 1, "maxLength": 64}),
+            ("edit_message", "message", {"type": "string", "minLength": 1, "maxLength": 4096}),
+            ("edit_message", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
+            ("revoke_message", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("get_group_info", "chat_jid", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("send_file", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("send_audio_message", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
@@ -288,6 +304,10 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("send_file", {"recipient": "100@g.us", "media_path": "x" * 4097}),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "x" * 129, "emoji": "\U0001F44D"}),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "a" * 65}),
+            ("edit_message", {"chat_jid": "100@g.us", "message_id": "fixture-message", "message": "x" * 4097}),
+            ("revoke_message", {"chat_jid": "100@g.us", "message_id": "x" * 129}),
+            ("mark_read", {"chat_jid": "100@g.us", "message_ids": []}),
+            ("mark_read", {"chat_jid": "100@g.us", "message_ids": ["x"] * 51}),
             ("get_group_info", {"chat_jid": "x" * 129}),
             ("download_media", {"message_id": "x" * 129, "chat_jid": "100@g.us"}),
             ("list_messages", {"limit": -1}),
@@ -302,6 +322,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         for name, arguments, message in (
             ("send_message", {"recipient": "100@g.us", "message": "Fixture"}, "Text sending is disabled"),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"}, "Reactions are disabled"),
+            ("edit_message", {"chat_jid": "100@g.us", "message_id": "fixture-message", "message": "edited"}, "Message editing is disabled"),
+            ("revoke_message", {"chat_jid": "100@g.us", "message_id": "fixture-message"}, "Message revocation is disabled"),
+            ("mark_read", {"chat_jid": "100@g.us", "message_ids": ["fixture-message"]}, "Read receipts are disabled"),
             ("get_group_info", {"chat_jid": "100@g.us"}, "Group info is disabled"),
             ("send_file", {"recipient": "100@g.us", "media_path": "fixture.png"}, "Media sending is disabled"),
             ("send_audio_message", {"recipient": "100@g.us", "media_path": "fixture.wav"}, "Media sending is disabled"),
@@ -378,12 +401,23 @@ def send(self, url, **kwargs):
             expected['reply_to_message_id'] = 'fixture-message'
         assert payload == expected, payload
         marker = Path('send-reply.fixture' if 'reply_to_message_id' in payload else 'send.fixture')
-    else:
-        assert url == 'http://127.0.0.1:8080/api/react'
+    elif url == 'http://127.0.0.1:8080/api/react':
         assert kwargs['json'] == {
             'chat_jid': '100@g.us', 'message_id': 'fixture-message', 'emoji': '\U0001F44D',
         }
         marker = Path('react.fixture')
+    elif url == 'http://127.0.0.1:8080/api/edit':
+        assert kwargs['json'] == {
+            'chat_jid': '100@g.us', 'message_id': 'fixture-message', 'message': 'Edited fixture',
+        }
+        marker = Path('edit.fixture')
+    elif url == 'http://127.0.0.1:8080/api/revoke':
+        assert kwargs['json'] == {'chat_jid': '100@g.us', 'message_id': 'fixture-message'}
+        marker = Path('revoke.fixture')
+    else:
+        assert url == 'http://127.0.0.1:8080/api/mark-read'
+        assert kwargs['json'] == {'chat_jid': '100@g.us', 'message_ids': ['fixture-message']}
+        marker = Path('mark-read.fixture')
     assert not marker.exists()
     marker.touch()
     return Mock(status_code=200, json=Mock(return_value={'success': True, 'message_id': '3EB0FIXTUREID'}))
@@ -398,6 +432,9 @@ with patch('requests.Session.post', send), patch(
             "WHATSAPP_MCP_BRIDGE_TOKEN": "0123456789abcdef" * 4,
             "WHATSAPP_MCP_ENABLE_TEXT_SEND": "1",
             "WHATSAPP_MCP_ENABLE_REACTION_SEND": "1",
+            "WHATSAPP_MCP_ENABLE_MESSAGE_EDIT": "1",
+            "WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE": "1",
+            "WHATSAPP_MCP_ENABLE_MARK_READ": "1",
             "WHATSAPP_MCP_ENABLE_GROUP_INFO": "1",
             "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "100@g.us",
             "WHATSAPP_MCP_DATA_DIR": "",
@@ -452,6 +489,31 @@ with patch('requests.Session.post', send), patch(
         assert group_payload is not None and group_payload["success"] is True
         assert group_payload["group"]["jid"] == "100@g.us"
         assert (app / "group.fixture").exists()
+        for name, arguments in (
+            ("edit_message", {"chat_jid": "200@g.us", "message_id": "fixture-message", "message": "Edited fixture"}),
+            ("revoke_message", {"chat_jid": "200@g.us", "message_id": "fixture-message"}),
+            ("mark_read", {"chat_jid": "200@g.us", "message_ids": ["fixture-message"]}),
+        ):
+            denied = await session.call_tool(name, arguments)
+            assert denied.structuredContent == {"success": False, "message": "Recipient is not allowed"}
+        assert not (app / "edit.fixture").exists()
+        assert not (app / "revoke.fixture").exists()
+        assert not (app / "mark-read.fixture").exists()
+        edited = await session.call_tool(
+            "edit_message", {"chat_jid": "100@g.us", "message_id": "fixture-message", "message": "Edited fixture"},
+        )
+        assert edited.structuredContent == {"success": True, "message": "Message edited"}
+        assert (app / "edit.fixture").exists()
+        revoked = await session.call_tool(
+            "revoke_message", {"chat_jid": "100@g.us", "message_id": "fixture-message"},
+        )
+        assert revoked.structuredContent == {"success": True, "message": "Message revoked"}
+        assert (app / "revoke.fixture").exists()
+        marked = await session.call_tool(
+            "mark_read", {"chat_jid": "100@g.us", "message_ids": ["fixture-message", "fixture-message"]},
+        )
+        assert marked.structuredContent == {"success": True, "message": "Messages marked read"}
+        assert (app / "mark-read.fixture").exists()
 
 
 def check_text_send_policy() -> None:
@@ -587,10 +649,53 @@ def check_group_info_policy() -> None:
         assert response.close.call_count == 1
 
 
+def check_action_send_policy() -> None:
+    fixture_token = "0123456789abcdef" * 4
+    env = {
+        "WHATSAPP_MCP_BRIDGE_TOKEN": fixture_token,
+        "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "100@g.us",
+        "WHATSAPP_MCP_ENABLE_MESSAGE_EDIT": "1",
+        "WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE": "1",
+        "WHATSAPP_MCP_ENABLE_MARK_READ": "1",
+    }
+    with patch.dict(os.environ, env), patch("requests.Session", autospec=True) as session:
+        for name, call in (
+            ("WHATSAPP_MCP_ENABLE_MESSAGE_EDIT", lambda: edit_message("100@g.us", "MSG1", "edited")),
+            ("WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE", lambda: revoke_message("100@g.us", "MSG1")),
+            ("WHATSAPP_MCP_ENABLE_MARK_READ", lambda: mark_read("100@g.us", ["MSG1"])),
+        ):
+            with patch.dict(os.environ, {name: ""}):
+                assert call()[0] is False
+        session.assert_not_called()
+        client = session.return_value.__enter__.return_value
+        client.post.return_value.status_code = 200
+        client.post.return_value.json.return_value = {"success": True}
+        assert edit_message(" 100@g.us ", " MSG1 ", " edited ") == (False, "Recipient is not allowed")
+        assert edit_message("100@g.us", " MSG1 ", " edited ") == (True, "Message edited")
+        assert client.post.call_args.kwargs["json"] == {
+            "chat_jid": "100@g.us", "message_id": "MSG1", "message": "edited",
+        }
+        assert revoke_message("100@g.us", "MSG1") == (True, "Message revoked")
+        assert client.post.call_args.kwargs["json"] == {"chat_jid": "100@g.us", "message_id": "MSG1"}
+        assert mark_read("100@g.us", ["B", "A", "B"]) == (True, "Messages marked read")
+        assert client.post.call_args.kwargs["json"] == {
+            "chat_jid": "100@g.us", "message_ids": ["B", "A"],
+        }
+        for status, expected in ((404, "Message target not found"), (409, "Message target is not eligible")):
+            client.post.return_value.status_code = status
+            assert revoke_message("100@g.us", "MSG1") == (False, expected)
+        client.post.return_value.status_code = 200
+        client.post.return_value.json.return_value = {"success": False}
+        assert mark_read("100@g.us", ["MSG1"]) == (
+            False, "Bridge did not confirm the mark-read; delivery may be unknown",
+        )
+
+
 async def main(installed_python: Path | None = None) -> None:
     check_text_send_policy()
     check_reaction_send_policy()
     check_group_info_policy()
+    check_action_send_policy()
     with TemporaryDirectory(prefix="whatsapp-mcp-smoke-") as directory:
         app = create_fixture(Path(directory))
         await check_enabled_stdio_policy(app)

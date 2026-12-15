@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, NotRequired
+from typing import Annotated, Any, NotRequired
 
 import requests
 from pydantic import PlainSerializer
@@ -1486,6 +1486,117 @@ def _send_media(recipient: str, media_path: str, media_type: str | None) -> tupl
     return False, "Bridge did not confirm the send; delivery may be unknown"
 
 
+_ACTION_CHAT_JID = _REACTION_CHAT_JID
+_ACTION_MAX_MESSAGE_BYTES = 4096
+_ACTION_MAX_IDS = 50
+_ACTION_MAX_ID_CHARS = 128
+
+
+def _action_recipient_allowed(chat_jid: str) -> bool:
+    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
+    return bool(_ACTION_CHAT_JID.fullmatch(chat_jid)) and any(
+        chat_jid == entry.strip() for entry in allowed
+    )
+
+
+def _post_action(path: str, payload: dict[str, Any], action: str, success_message: str) -> tuple[bool, str]:
+    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+        return False, "Bridge credential is not configured"
+    try:
+        with requests.Session() as session:
+            session.trust_env = False  # The loopback credential must not go through a proxy.
+            response = session.post(
+                f"{WHATSAPP_API_BASE_URL}{path}",
+                json=payload,
+                headers={"Authorization": f"Bearer {token}"},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+    except requests.RequestException:
+        return False, "Bridge request failed; delivery may be unknown"
+    if response.status_code == 404:
+        return False, "Message target not found"
+    if response.status_code == 409:
+        return False, "Message target is not eligible"
+    if 400 <= response.status_code < 500:
+        return False, f"Bridge rejected the {action} (HTTP {response.status_code})"
+    if response.status_code != 200:
+        return False, f"Bridge failed to confirm the {action} (HTTP {response.status_code}); delivery may be unknown"
+    try:
+        result = response.json()
+    except ValueError:
+        return False, "Invalid bridge response; delivery may be unknown"
+    if isinstance(result, dict) and result.get("success") is True:
+        return True, success_message
+    return False, f"Bridge did not confirm the {action}; delivery may be unknown"
+
+
+def edit_message(chat_jid: str, message_id: str, message: str) -> tuple[bool, str]:
+    if os.getenv("WHATSAPP_MCP_ENABLE_MESSAGE_EDIT") != "1":
+        return False, "Message editing is disabled"
+    if not _action_recipient_allowed(chat_jid):
+        return False, "Recipient is not allowed"
+    target_id = message_id.strip()
+    if not target_id or len(target_id) > _ACTION_MAX_ID_CHARS:
+        return False, "Message id is required"
+    new_text = message.strip()
+    if not new_text:
+        return False, "Message is required"
+    if len(new_text.encode("utf-8")) > _ACTION_MAX_MESSAGE_BYTES:
+        return False, "Message is too long"
+    return _post_action(
+        "/edit",
+        {"chat_jid": chat_jid, "message_id": target_id, "message": new_text},
+        "edit",
+        "Message edited",
+    )
+
+
+def revoke_message(chat_jid: str, message_id: str) -> tuple[bool, str]:
+    if os.getenv("WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE") != "1":
+        return False, "Message revocation is disabled"
+    if not _action_recipient_allowed(chat_jid):
+        return False, "Recipient is not allowed"
+    target_id = message_id.strip()
+    if not target_id or len(target_id) > _ACTION_MAX_ID_CHARS:
+        return False, "Message id is required"
+    return _post_action(
+        "/revoke",
+        {"chat_jid": chat_jid, "message_id": target_id},
+        "revocation",
+        "Message revoked",
+    )
+
+
+def mark_read(chat_jid: str, message_ids: list[str]) -> tuple[bool, str]:
+    if os.getenv("WHATSAPP_MCP_ENABLE_MARK_READ") != "1":
+        return False, "Read receipts are disabled"
+    if not _action_recipient_allowed(chat_jid):
+        return False, "Recipient is not allowed"
+    if not isinstance(message_ids, list) or not 1 <= len(message_ids) <= _ACTION_MAX_IDS:
+        return False, "Invalid message ids"
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw in message_ids:
+        if not isinstance(raw, str):
+            return False, "Invalid message id"
+        message_id = raw.strip()
+        if not message_id or len(message_id) > _ACTION_MAX_ID_CHARS:
+            return False, "Invalid message id"
+        if message_id not in seen:
+            seen.add(message_id)
+            deduped.append(message_id)
+    if not deduped:
+        return False, "Invalid message ids"
+    return _post_action(
+        "/mark-read",
+        {"chat_jid": chat_jid, "message_ids": deduped},
+        "mark-read",
+        "Messages marked read",
+    )
+
+
 class GroupInfoParticipant(TypedDict):
     jid: str
     is_admin: bool
@@ -1650,6 +1761,8 @@ def get_group_info(chat_jid: str) -> GroupInfoResult:
     if group is None:
         return _group_info_failure("Invalid bridge response")
     return {"success": True, "message": "Group info retrieved", "group": group}
+
+
 
 
 def send_file(recipient: str, media_path: str) -> tuple[bool, str]:

@@ -27,6 +27,9 @@ const (
 	eventGroupInfoFailed     = "group_info_failed"
 	eventStoreFailed         = "store_failed"
 	eventMediaDownloadFailed = "media_download_failed"
+	eventMessageEditFailed   = "message_edit_failed"
+	eventMessageRevokeFailed = "message_revoke_failed"
+	eventMarkReadFailed      = "mark_read_failed"
 	eventStreamReplaced      = "stream_replaced"
 	eventLoggedOut           = "logged_out"
 )
@@ -127,6 +130,27 @@ func emitGroupInfoFailure(logger *slog.Logger, err error) {
 // emitStoreFailure records that a delivered message could not be written to
 // the local store. The send itself already succeeded, so this event never
 // changes the HTTP result; it carries no body, JID or driver text.
+func emitMessageEditFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Error(eventMessageEditFailed, "reason", sendFailureReason(err))
+}
+
+func emitMessageRevokeFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Error(eventMessageRevokeFailed, "reason", sendFailureReason(err))
+}
+
+func emitMarkReadFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Error(eventMarkReadFailed, "reason", sendFailureReason(err))
+}
+
 func emitStoreFailure(logger *slog.Logger) {
 	if logger == nil {
 		return
