@@ -537,3 +537,26 @@ func TestMediaHTTPRejectsRedirect(t *testing.T) {
 		t.Fatal("redirects must be refused")
 	}
 }
+
+func TestMediaRootsRejectSymlinks(t *testing.T) {
+	realData := t.TempDir()
+	linkedData := filepath.Join(t.TempDir(), "linked-data")
+	if err := os.Symlink(realData, linkedData); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WHATSAPP_MCP_DATA_DIR", linkedData)
+	if _, err := mediaDataDir(); err == nil {
+		t.Fatal("mediaDataDir accepted a symlinked data root")
+	}
+
+	realSend := t.TempDir()
+	linkedSend := filepath.Join(t.TempDir(), "linked-send")
+	if err := os.Symlink(realSend, linkedSend); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
+	t.Setenv("WHATSAPP_MCP_MEDIA_SEND_DIR", linkedSend)
+	if _, err := mediaSendEnabled(); err == nil {
+		t.Fatal("mediaSendEnabled accepted a symlinked send root")
+	}
+}

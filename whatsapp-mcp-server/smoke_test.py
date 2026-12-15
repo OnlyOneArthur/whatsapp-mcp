@@ -222,6 +222,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("get_group_info", "chat_jid", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("get_profile_picture", "jid", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("send_file", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
+            ("send_file", "caption", {"anyOf": [
+                {"type": "string", "maxLength": 1024}, {"type": "null"},
+            ]}),
             ("send_audio_message", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("download_media", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("search_messages_fts", "query", {"type": "string", "maxLength": 512}),
@@ -356,6 +359,11 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         for name, arguments in (
             ("unregistered_tool", {}),
             ("send_file", {"recipient": "100@g.us", "media_path": "x" * 4097}),
+            ("send_file", {
+                "recipient": "100@g.us",
+                "media_path": "fixture.png",
+                "caption": "x" * 1025,
+            }),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "x" * 129, "emoji": "\U0001F44D"}),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "a" * 65}),
             ("edit_message", {"chat_jid": "100@g.us", "message_id": "fixture-message", "message": "x" * 4097}),

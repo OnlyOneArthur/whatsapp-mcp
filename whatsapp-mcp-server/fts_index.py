@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import sqlite3
+import stat
 import sys
 import unicodedata
 from pathlib import Path
@@ -69,6 +70,17 @@ def _same_file(first: Path, second: Path) -> bool:
         return False
 
 
+def _protected_paths() -> tuple[Path, ...]:
+    source, session = _source_paths()
+    protected: list[Path] = []
+    for base in (source, session):
+        protected.append(base)
+        protected.extend(
+            Path(str(base) + suffix) for suffix in ("-wal", "-shm", "-journal")
+        )
+    return tuple(protected)
+
+
 def _validate_derived_path(path: Path, *, create_parent: bool) -> Path:
     if not path.is_absolute():
         raise FTSIndexError(f"{FTS_DB_ENV} must be absolute")
@@ -79,15 +91,16 @@ def _validate_derived_path(path: Path, *, create_parent: bool) -> Path:
     if path.exists() and not path.is_file():
         raise FTSIndexError("FTS index path must be a regular file")
 
-    source, session = _source_paths()
-    for protected in (source, session):
+    for protected in _protected_paths():
         if _same_file(path, protected):
             raise FTSIndexError(
-                "FTS index path must not alias messages.db or whatsapp.db"
+                "FTS index path must not alias messages.db, whatsapp.db, or "
+                "their SQLite sidecars"
             )
         if path.resolve(strict=False) == protected.resolve(strict=False):
             raise FTSIndexError(
-                "FTS index path must not alias messages.db or whatsapp.db"
+                "FTS index path must not alias messages.db, whatsapp.db, or "
+                "their SQLite sidecars"
             )
 
     if create_parent:
@@ -119,10 +132,26 @@ def _ensure_private_parent(parent: Path) -> None:
 
 
 def _ensure_private_file(path: Path) -> None:
-    if not path.exists():
-        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDWR
+    try:
+        descriptor = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            descriptor = os.open(path, flags)
+        except OSError:
+            raise FTSIndexError(
+                "FTS index path must be a regular non-symlink file"
+            ) from None
+    except OSError:
+        raise FTSIndexError(
+            "FTS index path must be a regular non-symlink file"
+        ) from None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise FTSIndexError("FTS index path must be a regular file")
+        os.fchmod(descriptor, 0o600)
+    finally:
         os.close(descriptor)
-    os.chmod(path, 0o600)
 
 
 def _connect(path: Path, *, writable: bool) -> sqlite3.Connection:
@@ -130,11 +159,13 @@ def _connect(path: Path, *, writable: bool) -> sqlite3.Connection:
         conn = sqlite3.connect(
             path.as_uri() + "?mode=ro", uri=True, timeout=1, isolation_level=None
         )
+        conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA query_only=ON")
         return conn
 
     _ensure_private_file(path)
     conn = sqlite3.connect(path, timeout=1, isolation_level=None)
+    conn.execute("PRAGMA busy_timeout=5000")
     mode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()
     if mode is None or str(mode[0]).lower() != "delete":
         conn.close()
@@ -199,6 +230,56 @@ def _row_key(chat_jid: str, message_id: str) -> str:
     return f"{chat_jid}\x1f{message_id}"
 
 
+def _source_state(source_path: Path) -> dict[str, int]:
+    info = source_path.stat()
+    conn = sqlite3.connect(
+        source_path.as_uri() + "?mode=ro", uri=True, timeout=1, isolation_level=None
+    )
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM messages"
+        ).fetchone()
+    finally:
+        conn.close()
+    return {
+        "source_mtime_ns": info.st_mtime_ns,
+        "source_size": info.st_size,
+        "source_rows": int(row[0]),
+        "source_max_rowid": int(row[1]),
+    }
+
+
+def _store_source_state(conn: sqlite3.Connection, source_path: Path) -> None:
+    for key, value in _source_state(source_path).items():
+        conn.execute(
+            "INSERT INTO fts_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+def _assert_source_fresh(path: Path, source_path: Path) -> None:
+    conn = None
+    try:
+        conn = _connect(path, writable=False)
+        stored = {
+            str(key): int(value)
+            for key, value in conn.execute(
+                "SELECT key, value FROM fts_meta WHERE key LIKE 'source_%'"
+            )
+        }
+    except (OSError, sqlite3.Error):
+        raise FTSIndexError(
+            "FTS index is stale; run sync before searching"
+        ) from None
+    finally:
+        if conn is not None:
+            conn.close()
+    if stored != _source_state(source_path):
+        raise FTSIndexError("FTS index is stale; run sync before searching")
+
+
 def _sender_name(
     sender: str, chat_jid: str, is_from_me: int, chat_names: dict[str, str]
 ) -> str:
@@ -228,7 +309,7 @@ def sync_fts_index() -> int:
             source_path.as_uri() + "?mode=ro", uri=True, timeout=1, isolation_level=None
         )
         source.execute("PRAGMA query_only=ON")
-        source.execute("PRAGMA busy_timeout=2000")
+        source.execute("PRAGMA busy_timeout=5000")
         derived = _connect(path, writable=True)
         _ensure_schema(derived)
         derived.execute("BEGIN IMMEDIATE")
@@ -340,6 +421,7 @@ def sync_fts_index() -> int:
         for key, fts_rowid in stale:
             derived.execute("DELETE FROM messages_fts WHERE rowid = ?", (fts_rowid,))
             derived.execute("DELETE FROM fts_documents WHERE doc_key = ?", (key,))
+        _store_source_state(derived, source_path)
         derived.execute("COMMIT")
         return indexed
     except FTSIndexError:
@@ -464,6 +546,9 @@ def search_messages_fts(
         sync_fts_index()
     elif not path.exists():
         return "No messages to display."
+    else:
+        _validate_derived_path(path, create_parent=False)
+        _assert_source_fresh(path, source_path)
     _validate_derived_path(path, create_parent=False)
 
     conn = None

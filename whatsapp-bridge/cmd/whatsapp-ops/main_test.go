@@ -594,3 +594,146 @@ func assertDBRowCount(t *testing.T, path string, want int) {
 		t.Fatalf("message count = %d, want %d", got, want)
 	}
 }
+
+func TestBackupRejectsSymlinkSourceDatabase(t *testing.T) {
+	dataDir := newSyntheticDataDir(t)
+	outside := filepath.Join(t.TempDir(), "outside.db")
+	if err := os.Rename(filepath.Join(dataDir, "messages.db"), outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dataDir, "messages.db")); err != nil {
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(t.TempDir(), "backup.db")
+	code, _, stderr := runCLI(t, "backup", "--data-dir", dataDir, "--output", backupPath)
+	if code == 0 {
+		t.Fatal("backup accepted a symlink source database")
+	}
+	if _, err := os.Stat(backupPath); !os.IsNotExist(err) {
+		t.Fatalf("rejected backup created output: %v", err)
+	}
+	if !strings.Contains(stderr, "unavailable") {
+		t.Fatalf("unexpected backup error: %q", stderr)
+	}
+}
+
+func TestRestoreVerifyRejectsSameCountContentMutation(t *testing.T) {
+	dataDir := newSyntheticDataDir(t)
+	backupPath := filepath.Join(t.TempDir(), "backup.db")
+	if code, _, stderr := runCLI(t, "backup", "--data-dir", dataDir, "--output", backupPath); code != 0 {
+		t.Fatalf("backup failed: %s", stderr)
+	}
+	db, err := sql.Open("sqlite3", filepath.Join(dataDir, "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE messages SET content = 'tampered body' WHERE id = 'm1'"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCLI(t, "restore-verify", "--backup", backupPath, "--target-dir", filepath.Join(t.TempDir(), "restore"), "--source-data-dir", dataDir)
+	if code == 0 {
+		t.Fatal("restore accepted a same-row-count content mutation")
+	}
+	if !strings.Contains(stderr, "content digest") {
+		t.Fatalf("unexpected restore error: %q", stderr)
+	}
+}
+
+func TestRestoreVerifyRejectsForeignKeyViolation(t *testing.T) {
+	dataDir := newSyntheticDataDir(t)
+	backupPath := filepath.Join(t.TempDir(), "backup.db")
+	if code, _, stderr := runCLI(t, "backup", "--data-dir", dataDir, "--output", backupPath); code != 0 {
+		t.Fatalf("backup failed: %s", stderr)
+	}
+	db, err := sql.Open("sqlite3", backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url) VALUES ('bad', 'missing@g.us', 'x', 'bad', '2026-01-01T00:00:00Z', 0, '', '', '')"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCLI(t, "restore-verify", "--backup", backupPath, "--target-dir", filepath.Join(t.TempDir(), "restore"))
+	if code == 0 {
+		t.Fatal("restore accepted a foreign-key violation")
+	}
+	if !strings.Contains(stderr, "foreign_key_check") {
+		t.Fatalf("unexpected restore error: %q", stderr)
+	}
+}
+
+func TestRestoreVerifyRejectsSymlinkedTargetParent(t *testing.T) {
+	dataDir := newSyntheticDataDir(t)
+	backupPath := filepath.Join(t.TempDir(), "backup.db")
+	if code, _, stderr := runCLI(t, "backup", "--data-dir", dataDir, "--output", backupPath); code != 0 {
+		t.Fatalf("backup failed: %s", stderr)
+	}
+	realParent := t.TempDir()
+	linkParent := filepath.Join(t.TempDir(), "linked-parent")
+	if err := os.Symlink(realParent, linkParent); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(linkParent, "restore")
+	code, _, stderr := runCLI(t, "restore-verify", "--backup", backupPath, "--target-dir", target)
+	if code == 0 {
+		t.Fatal("restore accepted a symlinked target parent")
+	}
+	if _, err := os.Stat(filepath.Join(realParent, "restore", "messages.db")); !os.IsNotExist(err) {
+		t.Fatalf("restore wrote through a symlinked target parent: %v", err)
+	}
+	if !strings.Contains(stderr, "symlink") {
+		t.Fatalf("unexpected restore error: %q", stderr)
+	}
+}
+
+func TestPruneMediaRejectsSwappedInode(t *testing.T) {
+	dataDir := t.TempDir()
+	mediaDir := filepath.Join(dataDir, "media", "chat")
+	if err := os.MkdirAll(mediaDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(mediaDir, "target.bin")
+	replacement := filepath.Join(mediaDir, "replacement.bin")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("a"), 100), 0600); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"prune-media", "--data-dir", dataDir, "--max-age", "1h"}
+	code, stdout, stderr := runCLI(t, args...)
+	if code != 0 {
+		t.Fatalf("dry-run exit %d, stderr %q", code, stderr)
+	}
+	token := decodeAudit(t, stdout)["confirmation_token"].(string)
+	if err := os.WriteFile(replacement, bytes.Repeat([]byte("b"), 100), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, when, when); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr = runCLI(t, append(args, "--apply", "--confirm", token)...)
+	if code == 0 {
+		t.Fatal("prune accepted a swapped-inode media file")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("swapped file was removed: %v", err)
+	}
+	if stderr == "" {
+		t.Fatal("prune did not report rejection of the swapped file")
+	}
+}

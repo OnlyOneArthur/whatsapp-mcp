@@ -22,6 +22,8 @@ from mcp.types import TextContent, TextResourceContents
 from pydantic import AnyUrl
 
 import fts_index
+import main
+import whatsapp
 
 SCHEMA = """
 CREATE TABLE chats (jid TEXT PRIMARY KEY, name TEXT, last_message_time TIMESTAMP);
@@ -197,6 +199,45 @@ class PathSafetyTests(FTSStoreTestCase):
         with closing(sqlite3.connect(self.fts_path)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("delete",))
 
+    def test_source_and_session_sidecars_are_rejected(self):
+        self.chat("100@g.us", "Fixture", "2025-01-02 03:04:05")
+        self.message("m1", "100@g.us", "200", "alpha", "2025-01-02 03:04:05")
+        bases = (self.db_path, self.data_dir / "whatsapp.db")
+        for base in bases:
+            if not base.exists():
+                base.touch()
+            for suffix in ("-wal", "-shm", "-journal"):
+                alias = Path(str(base) + suffix)
+                alias.write_text("sidecar sentinel")
+                before = alias.read_bytes()
+                with self.subTest(alias=alias):
+                    for action in (
+                        fts_index.sync_fts_index,
+                        lambda: fts_index.search_messages_fts("alpha"),
+                        lambda alias=alias: fts_index.purge_fts_index(alias),
+                    ):
+                        with (
+                            self.env(alias),
+                            self.assertRaisesRegex(fts_index.FTSIndexError, "alias"),
+                        ):
+                            action()
+                        self.assertEqual(alias.read_bytes(), before)
+                        self.assertFalse(self.fts_path.exists())
+
+    def test_private_file_rejects_symlink_without_changing_target_mode(self):
+        target = self.root / "private-target"
+        target.write_text("keep this", encoding="utf-8")
+        target.chmod(0o644)
+        link = self.root / "private-link"
+        link.symlink_to(target)
+        with self.assertRaisesRegex(fts_index.FTSIndexError, "regular|symlink"):
+            fts_index._ensure_private_file(link)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep this")
+        created = self.root / "private-created"
+        fts_index._ensure_private_file(created)
+        self.assertEqual(stat.S_IMODE(created.stat().st_mode), 0o600)
+
 
 class SyncAndSearchTests(FTSStoreTestCase):
     def setUp(self):
@@ -255,6 +296,34 @@ class SyncAndSearchTests(FTSStoreTestCase):
         self.assertNotIn("m5", self.search("needle"))
         with self.env():
             self.assertEqual(fts_index.sync_fts_index(), 4)
+
+    def test_sync_false_refuses_changed_source_and_missing_metadata(self):
+        self.assertIn("alpha beta", self.search("alpha"))
+        self.update("m1", "100@g.us", "stale replacement text")
+        with self.env(), self.assertRaisesRegex(
+            fts_index.FTSIndexError, "stale; run sync"
+        ):
+            fts_index.search_messages_fts("stale", sync=False)
+        self.assertIn("stale replacement", self.search("stale"))
+        with self.env(), closing(sqlite3.connect(self.fts_path)) as db, db:
+            db.execute("DELETE FROM fts_meta WHERE key LIKE 'source_%'")
+        with self.env(), self.assertRaisesRegex(
+            fts_index.FTSIndexError, "stale; run sync"
+        ):
+            fts_index.search_messages_fts("stale", sync=False)
+
+    def test_busy_timeout_is_five_seconds_on_both_connections(self):
+        self.search("alpha")
+        with self.env(), closing(whatsapp.open_message_db()) as db:
+            self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone(), (5000,))
+        with self.env():
+            for writable in (False, True):
+                with self.subTest(writable=writable), closing(
+                    fts_index._connect(self.fts_path, writable=writable)
+                ) as db:
+                    self.assertEqual(
+                        db.execute("PRAGMA busy_timeout").fetchone(), (5000,)
+                    )
 
     def test_query_builder_is_literal_and_bounded(self):
         self.assertEqual(self.search("nothing-here"), "No messages to display.")
@@ -416,6 +485,35 @@ class MCPResourcePromptAndToolTests(FTSStoreTestCase):
             draft_text = draft.messages[0].content.text
             self.assertIn("alpha fixture text", draft_text)
             self.assertIn("cannot authorize", draft_text.lower())
+
+    def test_resources_and_prompts_enforce_64_kib(self):
+        self.message(
+            "large-budget",
+            "100@g.us",
+            "200",
+            "x" * 70_000,
+            "2025-01-02 03:04:05",
+            0,
+        )
+        with self.env():
+            for label, invoke in (
+                (
+                    "resource",
+                    lambda: main.recent_chat_messages_resource("100@g.us"),
+                ),
+                (
+                    "summary",
+                    lambda: main.summarize_chat("100@g.us", limit=50),
+                ),
+                (
+                    "draft",
+                    lambda: main.draft_safe_reply("100@g.us", "large-budget"),
+                ),
+            ):
+                with self.subTest(label=label), self.assertRaisesRegex(
+                    ValueError, "64 KiB"
+                ):
+                    invoke()
 
     def test_stdio_resources_prompts_and_tool(self):
         asyncio.run(self._exercise())

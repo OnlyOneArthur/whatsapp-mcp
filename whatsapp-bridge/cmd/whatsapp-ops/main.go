@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -284,6 +285,9 @@ func runExport(args []string, stdout io.Writer) error {
 	if err := os.Link(tempPath, outputPath); err != nil {
 		return errors.New("could not create the output file")
 	}
+	if err := syncDir(filepath.Dir(outputPath)); err != nil {
+		return errOutput
+	}
 	if err := os.Remove(tempPath); err != nil {
 		return errOutput
 	}
@@ -393,6 +397,15 @@ type pruneFile struct {
 	relative string
 	size     int64
 	mtime    time.Time
+	inode    uint64
+}
+
+func fileInode(info os.FileInfo) (uint64, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(stat.Ino), true
 }
 
 type pruneAudit struct {
@@ -455,8 +468,13 @@ func runPruneMedia(args []string, stdout io.Writer) error {
 	}
 	for _, file := range plan {
 		info, err := root.Lstat(file.relative)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() ||
-			info.Size() != file.size || !info.ModTime().Equal(file.mtime) {
+		if err != nil {
+			return errPlanChanged
+		}
+		currentInode, ok := fileInode(info)
+		if !ok || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() ||
+			info.Size() != file.size || !info.ModTime().Equal(file.mtime) ||
+			currentInode != file.inode {
 			return errPlanChanged
 		}
 	}
@@ -511,7 +529,11 @@ func scanMedia(root *os.Root) ([]pruneFile, error) {
 		if !info.Mode().IsRegular() {
 			return errUnsafeMedia
 		}
-		files = append(files, pruneFile{relative: path, size: info.Size(), mtime: info.ModTime()})
+		inode, ok := fileInode(info)
+		if !ok {
+			return errUnsafeMedia
+		}
+		files = append(files, pruneFile{relative: path, size: info.Size(), mtime: info.ModTime(), inode: inode})
 		return nil
 	})
 	if err != nil {
@@ -559,9 +581,9 @@ func selectPrunePlan(files []pruneFile, maxAge time.Duration, maxBytes int64, no
 
 func pruneToken(scope string, plan []pruneFile, totalBytes int64) string {
 	hash := sha256.New()
-	fmt.Fprintf(hash, "prune-media-v1\x00%s\x00%d\x00%d\x00", scope, len(plan), totalBytes)
+	fmt.Fprintf(hash, "prune-media-v2\x00%s\x00%d\x00%d\x00", scope, len(plan), totalBytes)
 	for _, file := range plan {
-		fmt.Fprintf(hash, "%s\x00%d\x00%d\x00", filepath.ToSlash(file.relative), file.size, file.mtime.UnixNano())
+		fmt.Fprintf(hash, "%s\x00%d\x00%d\x00%d\x00", filepath.ToSlash(file.relative), file.size, file.mtime.UnixNano(), file.inode)
 	}
 	return hex.EncodeToString(hash.Sum(nil))
 }
@@ -642,7 +664,8 @@ func runBackup(args []string, stdout io.Writer) error {
 		return err
 	}
 	sourcePath := filepath.Join(dataDir, "messages.db")
-	if _, err := os.Lstat(sourcePath); err != nil {
+	info, err := os.Lstat(sourcePath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 		return errUnavailable
 	}
 	tempDir, err := os.MkdirTemp(filepath.Dir(outputPath), ".whatsapp-ops-backup-*")
@@ -669,6 +692,9 @@ func runBackup(args []string, stdout io.Writer) error {
 	}
 	if err := os.Link(tempPath, outputPath); err != nil {
 		return errors.New("could not create the backup file")
+	}
+	if err := syncDir(filepath.Dir(outputPath)); err != nil {
+		return errOutput
 	}
 	return writeAudit(stdout, struct {
 		Command         string `json:"command"`
@@ -700,6 +726,15 @@ func syncFile(path string) error {
 	return file.Sync()
 }
 
+func syncDir(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
 func runRestoreVerify(args []string, stdout io.Writer) error {
 	flags := newFlagSet("restore-verify")
 	backupFlag := flags.String("backup", "", "backup messages database")
@@ -729,11 +764,16 @@ func runRestoreVerify(args []string, stdout io.Writer) error {
 	if err := prepareEmptyTarget(targetDir); err != nil {
 		return err
 	}
+	targetRoot, err := os.OpenRoot(targetDir)
+	if err != nil {
+		return errRestore
+	}
+	defer targetRoot.Close()
 	restoredPath := filepath.Join(targetDir, "messages.db")
-	if err := copyRegularFile(backupPath, restoredPath); err != nil {
+	if err := copyRegularFile(backupPath, targetRoot, "messages.db"); err != nil {
 		return err
 	}
-	if err := os.Chmod(restoredPath, 0600); err != nil {
+	if err := syncDir(targetDir); err != nil {
 		return errRestore
 	}
 	if err := checkIntegrity(restoredPath); err != nil {
@@ -759,6 +799,18 @@ func runRestoreVerify(args []string, stdout io.Writer) error {
 		if sourceSummary.chats != summary.chats || sourceSummary.messages != summary.messages {
 			return errors.New("restored row counts do not match the source")
 		}
+		sourcePath := filepath.Join(sourceDataDir, "messages.db")
+		sourceDigest, err := contentDigest(sourcePath)
+		if err != nil {
+			return err
+		}
+		restoredDigest, err := contentDigest(restoredPath)
+		if err != nil {
+			return err
+		}
+		if sourceDigest != restoredDigest {
+			return errors.New("restored content digest does not match the source")
+		}
 		sourceReconciled = true
 	}
 	return writeAudit(stdout, struct {
@@ -772,7 +824,28 @@ func runRestoreVerify(args []string, stdout io.Writer) error {
 	}{"restore-verify", true, summary.userVersion, summary.chats, summary.messages, sourceReconciled, true})
 }
 
+func rejectSymlinkComponents(target string) error {
+	clean := filepath.Clean(target)
+	for current := clean; ; current = filepath.Dir(current) {
+		info, err := os.Lstat(current)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return errors.New("target must not use a symlink path")
+			}
+		} else if !os.IsNotExist(err) {
+			return errUnavailable
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil
+		}
+	}
+}
+
 func prepareEmptyTarget(target string) error {
+	if err := rejectSymlinkComponents(target); err != nil {
+		return err
+	}
 	info, err := os.Lstat(target)
 	if err == nil {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -802,13 +875,13 @@ func prepareEmptyTarget(target string) error {
 	return nil
 }
 
-func copyRegularFile(source, destination string) error {
+func copyRegularFile(source string, root *os.Root, destination string) error {
 	sourceFile, err := os.Open(source)
 	if err != nil {
 		return errUnavailable
 	}
 	defer sourceFile.Close()
-	destinationFile, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	destinationFile, err := root.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return errRestore
 	}
@@ -816,7 +889,7 @@ func copyRegularFile(source, destination string) error {
 	defer func() {
 		_ = destinationFile.Close()
 		if !success {
-			_ = os.Remove(destination)
+			_ = root.Remove(destination)
 		}
 	}()
 	if _, err := io.Copy(destinationFile, sourceFile); err != nil {
@@ -845,17 +918,109 @@ func checkIntegrity(path string) error {
 	if err != nil {
 		return errRestore
 	}
-	defer rows.Close()
 	checked := 0
 	for rows.Next() {
 		var result string
 		if err := rows.Scan(&result); err != nil || result != "ok" {
+			rows.Close()
 			return errors.New("restored database failed integrity_check")
 		}
 		checked++
 	}
 	if err := rows.Err(); err != nil || checked == 0 {
+		rows.Close()
 		return errors.New("restored database failed integrity_check")
 	}
+	if err := rows.Close(); err != nil {
+		return errRestore
+	}
+
+	foreignRows, err := db.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		return errRestore
+	}
+	defer foreignRows.Close()
+	if foreignRows.Next() {
+		return errors.New("restored database failed foreign_key_check")
+	}
+	if err := foreignRows.Err(); err != nil {
+		return errRestore
+	}
 	return nil
+}
+
+func writeDigestValue(w io.Writer, value any) error {
+	switch v := value.(type) {
+	case nil:
+		_, err := io.WriteString(w, "n;")
+		return err
+	case []byte:
+		if _, err := fmt.Fprintf(w, "b%d:", len(v)); err != nil {
+			return err
+		}
+		_, err := w.Write(v)
+		return err
+	case string:
+		if _, err := fmt.Fprintf(w, "s%d:", len(v)); err != nil {
+			return err
+		}
+		_, err := io.WriteString(w, v)
+		return err
+	default:
+		_, err := fmt.Fprintf(w, "%T:%v;", v, v)
+		return err
+	}
+}
+
+func digestTable(db *sql.DB, w io.Writer, label, query string) error {
+	rows, err := db.Query(query)
+	if err != nil {
+		return errUnavailable
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return errUnavailable
+	}
+	for rows.Next() {
+		values := make([]any, len(columns))
+		pointers := make([]any, len(columns))
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+		if err := rows.Scan(pointers...); err != nil {
+			return errUnavailable
+		}
+		if _, err := fmt.Fprintf(w, "%s:%d;", label, len(columns)); err != nil {
+			return err
+		}
+		for _, value := range values {
+			if err := writeDigestValue(w, value); err != nil {
+				return err
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return errUnavailable
+	}
+	return nil
+}
+
+func contentDigest(path string) (string, error) {
+	db, err := openReadOnlyDB(path)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	digest := sha256.New()
+	if err := digestTable(db, digest, "chats", "SELECT jid, name, last_message_time FROM chats ORDER BY jid"); err != nil {
+		return "", err
+	}
+	if err := digestTable(db, digest,
+		"messages",
+		"SELECT id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length FROM messages ORDER BY chat_jid, id",
+	); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }

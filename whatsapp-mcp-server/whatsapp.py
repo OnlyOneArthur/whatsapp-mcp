@@ -38,6 +38,7 @@ def open_message_db() -> sqlite3.Connection:
     conn = sqlite3.connect(
         path.as_uri() + "?mode=ro", uri=True, timeout=1, isolation_level=None
     )
+    conn.execute("PRAGMA busy_timeout=5000")
     conn.set_progress_handler(lambda: 1 if monotonic() >= deadline else 0, 1000)
     conn.create_function("whatsapp_utc_key", 1, _whatsapp_utc_key)
     return conn

@@ -53,6 +53,19 @@ WhatsApp or Meta.
   captioned `send_file`, sticker ingestion/download, and profile picture
   metadata. Combined with the FTS search tool, discovery reaches 19 MCP tools.
 
+### Fixed
+
+- Wave 4 audit hardening: FTS index paths now reject source and session SQLite
+  sidecars, symlinks, and stale `sync=False` searches using persisted source
+  metadata; private FTS files use descriptor-based permissions. Resource and
+  prompt outputs enforce the 64 KiB UTF-8 ceiling, `send_file` advertises the
+  documented 1024-character caption schema, and Python message/FTS connections
+  use a 5000 ms busy timeout. `whatsapp-ops` backup rejects non-regular or
+  symlinked sources, fsyncs linked output directories, checks foreign keys and
+  deterministic content digests during restore verification, rejects symlinked
+  restore targets, and binds prune plans to file inodes. Media cache and send
+  roots reject symlink directories.
+
 Live captioned sends, live sticker downloads, and live profile-picture IQs
 remain unverified until an opt-in live check with a dedicated account.
 

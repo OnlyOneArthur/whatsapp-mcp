@@ -283,6 +283,10 @@ func mediaDataDir() (string, error) {
 	if err := os.MkdirAll(abs, 0700); err != nil {
 		return "", err
 	}
+	info, err := os.Lstat(abs)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("media data directory is unavailable")
+	}
 	return abs, nil
 }
 
@@ -509,8 +513,8 @@ func mediaSendEnabled() (string, error) {
 	if dir == "" || !filepath.IsAbs(dir) {
 		return "", errors.New("disabled")
 	}
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return "", errors.New("disabled")
 	}
 	return dir, nil
