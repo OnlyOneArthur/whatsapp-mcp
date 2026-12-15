@@ -24,7 +24,7 @@ func extendedTextMessage(text string) *waProto.Message {
 
 func captionedImage(caption string) *waProto.Message {
 	return &waProto.Message{ImageMessage: &waProto.ImageMessage{
-		Caption: proto.String(caption), URL: proto.String(extractFixtureURL),
+		Caption: proto.String(caption), URL: proto.String(extractFixtureURL), DirectPath: proto.String("/d/fixture-image"),
 		MediaKey: []byte("image-key"), FileSHA256: []byte("image-sha"), FileEncSHA256: []byte("image-enc-sha"),
 		FileLength: proto.Uint64(11),
 	}}
@@ -32,7 +32,7 @@ func captionedImage(caption string) *waProto.Message {
 
 func captionedVideo(caption string) *waProto.Message {
 	return &waProto.Message{VideoMessage: &waProto.VideoMessage{
-		Caption: proto.String(caption), URL: proto.String(extractFixtureURL),
+		Caption: proto.String(caption), URL: proto.String(extractFixtureURL), DirectPath: proto.String("/d/fixture-video"),
 		MediaKey: []byte("video-key"), FileSHA256: []byte("video-sha"), FileEncSHA256: []byte("video-enc-sha"),
 		FileLength: proto.Uint64(22),
 	}}
@@ -40,7 +40,7 @@ func captionedVideo(caption string) *waProto.Message {
 
 func captionedDocument(caption, filename string) *waProto.Message {
 	return &waProto.Message{DocumentMessage: &waProto.DocumentMessage{
-		Caption: proto.String(caption), FileName: proto.String(filename), URL: proto.String(extractFixtureURL),
+		Caption: proto.String(caption), FileName: proto.String(filename), URL: proto.String(extractFixtureURL), DirectPath: proto.String("/d/fixture-document"),
 		MediaKey: []byte("document-key"), FileSHA256: []byte("document-sha"), FileEncSHA256: []byte("document-enc-sha"),
 		FileLength: proto.Uint64(33),
 	}}
@@ -120,14 +120,14 @@ func TestExtractMediaInfoReportsMediaAndDocuments(t *testing.T) {
 		{"document without filename", captionedDocument("caption", ""), "document", "document_"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mediaType, filename, url, mediaKey, sha, encSHA, length := extractMediaInfo(tc.msg)
+			mediaType, filename, url, mediaKey, sha, encSHA, length, directPath := extractMediaInfo(tc.msg)
 			if mediaType != tc.wantType {
 				t.Fatalf("mediaType = %q, want %q", mediaType, tc.wantType)
 			}
 			if !strings.HasPrefix(filename, tc.wantName) {
 				t.Errorf("filename = %q, want prefix %q", filename, tc.wantName)
 			}
-			if url != extractFixtureURL || len(mediaKey) == 0 || len(sha) == 0 || len(encSHA) == 0 || length == 0 {
+			if url != extractFixtureURL || directPath == "" || len(mediaKey) == 0 || len(sha) == 0 || len(encSHA) == 0 || length == 0 {
 				t.Errorf("metadata incomplete: url=%q key=%d sha=%d encSHA=%d length=%d",
 					url, len(mediaKey), len(sha), len(encSHA), length)
 			}
@@ -139,11 +139,11 @@ func TestExtractMediaInfoReportsMediaAndDocuments(t *testing.T) {
 // metadata that was previously invisible to extractMediaInfo.
 func TestExtractMediaInfoUnwrapsDocumentWithCaption(t *testing.T) {
 	msg := documentWithCaption(captionedDocument("wrapped caption", "invoice.pdf"))
-	mediaType, filename, url, mediaKey, sha, _, length := extractMediaInfo(msg)
+	mediaType, filename, url, mediaKey, sha, _, length, directPath := extractMediaInfo(msg)
 	if mediaType != "document" || filename != "invoice.pdf" {
 		t.Fatalf("wrapped document = %q %q, want document / invoice.pdf", mediaType, filename)
 	}
-	if url != extractFixtureURL || len(mediaKey) == 0 || len(sha) == 0 || length != 33 {
+	if url != extractFixtureURL || directPath != "/d/fixture-document" || len(mediaKey) == 0 || len(sha) == 0 || length != 33 {
 		t.Errorf("wrapped document metadata incomplete: url=%q key=%d sha=%d length=%d", url, len(mediaKey), len(sha), length)
 	}
 }
@@ -189,7 +189,7 @@ func TestExtractLeavesPrivateWrappersOpaque(t *testing.T) {
 				if got := extractTextContent(msg); got != "" {
 					t.Errorf("text = %q, want empty for %s", got, wrapper.name)
 				}
-				if mediaType, filename, url, _, _, _, _ := extractMediaInfo(msg); mediaType != "" || filename != "" || url != "" {
+				if mediaType, filename, url, _, _, _, _, _ := extractMediaInfo(msg); mediaType != "" || filename != "" || url != "" {
 					t.Errorf("media = %q/%q/%q, want empty for %s", mediaType, filename, url, wrapper.name)
 				}
 			})
@@ -205,7 +205,7 @@ func TestExtractDoesNotFollowNestedDocumentWithCaption(t *testing.T) {
 	if got := extractTextContent(msg); got != "" {
 		t.Errorf("text = %q, want empty for a doubly wrapped document", got)
 	}
-	if mediaType, _, _, _, _, _, _ := extractMediaInfo(msg); mediaType != "" {
+	if mediaType, _, _, _, _, _, _, _ := extractMediaInfo(msg); mediaType != "" {
 		t.Errorf("mediaType = %q, want empty for a doubly wrapped document", mediaType)
 	}
 }
@@ -226,8 +226,8 @@ func TestExtractHandlesNilMessages(t *testing.T) {
 			if got := extractTextContent(tc.msg); got != "" {
 				t.Errorf("text = %q, want empty", got)
 			}
-			if mediaType, filename, url, key, sha, enc, length := extractMediaInfo(tc.msg); mediaType != "" || filename != "" || url != "" ||
-				key != nil || sha != nil || enc != nil || length != 0 {
+			if mediaType, filename, url, key, sha, enc, length, directPath := extractMediaInfo(tc.msg); mediaType != "" || filename != "" || url != "" ||
+				directPath != "" || key != nil || sha != nil || enc != nil || length != 0 {
 				t.Errorf("media = %q/%q/%q/%v/%v/%v/%d, want zero values", mediaType, filename, url, key, sha, enc, length)
 			}
 		})

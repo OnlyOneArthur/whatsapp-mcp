@@ -5,6 +5,7 @@ open a live WhatsApp session and every database is created below a temporary
 directory.
 """
 
+import json
 import os
 import sqlite3
 import unittest
@@ -1338,3 +1339,166 @@ class SendReplyTargetTests(unittest.TestCase):
             (True, "Message sent", "3EB0QUOTEDID"),
         )
         assert self.client.post.call_args.kwargs["json"]["reply_to_message_id"] == self.REPLY
+
+
+class MediaActionTests(unittest.TestCase):
+    """Fail-closed opt-in gates and HTTP mappings for media send/download."""
+
+    TOKEN = "0123456789abcdef" * 4
+    CHAT = "100@g.us"
+    PATH = "nested/photo.png"
+
+    def setUp(self):
+        self._env = patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_BRIDGE_TOKEN": self.TOKEN,
+                "WHATSAPP_MCP_ENABLE_MEDIA_SEND": "1",
+                "WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 100 ",
+            },
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self._session_patch = patch("requests.Session", autospec=True)
+        self.session = self._session_patch.start()
+        self.addCleanup(self._session_patch.stop)
+        self.client = self.session.return_value.__enter__.return_value
+        self.client.post.return_value.status_code = 200
+        self.client.post.return_value.json.return_value = {"success": True}
+
+    def test_both_actions_are_disabled_without_opt_in_or_http(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_MEDIA_SEND": "", "WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD": ""}):
+            self.assertEqual(whatsapp.send_file(self.CHAT, self.PATH), (False, "Media sending is disabled"))
+            self.assertEqual(whatsapp.send_audio_message(self.CHAT, self.PATH), (False, "Media sending is disabled"))
+            self.assertEqual(
+                whatsapp.download_media("MSG1", self.CHAT),
+                (False, "Media downloads are disabled", None),
+            )
+        self.session.assert_not_called()
+
+    def test_paths_and_identifiers_fail_before_http(self):
+        for path in ("", "/etc/passwd", "../photo.png", "nested/../photo.png", "nested//photo.png", "C:\\photo.png", "a\\b.png"):
+            with self.subTest(path=path):
+                self.assertEqual(whatsapp.send_file(self.CHAT, path), (False, "Invalid media path"))
+        for message_id in ("", "   ", "bad\x00id", "x" * 129):
+            with self.subTest(message_id=message_id[:8]):
+                self.assertEqual(
+                    whatsapp.download_media(message_id, self.CHAT),
+                    (False, "Invalid message id", None),
+                )
+        self.session.assert_not_called()
+
+    def test_recipient_and_token_fail_before_http(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ALLOWED_RECIPIENTS": "200@g.us"}):
+            self.assertEqual(whatsapp.send_file(self.CHAT, self.PATH), (False, "Recipient is not allowed"))
+            self.assertEqual(
+                whatsapp.download_media("MSG1", self.CHAT),
+                (False, "Recipient is not allowed", None),
+            )
+        self.assertEqual(
+            whatsapp.download_media("MSG1", "not a jid"),
+            (False, "Invalid chat JID", None),
+        )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            self.assertEqual(whatsapp.send_file(self.CHAT, self.PATH), (False, "Bridge credential is not configured"))
+            self.assertEqual(
+                whatsapp.download_media("MSG1", self.CHAT),
+                (False, "Bridge credential is not configured", None),
+            )
+        self.session.assert_not_called()
+
+    def test_send_file_and_audio_use_exact_payloads(self):
+        self.assertEqual(whatsapp.send_file(self.CHAT, self.PATH), (True, "Media sent"))
+        self.client.post.assert_called_once_with(
+            "http://127.0.0.1:8080/api/send",
+            json={"recipient": self.CHAT, "media_path": self.PATH},
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+            allow_redirects=False,
+            timeout=(3, 25),
+        )
+        self.assertIs(self.client.trust_env, False)
+
+        self.client.post.reset_mock()
+        self.assertEqual(whatsapp.send_audio_message(self.CHAT, "voice.ogg"), (True, "Media sent"))
+        assert self.client.post.call_args.kwargs["json"] == {
+            "recipient": self.CHAT,
+            "media_path": "voice.ogg",
+            "media_type": "audio",
+        }
+
+    def test_send_mappings_are_distinct(self):
+        for code, body, message in (
+            (400, "Invalid media path\n", "Invalid media path"),
+            (400, '{"success":false,"message":"Media file is empty"}', "Media file is empty"),
+            (403, "Media sending is disabled\n", "Media sending is disabled"),
+            (413, "Media file is too large\n", "Media file is too large"),
+            (502, '{"success":false,"message":"Media upload failed; delivery may be unknown"}', "Media upload failed; delivery may be unknown"),
+            (500, '{"success":false,"message":"untrusted detail"}', "Bridge failed to confirm delivery (HTTP 500); delivery may be unknown"),
+        ):
+            with self.subTest(code=code, body=body[:30]):
+                self.client.post.return_value.status_code = code
+                self.client.post.return_value.text = body
+                if body.startswith("{"):
+                    self.client.post.return_value.json.side_effect = None
+                    self.client.post.return_value.json.return_value = json.loads(body)
+                else:
+                    self.client.post.return_value.json.side_effect = ValueError("not json")
+                self.assertEqual(whatsapp.send_file(self.CHAT, self.PATH), (False, message))
+        self.client.post.return_value.status_code = 502
+        self.client.post.return_value.text = ""
+        self.client.post.return_value.json.side_effect = ValueError("not json")
+        self.assertEqual(
+            whatsapp.send_file(self.CHAT, self.PATH),
+            (False, "Bridge failed to confirm delivery (HTTP 502); delivery may be unknown"),
+        )
+
+    def test_download_maps_success_and_errors(self):
+        self.client.post.return_value.json.return_value = {
+            "success": True,
+            "message": "Media downloaded",
+            "filename": "photo.png",
+            "path": "/private/cache/photo.png",
+        }
+        self.assertEqual(
+            whatsapp.download_media("MSG1", self.CHAT),
+            (True, "Media downloaded", "/private/cache/photo.png"),
+        )
+        assert self.client.post.call_args.kwargs["json"] == {"chat_jid": self.CHAT, "message_id": "MSG1"}
+        for code, message in (
+            (404, "Message target not found"),
+            (409, "Message target is not eligible"),
+            (403, "Media downloads are disabled"),
+            (400, "Invalid media request"),
+            (502, "Bridge failed to download media (HTTP 502)"),
+        ):
+            with self.subTest(code=code):
+                self.client.post.return_value.status_code = code
+                self.assertEqual(whatsapp.download_media("MSG1", self.CHAT), (False, message, None))
+
+    def test_download_rejects_untrusted_paths(self):
+        for path in ("", "relative/photo.png", 5, ["/private/cache/x"]):
+            with self.subTest(path=path):
+                self.client.post.return_value.status_code = 200
+                self.client.post.return_value.json.return_value = {"success": True, "path": path}
+                self.assertEqual(
+                    whatsapp.download_media("MSG1", self.CHAT),
+                    (False, "Invalid bridge response", None),
+                )
+
+    def test_tool_results_keep_legacy_shape_and_add_path_only_on_success(self):
+        import main
+
+        self.client.post.return_value.status_code = 200
+        self.client.post.return_value.json.return_value = {"success": True}
+        self.assertEqual(main.send_file(self.CHAT, self.PATH), {"success": True, "message": "Media sent"})
+        self.client.post.return_value.json.return_value = {"success": True, "path": "/private/cache/photo.png"}
+        self.assertEqual(
+            main.download_media("MSG1", self.CHAT),
+            {"success": True, "message": "Media downloaded", "path": "/private/cache/photo.png"},
+        )
+        self.client.post.return_value.status_code = 404
+        self.assertEqual(
+            main.download_media("MSG1", self.CHAT),
+            {"success": False, "message": "Message target not found"},
+        )

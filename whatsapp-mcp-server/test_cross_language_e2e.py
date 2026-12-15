@@ -267,39 +267,165 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             (False, "Message target is not eligible"),
         )
 
-        # d. Real HTTP media-disabled responses (403), plus tool-level refusal.
+        # d. Real opt-in media HTTP routes and Python tools.
+        ok, message, media_file = whatsapp.download_media(
+            manifest["media_id"], manifest["direct_chat"]
+        )
+        self.assertTrue(ok)
+        self.assertEqual(message, "Media downloaded")
+        assert isinstance(media_file, str)
+        downloaded = Path(media_file)
+        self.assertTrue(downloaded.is_absolute())
+        self.assertTrue(downloaded.is_relative_to(Path(manifest["data_dir"])))
         self.assertEqual(
-            whatsapp.send_file(manifest["direct_chat"], "fixture.jpg"),
-            (False, "Media is disabled"),
+            downloaded.read_bytes(),
+            manifest["media_download_content"].encode(),
+        )
+        self.assertEqual(downloaded.name, "fixture.jpg")
+        self.assertEqual(
+            whatsapp.download_media(
+                manifest["missing_id"], manifest["direct_chat"]
+            ),
+            (False, "Message target not found", None),
         )
         self.assertEqual(
-            whatsapp.send_audio_message(manifest["direct_chat"], "fixture.ogg"),
-            (False, "Media is disabled"),
+            whatsapp.download_media(
+                manifest["revoked_id"], manifest["direct_chat"]
+            ),
+            (False, "Message target is not eligible", None),
+        )
+
+        self.assertEqual(
+            whatsapp.send_file(manifest["direct_chat"], manifest["media_path"]),
+            (True, "Media sent"),
+        )
+        self.assertEqual(
+            whatsapp.send_audio_message(
+                manifest["direct_chat"], manifest["audio_path"]
+            ),
+            (True, "Media sent"),
         )
         with requests.Session() as session:
             session.trust_env = False
-            headers = {"Authorization": f"Bearer {manifest['token']}"}
-            download = session.post(
-                f"{manifest['base_url']}/download",
-                headers=headers,
-                allow_redirects=False,
-                timeout=(3, 25),
-            )
-            media_send = session.post(
+            caption_send = session.post(
                 f"{manifest['base_url']}/send",
                 json={
                     "recipient": manifest["direct_chat"],
-                    "message": "Media probe",
-                    "media_path": "fixture.jpg",
+                    "message": "Cross-language media caption",
+                    "media_path": manifest["media_path"],
+                },
+                headers={"Authorization": f"Bearer {manifest['token']}"},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+        self.assertEqual(caption_send.status_code, 200)
+        caption_body = caption_send.json()
+        self.assertTrue(caption_body["success"])
+        caption_id = caption_body["message_id"]
+        self.assertRegex(caption_id, MESSAGE_ID)
+        mirrored_media = whatsapp.list_messages(
+            chat_jid=manifest["direct_chat"], limit=50, include_context=False
+        )
+        self.assertIn("Cross-language media caption", mirrored_media)
+        self.assertIn(f"[id: {caption_id}]", mirrored_media)
+        self.assertIn(
+            f"[image - Message ID: {caption_id} - Chat JID: {manifest['direct_chat']}]",
+            mirrored_media,
+        )
+        self.assertEqual(
+            whatsapp.send_audio_message(manifest["direct_chat"], "bad.ogg"),
+            (False, "Unsupported or invalid media file"),
+        )
+        self.assertEqual(
+            whatsapp.send_file(manifest["direct_chat"], "../outside.png"),
+            (False, "Invalid media path"),
+        )
+        self.assertEqual(
+            whatsapp.send_file(manifest["failure_recipient"], manifest["media_path"]),
+            (
+                False,
+                "WhatsApp send failed; delivery may be unknown",
+            ),
+        )
+
+        with requests.Session() as session:
+            session.trust_env = False
+            headers = {"Authorization": f"Bearer {manifest['token']}"}
+            traversal = session.post(
+                f"{manifest['base_url']}/send",
+                json={
+                    "recipient": manifest["direct_chat"],
+                    "message": "Traversal probe",
+                    "media_path": "../outside.png",
                 },
                 headers=headers,
                 allow_redirects=False,
                 timeout=(3, 25),
             )
-        self.assertEqual(download.status_code, 403)
-        self.assertIn("Media is disabled", download.text)
-        self.assertEqual(media_send.status_code, 403)
-        self.assertIn("Media is disabled", media_send.text)
+            wrong_kind = session.post(
+                f"{manifest['base_url']}/send",
+                json={
+                    "recipient": manifest["direct_chat"],
+                    "message": "Audio probe",
+                    "media_path": manifest["audio_path"],
+                    "media_type": "image",
+                },
+                headers=headers,
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+        self.assertEqual(traversal.status_code, 400)
+        self.assertIn("Invalid media path", traversal.text)
+        self.assertEqual(wrong_kind.status_code, 400)
+        self.assertIn("Invalid media type", wrong_kind.text)
+
+        with patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD": "",
+                "WHATSAPP_MCP_ENABLE_MEDIA_SEND": "",
+            },
+        ):
+            self.assertEqual(
+                whatsapp.download_media(
+                    manifest["media_id"], manifest["direct_chat"]
+                ),
+                (False, "Media downloads are disabled", None),
+            )
+            self.assertEqual(
+                whatsapp.send_file(
+                    manifest["direct_chat"], manifest["media_path"]
+                ),
+                (False, "Media sending is disabled"),
+            )
+            with requests.Session() as session:
+                session.trust_env = False
+                headers = {"Authorization": f"Bearer {manifest['token']}"}
+                download = session.post(
+                    f"{manifest['disabled_base_url']}/download",
+                    json={
+                        "message_id": manifest["media_id"],
+                        "chat_jid": manifest["direct_chat"],
+                    },
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=(3, 25),
+                )
+                media_send = session.post(
+                    f"{manifest['disabled_base_url']}/send",
+                    json={
+                        "recipient": manifest["direct_chat"],
+                        "message": "Media probe",
+                        "media_path": manifest["media_path"],
+                    },
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=(3, 25),
+                )
+            self.assertEqual(download.status_code, 403)
+            self.assertIn("Media downloads are disabled", download.text)
+            self.assertEqual(media_send.status_code, 403)
+            self.assertIn("Media sending is disabled", media_send.text)
 
 
 if __name__ == "__main__":

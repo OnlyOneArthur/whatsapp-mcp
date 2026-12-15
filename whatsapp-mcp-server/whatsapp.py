@@ -1396,13 +1396,147 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
         return True, "Reaction sent"
     return False, "Bridge did not confirm the reaction; delivery may be unknown"
 
+def _media_path_is_valid(media_path: object) -> bool:
+    if not isinstance(media_path, str) or not media_path or len(media_path) > 4096:
+        return False
+    if media_path.startswith("/") or "\\" in media_path or ":" in media_path:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in media_path):
+        return False
+    parts = media_path.split("/")
+    return all(part not in ("", ".", "..") for part in parts)
+
+
+_MEDIA_BRIDGE_MESSAGES = frozenset({
+    "Invalid media path",
+    "Media file is empty",
+    "Media file is too large",
+    "Unsupported or invalid media file",
+    "Invalid media type",
+    "Invalid audio file",
+    "Media upload failed; delivery may be unknown",
+    "WhatsApp send failed; delivery may be unknown",
+    "Media sending is disabled",
+    "Media downloads are disabled",
+})
+
+
+def _media_bridge_message(response: requests.Response, fallback: str) -> str:
+    try:
+        result = response.json()
+    except ValueError:
+        result = None
+    if isinstance(result, dict) and isinstance(result.get("message"), str) and result["message"] in _MEDIA_BRIDGE_MESSAGES:
+        return result["message"]
+    body = getattr(response, "text", "")
+    if isinstance(body, str) and body.strip() in _MEDIA_BRIDGE_MESSAGES:
+        return body.strip()
+    return fallback
+
+
+def _send_media(recipient: str, media_path: str, media_type: str | None) -> tuple[bool, str]:
+    if os.getenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND") != "1":
+        return False, "Media sending is disabled"
+    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
+    if not re.fullmatch(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient) or not any(
+        recipient == entry.strip() for entry in allowed
+    ):
+        return False, "Recipient is not allowed"
+    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+        return False, "Bridge credential is not configured"
+    if not _media_path_is_valid(media_path):
+        return False, "Invalid media path"
+    payload: dict[str, str] = {"recipient": recipient, "media_path": media_path}
+    if media_type is not None:
+        payload["media_type"] = media_type
+    try:
+        with requests.Session() as session:
+            session.trust_env = False  # The loopback credential must not go through a proxy.
+            response = session.post(
+                f"{WHATSAPP_API_BASE_URL}/send",
+                json=payload,
+                headers={"Authorization": f"Bearer {token}"},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+    except requests.RequestException:
+        return False, "Bridge request failed; delivery may be unknown"
+    if response.status_code == 413:
+        return False, "Media file is too large"
+    if response.status_code == 403:
+        return False, "Media sending is disabled"
+    if 400 <= response.status_code < 500:
+        detail = _media_bridge_message(response, "Media file was rejected")
+        return False, detail
+    if response.status_code == 502:
+        detail = _media_bridge_message(response, "")
+        if detail:
+            return False, detail
+    if response.status_code != 200:
+        return False, f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown"
+    try:
+        result = response.json()
+    except ValueError:
+        return False, "Invalid bridge response; delivery may be unknown"
+    if isinstance(result, dict) and result.get("success") is True:
+        return True, "Media sent"
+    return False, "Bridge did not confirm the send; delivery may be unknown"
+
+
 def send_file(recipient: str, media_path: str) -> tuple[bool, str]:
-    return False, "Media is disabled"
+    """Send one operator-approved file from the bridge media send directory."""
+    return _send_media(recipient, media_path, None)
 
 
 def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
-    return False, "Media is disabled"
+    """Send one operator-approved Ogg/Opus file as a WhatsApp audio message."""
+    return _send_media(recipient, media_path, "audio")
 
 
-def download_media(message_id: str, chat_jid: str) -> str | None:
-    return None
+def download_media(message_id: str, chat_jid: str) -> tuple[bool, str, str | None]:
+    if os.getenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") != "1":
+        return False, "Media downloads are disabled", None
+    if not _REACTION_CHAT_JID.fullmatch(chat_jid):
+        return False, "Invalid chat JID", None
+    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
+    if not any(chat_jid == entry.strip() for entry in allowed):
+        return False, "Recipient is not allowed", None
+    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+        return False, "Bridge credential is not configured", None
+    target_id = message_id.strip() if isinstance(message_id, str) else ""
+    if not _REPLY_TARGET.fullmatch(target_id):
+        return False, "Invalid message id", None
+    try:
+        with requests.Session() as session:
+            session.trust_env = False  # The loopback credential must not go through a proxy.
+            response = session.post(
+                f"{WHATSAPP_API_BASE_URL}/download",
+                json={"chat_jid": chat_jid, "message_id": target_id},
+                headers={"Authorization": f"Bearer {token}"},
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
+    except requests.RequestException:
+        return False, "Bridge request failed; media may be unavailable", None
+    if response.status_code == 404:
+        return False, "Message target not found", None
+    if response.status_code == 409:
+        return False, "Message target is not eligible", None
+    if response.status_code == 403:
+        return False, "Media downloads are disabled", None
+    if 400 <= response.status_code < 500:
+        return False, "Invalid media request", None
+    if response.status_code != 200:
+        return False, f"Bridge failed to download media (HTTP {response.status_code})", None
+    try:
+        result = response.json()
+    except ValueError:
+        return False, "Invalid bridge response", None
+    if not isinstance(result, dict) or result.get("success") is not True:
+        return False, "Bridge did not confirm the download", None
+    path = result.get("path")
+    if not isinstance(path, str) or not path.startswith("/"):
+        return False, "Invalid bridge response", None
+    return True, "Media downloaded", path

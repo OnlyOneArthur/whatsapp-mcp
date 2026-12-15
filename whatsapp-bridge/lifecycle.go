@@ -15,33 +15,35 @@ import (
 // They describe what this process did, not whether WhatsApp is healthy: a
 // socket can connect and still be unusable, so no event claims readiness.
 const (
-	eventBridgeStart        = "bridge_start"
-	eventPairingStart       = "pairing_start"
-	eventPairingSucceeded   = "pairing_succeeded"
-	eventPairingFailed      = "pairing_failed"
-	eventConnectFailed      = "connect_failed"
-	eventShutdownRequested  = "shutdown_requested"
-	eventShutdownIncomplete = "shutdown_incomplete"
-	eventSendFailed         = "send_failed"
-	eventReactionFailed     = "reaction_failed"
-	eventStoreFailed        = "store_failed"
-	eventStreamReplaced     = "stream_replaced"
-	eventLoggedOut          = "logged_out"
+	eventBridgeStart         = "bridge_start"
+	eventPairingStart        = "pairing_start"
+	eventPairingSucceeded    = "pairing_succeeded"
+	eventPairingFailed       = "pairing_failed"
+	eventConnectFailed       = "connect_failed"
+	eventShutdownRequested   = "shutdown_requested"
+	eventShutdownIncomplete  = "shutdown_incomplete"
+	eventSendFailed          = "send_failed"
+	eventReactionFailed      = "reaction_failed"
+	eventStoreFailed         = "store_failed"
+	eventMediaDownloadFailed = "media_download_failed"
+	eventStreamReplaced      = "stream_replaced"
+	eventLoggedOut           = "logged_out"
 )
 
 // Failure reasons are fixed codes derived from our own sentinels and context
 // outcomes. SDK or HTTP error text, identifiers and paths never reach a record.
 const (
-	reasonQRSetup       = "qr_setup"
-	reasonDial          = "dial"
-	reasonChannelClosed = "channel_closed"
-	reasonCodeExpired   = "code_expired"
-	reasonSDKRejected   = "sdk_rejected"
-	reasonScanDeadline  = "scan_deadline"
-	reasonCancelled     = "cancelled"
-	reasonConnectError  = "connect_error"
-	reasonStoreError    = "store_error"
-	reasonUnknown       = "unknown"
+	reasonQRSetup            = "qr_setup"
+	reasonDial               = "dial"
+	reasonChannelClosed      = "channel_closed"
+	reasonCodeExpired        = "code_expired"
+	reasonSDKRejected        = "sdk_rejected"
+	reasonScanDeadline       = "scan_deadline"
+	reasonCancelled          = "cancelled"
+	reasonConnectError       = "connect_error"
+	reasonStoreError         = "store_error"
+	reasonMediaDownloadError = "media_download_error"
+	reasonUnknown            = "unknown"
 )
 
 // Send failure reasons come from exported whatsmeow sentinels plus context

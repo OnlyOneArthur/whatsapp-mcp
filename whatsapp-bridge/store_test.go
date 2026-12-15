@@ -50,7 +50,7 @@ func TestMessageStoreMigration(t *testing.T) {
 		if closeErr := store.Close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
-		if err != nil || version != 1 {
+		if err != nil || version != 2 {
 			t.Fatalf("schema version = %d, err = %v", version, err)
 		}
 		// The old connection still reads the same rows after upgrade and reopen.
@@ -58,9 +58,10 @@ func TestMessageStoreMigration(t *testing.T) {
 			t.Fatalf("legacy row counts = %d/%d, err = %v", chats, messages, err)
 		}
 		var id, jid, name, text, key, checksum, encryptedChecksum string
-		if err := legacy.QueryRow(`SELECT m.id, c.jid, c.name, m.content, hex(m.media_key), hex(m.file_sha256), hex(m.file_enc_sha256)
-			FROM messages m JOIN chats c ON c.jid = m.chat_jid`).Scan(&id, &jid, &name, &text, &key, &checksum, &encryptedChecksum); err != nil ||
-			id != "abc" || jid != "legacy" || name != "Legacy" || text != "fixture" || key != "AABB" || checksum != "CCDD" || encryptedChecksum != "EEFF" {
+		var directPath sql.NullString
+		if err := legacy.QueryRow(`SELECT m.id, c.jid, c.name, m.content, hex(m.media_key), hex(m.file_sha256), hex(m.file_enc_sha256), m.direct_path
+			FROM messages m JOIN chats c ON c.jid = m.chat_jid`).Scan(&id, &jid, &name, &text, &key, &checksum, &encryptedChecksum, &directPath); err != nil ||
+			id != "abc" || jid != "legacy" || name != "Legacy" || text != "fixture" || key != "AABB" || checksum != "CCDD" || encryptedChecksum != "EEFF" || directPath.Valid {
 			t.Fatalf("legacy fixture changed: %v", err)
 		}
 	}
