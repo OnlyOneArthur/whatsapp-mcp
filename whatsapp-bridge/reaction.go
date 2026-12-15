@@ -88,8 +88,11 @@ func validReactionEmoji(emoji string) error {
 		return errors.New("emoji is too long")
 	}
 	for _, r := range emoji {
-		if unicode.IsControl(r) {
-			return errors.New("emoji must not contain control characters")
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) || unicode.Is(unicode.Cn, r) {
+			return errors.New("emoji must not contain control or unassigned characters")
+		}
+		if unicode.Is(unicode.Cf, r) && r != '\u200d' && (r < 0xE0020 || r > 0xE007F) {
+			return errors.New("emoji contains a disallowed format character")
 		}
 	}
 	return nil

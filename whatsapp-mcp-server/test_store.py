@@ -167,6 +167,29 @@ class DateTimeAndOrderingTests(StoreTestCase):
 
 
 class ExtremeTimestampAndOffsetTests(StoreTestCase):
+    def test_python_utc_boundaries_round_trip(self):
+        self.chat("boundary@g.us", "Boundary", "9999-12-31T23:59:59Z")
+        self.message(
+            "lower", "boundary@g.us", "1", "Boundary low", "1970-01-01T00:00:01Z"
+        )
+        self.message(
+            "upper", "boundary@g.us", "1", "Boundary high", "9999-12-31T23:59:59Z"
+        )
+
+        text = self.list_text(chat_jid="boundary@g.us", limit=10)
+        self.assertIn("[1970-01-01 00:00:01Z]", text)
+        self.assertIn("[9999-12-31 23:59:59Z]", text)
+
+        bounded = self.list_text(
+            chat_jid="boundary@g.us",
+            after="1970-01-01T00:00:00Z",
+            before="9999-12-31T23:59:59.999999999Z",
+            limit=10,
+        )
+        self.assertIn("Boundary low", bounded)
+        self.assertIn("Boundary high", bounded)
+
+
     def test_year_bounds_and_extreme_timestamps_do_not_overflow(self):
         self.chat("extreme@g.us", "Extreme", "9999-12-31T23:59:59.999999999Z")
         self.message(
@@ -472,6 +495,26 @@ class IdentityTests(StoreTestCase):
 
 
 class ContextTests(StoreTestCase):
+    def test_selected_null_id_row_skips_context_without_crashing(self):
+        self.chat("legacy-target@g.us", "Legacy Target", "2025-02-01 00:00:02")
+        self.message(None, "legacy-target@g.us", "1", "Legacy NULL target", "2025-02-01T00:00:02+00:00")
+        self.message("older", "legacy-target@g.us", "1", "Older neighbor", "2025-02-01T00:00:01+00:00")
+
+        original = whatsapp._load_message_context
+        with patch.object(whatsapp, "_load_message_context", wraps=original) as loader, self.store_env():
+            text = whatsapp.list_messages(
+                chat_jid="legacy-target@g.us",
+                limit=2,
+                include_context=True,
+                context_before=1,
+                context_after=1,
+            )
+
+        self.assertIn("Legacy NULL target", text)
+        self.assertIn("Older neighbor", text)
+        self.assertTrue(all(call.args[1] is not None for call in loader.call_args_list))
+
+
     def setUp(self):
         super().setUp()
         self.chat("context-a@g.us", "Context A", "2025-01-01 00:00:00")
@@ -637,16 +680,41 @@ class NameBatchingTests(StoreTestCase):
         self.assertIn("Chat: Group From: Direct Contact: group full", text)
 
     def test_name_batching_splits_at_500_bound_values(self):
-        self.chat("bulk@g.us", "Bulk", "2025-01-01 00:00:00")
-        for i in range(501):
-            jid = f"9{i:04d}@s.whatsapp.net"
-            self.chat(jid, f"Bulk {i}", "2025-01-01 00:00:00")
-            self.message(
-                f"bulk{i}",
-                "bulk@g.us",
-                jid,
-                f"bulk {i}",
-                f"2025-01-01T00:01:{i % 60:02d}+00:00",
+        # A public page caps limit at 50; context expands 50 one-target chats
+        # into 550 messages so the 500-name prefetch boundary stays reachable.
+        chats = []
+        messages = []
+        for target_index in range(50):
+            target_jid = f"bulk{target_index:02d}@g.us"
+            chats.append((target_jid, f"Bulk {target_index}", "2025-02-01T00:00:00+00:00"))
+            for position in range(11):
+                sender_index = target_index * 11 + position
+                sender_jid = f"8{sender_index:04d}@s.whatsapp.net"
+                chats.append((sender_jid, f"Bulk Sender {sender_index}", "2025-02-01T00:00:00+00:00"))
+                is_target = position == 5
+                messages.append(
+                    (
+                        f"bulk-{target_index}-{position}",
+                        target_jid,
+                        sender_jid,
+                        f"bulk {target_index}-{position}",
+                        f"2025-02-01T00:00:{position:02d}+00:00",
+                        0,
+                        None if is_target else "image",
+                    )
+                )
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            # pi-lens-ignore: python-sql-injection -- fixed SQL with bound parameters
+            db.executemany(
+                "INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)",
+                chats,
+            )
+            # pi-lens-ignore: python-sql-injection -- fixed SQL with bound parameters
+            db.executemany(
+                "INSERT INTO messages "
+                "(id, chat_jid, sender, content, timestamp, is_from_me, media_type) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                messages,
             )
 
         queries: list[str] = []
@@ -657,16 +725,30 @@ class NameBatchingTests(StoreTestCase):
             conn.set_trace_callback(queries.append)
             return conn
 
-        with patch.object(whatsapp, "open_message_db", side_effect=traced_open):
-            text = self.list_text(chat_jid="bulk@g.us", limit=501)
+        with patch.object(whatsapp, "open_message_db", side_effect=traced_open), self.store_env():
+            text = whatsapp.list_messages(
+                message_type="text",
+                limit=50,
+                include_context=True,
+                context_before=5,
+                context_after=5,
+            )
 
         name_reads = [
             q for q in queries if " FROM chats" in q and "JOIN chats" not in q
         ]
         self.assertEqual(len(name_reads), 2)
         self.assertTrue(all("json_each" not in q for q in name_reads))
-        self.assertIn("Chat: Bulk From: Bulk 0: bulk 0", text)
-        self.assertIn("Chat: Bulk From: Bulk 500: bulk 500", text)
+        self.assertIn(
+            "Chat: Bulk 0 From: Bulk Sender 0: "
+            "[image - Message ID: bulk-0-0 - Chat JID: bulk00@g.us] bulk 0-0",
+            text,
+        )
+        self.assertIn(
+            "Chat: Bulk 49 From: Bulk Sender 549: "
+            "[image - Message ID: bulk-49-10 - Chat JID: bulk49@g.us] bulk 49-10",
+            text,
+        )
 
     def test_list_messages_batches_sender_name_reads(self):
         queries: list[str] = []
@@ -886,6 +968,47 @@ class UtcTimestampAndMessageIdTests(StoreTestCase):
         self.assertIn("[2025-01-02 03:04:05Z] [id: msg-naive]", text)
 
 
+class PublicWrapperValidationTests(unittest.TestCase):
+    def test_numeric_arguments_fail_closed_before_opening_the_store(self):
+        cases: tuple[tuple[Any, str, tuple[Any, ...]], ...] = (
+            (whatsapp.list_messages, "limit", (0, 51)),
+            (whatsapp.list_messages, "page", (-1, 1001)),
+            (whatsapp.list_messages, "context_before", (-1, 6)),
+            (whatsapp.list_messages, "context_after", (-1, 6)),
+            (whatsapp.list_chats, "limit", (0, 51)),
+            (whatsapp.list_chats, "page", (-1, 1001)),
+            (whatsapp.get_contact_chats, "limit", (0, 51)),
+            (whatsapp.get_contact_chats, "page", (-1, 1001)),
+            (whatsapp.get_message_context, "before", (-1, 6)),
+            (whatsapp.get_message_context, "after", (-1, 6)),
+        )
+        for func, field, values in cases:
+            for value in values:
+                with self.subTest(func=func.__name__, field=field, value=value):
+                    kwargs: dict[str, Any] = {"jid": "222"} if func is whatsapp.get_contact_chats else (
+                        {"message_id": "m1"} if func is whatsapp.get_message_context else {}
+                    )
+                    kwargs[field] = value
+                    with (
+                        patch.object(
+                            whatsapp,
+                            "open_message_db",
+                            side_effect=AssertionError("opened store"),
+                        ),
+                        self.assertRaises(ValueError),
+                    ):
+                        cast(Any, func)(**kwargs)
+
+    def test_non_integer_limits_fail_closed(self):
+        for value in (True, 1.5, "20"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                cast(Any, whatsapp.list_messages)(limit=value)
+
+    def test_search_query_respects_the_wrapper_length_bound(self):
+        with self.assertRaises(ValueError):
+            whatsapp.search_contacts("x" * 513)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -950,13 +1073,39 @@ class ReactionSendTests(unittest.TestCase):
         self.session.assert_not_called()
 
     def test_invalid_emoji_is_refused(self):
-        for emoji in ("", "   ", "\x00", "a\x1fb", "a" * 65, "\U0001F44D" * 17):
+        for emoji in (
+            "",
+            "   ",
+            "\x00",
+            "\n",
+            "a\x1fb",
+            "a" * 65,
+            "\U0001F44D" * 17,
+            "\u202e\U0001F44D",
+            "\u200b\U0001F44D",
+            "\ue000",
+            "\U000E0000\U0001F44D",
+        ):
             with self.subTest(emoji=emoji[:8], length=len(emoji.encode())):
                 self.assertEqual(
                     whatsapp.send_reaction(self.CHAT, "MSG1", emoji),
                     (False, "Invalid emoji"),
                 )
         self.session.assert_not_called()
+
+    def test_emoji_unicode_contract_accepts_zwj_skin_tone_and_tag_flags(self):
+        for emoji in (
+            "\U0001F44D",
+            "\u2764\ufe0f\u200d\U0001F525",
+            "\U0001F468\u200d\U0001F469\u200d\U0001F467",
+            "\U0001F469\U0001F3FD\u200d\U0001F4BB",
+            "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F",
+        ):
+            with self.subTest(emoji=emoji):
+                self.assertEqual(
+                    whatsapp.send_reaction(self.CHAT, "MSG1", emoji),
+                    (True, "Reaction sent"),
+                )
 
     def test_success_posts_exactly_once(self):
         self.assertEqual(
@@ -1066,6 +1215,13 @@ class TextSendTests(unittest.TestCase):
         self.assertEqual(
             self.send({"success": True, "message_id": self.MESSAGE_ID}),
             (False, "Bridge failed to confirm delivery (HTTP 502); delivery may be unknown", None),
+        )
+
+    def test_plain_send_404_is_not_reported_as_a_reply_target(self):
+        self.client.post.return_value.status_code = 404
+        self.assertEqual(
+            whatsapp.send_message(self.RECIPIENT, "Fixture"),
+            (False, "Bridge rejected the send (HTTP 404)", None),
         )
 
     def test_tool_result_keeps_the_legacy_shape_without_an_id(self):

@@ -36,6 +36,41 @@ def open_message_db() -> sqlite3.Connection:
 
 
 _PN_SERVERS = frozenset({"s.whatsapp.net", "c.us"})
+_MAX_PAGE_SIZE = 50
+_MAX_PAGE = 1000
+_MAX_CONTEXT = 5
+_MAX_SEARCH_QUERY = 512
+
+
+def _validate_int_range(name: str, value: object, minimum: int, maximum: int) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < minimum
+        or value > maximum
+    ):
+        raise ValueError(f"{name} must be an integer between {minimum} and {maximum}")
+
+
+def _validate_limit(limit: object) -> None:
+    _validate_int_range("limit", limit, 1, _MAX_PAGE_SIZE)
+
+
+def _validate_page(page: object) -> None:
+    _validate_int_range("page", page, 0, _MAX_PAGE)
+
+
+def _validate_context(name: str, value: object) -> None:
+    _validate_int_range(name, value, 0, _MAX_CONTEXT)
+
+
+def _validate_search_query(query: object) -> None:
+    if not isinstance(query, str) or len(query) > _MAX_SEARCH_QUERY:
+        raise ValueError(
+            f"query must be a string of at most {_MAX_SEARCH_QUERY} characters"
+        )
+
+
 _LID_SERVER = "lid"
 _NUMERIC_JID = re.compile(r"([0-9]+)(?:@([A-Za-z0-9.-]+))?\Z")
 # Match the date and clock boundary before capturing decimal digits. In
@@ -530,6 +565,11 @@ def list_messages(
     The UTC-key UDF is evaluated per candidate row and has no expression index;
     output is bounded by limit, and R16 owns benchmark/index work.
     """
+    _validate_limit(limit)
+    _validate_page(page)
+    _validate_context("context_before", context_before)
+    _validate_context("context_after", context_after)
+
     type_condition = ""
     type_params: list[object] = []
     if message_type is not None:
@@ -594,7 +634,7 @@ def list_messages(
                 and len({message.chat_jid for message in result})
                 <= _CONTEXT_CHAT_BATCH_SIZE
                 and all(
-                    message.chat_jid and message.id is not None
+                    message.chat_jid and message.id
                     for message in result
                 )
             )
@@ -603,22 +643,27 @@ def list_messages(
                 contexts = _load_message_contexts(
                     conn, result, context_before, context_after
                 )
-            if contexts is None:
-                contexts = [
-                    _load_message_context(
+            messages_with_context = []
+            if contexts is not None:
+                for context in contexts:
+                    messages_with_context.extend(context.before)
+                    messages_with_context.append(context.message)
+                    messages_with_context.extend(context.after)
+            else:
+                for message in result:
+                    if not message.id:
+                        messages_with_context.append(message)
+                        continue
+                    context = _load_message_context(
                         conn,
                         message.id,
                         context_before,
                         context_after,
                         chat_jid=message.chat_jid,
                     )
-                    for message in result
-                ]
-            messages_with_context = []
-            for context in contexts:
-                messages_with_context.extend(context.before)
-                messages_with_context.append(context.message)
-                messages_with_context.extend(context.after)
+                    messages_with_context.extend(context.before)
+                    messages_with_context.append(context.message)
+                    messages_with_context.extend(context.after)
             return format_messages_list(
                 messages_with_context, show_chat_info=True, cursor=cursor
             )
@@ -886,6 +931,8 @@ def get_message_context(
     Pass chat_jid when a message ID exists in more than one chat; without it an
     ambiguous ID fails instead of silently choosing an arbitrary chat.
     """
+    _validate_context("before", before)
+    _validate_context("after", after)
     conn = None
     try:
         conn = open_message_db()
@@ -913,6 +960,8 @@ def list_chats(
     matches several messages can never duplicate a chat or pick an arbitrary
     row.
     """
+    _validate_limit(limit)
+    _validate_page(page)
     conn = None
     try:
         conn = open_message_db()
@@ -978,11 +1027,12 @@ def list_chats(
 
 def search_contacts(query: str) -> list[Contact]:
     """Search contacts by name or phone number."""
+    _validate_search_query(query)
     conn = None
     try:
         conn = open_message_db()
         cursor = conn.cursor()
-        
+
         search_pattern = _like_pattern(query)
 
         cursor.execute(
@@ -1006,7 +1056,7 @@ def search_contacts(query: str) -> list[Contact]:
             )
             for contact_data in cursor.fetchall()
         ]
-        
+
     except sqlite3.Error:
         logger.warning("Message database read failed")
         raise MessageStoreError("Message database read failed") from None
@@ -1017,12 +1067,14 @@ def search_contacts(query: str) -> list[Contact]:
 
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[Chat]:
     """Get all chats involving the contact.
-    
+
     Args:
         jid: The contact's JID to search for
         limit: Maximum number of chats to return (default 20)
         page: Page number for pagination (default 0)
     """
+    _validate_limit(limit)
+    _validate_page(page)
     conn = None
     try:
         identity = _contact_identity(jid)
@@ -1063,7 +1115,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[Chat]:
             (direct_jid, direct_jid, legacy_user, legacy_chat, limit, page * limit),
         )
         return [_chat_from_row(row) for row in cursor.fetchall()]
-        
+
     except sqlite3.Error:
         logger.warning("Message database read failed")
         raise MessageStoreError("Message database read failed") from None
@@ -1105,7 +1157,7 @@ def get_last_interaction(jid: str) -> str | None:
             return None
 
         return format_message(_message_from_row(msg_data), cursor=cursor)
-        
+
     except sqlite3.Error:
         logger.warning("Message database read failed")
         raise MessageStoreError("Message database read failed") from None
@@ -1150,7 +1202,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Chat | None:
         if not chat_data:
             return None
         return _chat_from_row(chat_data)
-        
+
     except sqlite3.Error:
         logger.warning("Message database read failed")
         raise MessageStoreError("Message database read failed") from None
@@ -1190,7 +1242,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Chat | None:
         if not chat_data:
             return None
         return _chat_from_row(chat_data)
-        
+
     except sqlite3.Error:
         logger.warning("Message database read failed")
         raise MessageStoreError("Message database read failed") from None
@@ -1247,7 +1299,7 @@ def send_message(
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown", None
-    if response.status_code == 404:
+    if response.status_code == 404 and reply_to_message_id is not None:
         return False, "Reply target not found", None
     if response.status_code == 409:
         return False, "Reply target is not eligible", None
@@ -1270,11 +1322,25 @@ _REACTION_MAX_EMOJI_BYTES = 64
 def _valid_reaction_emoji(emoji: str) -> bool:
     # Removal semantics are unproven against a live account, so blank input is
     # refused rather than guessed. Bounded bytes keep the request frame small.
-    if not emoji.strip():
+    if not isinstance(emoji, str) or not emoji.strip():
         return False
-    if len(emoji.encode("utf-8")) > _REACTION_MAX_EMOJI_BYTES:
+    try:
+        encoded = emoji.encode("utf-8")
+    except UnicodeEncodeError:
         return False
-    return not any(unicodedata.category(char).startswith("C") for char in emoji)
+    if len(encoded) > _REACTION_MAX_EMOJI_BYTES:
+        return False
+    for char in emoji:
+        category = unicodedata.category(char)
+        if category in ("Cc", "Cs", "Co", "Cn"):
+            return False
+        if (
+            category == "Cf"
+            and ord(char) != 0x200D
+            and not 0xE0020 <= ord(char) <= 0xE007F
+        ):
+            return False
+    return True
 
 
 def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str]:
