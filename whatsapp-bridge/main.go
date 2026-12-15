@@ -685,9 +685,12 @@ func main() {
 		return err
 	}
 	defer func() {
-		// Fallback for early returns before the drain cleanup is installed;
-		// sync.Once keeps this safe against a still-running cleanup goroutine.
-		_ = closeSession()
+		// Fallback for early returns before the drain cleanup is installed.
+		// If a dialed owner is still active (drain timed out), leave the
+		// session container alone rather than closing it underneath that owner.
+		if !dialed {
+			_ = closeSession()
+		}
 	}()
 
 	// GetFirstDevice supplies an unsaved device for a fresh store.
