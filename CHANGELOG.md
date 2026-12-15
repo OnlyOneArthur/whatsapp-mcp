@@ -6,6 +6,35 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+### Added
+
+- Real Go-to-Python cross-language E2E coverage: an opt-in Go test starts an
+  ephemeral loopback bridge with the real REST routes and SQLite store, seeds
+  messages, edits, revokes, sent replies, mirroring, and reactions through the
+  production paths, and invokes the Python reader and HTTP client against that
+  same store and server. CI runs it explicitly with `WHATSAPP_MCP_RUN_E2E=1`.
+
+### Fixed
+
+- Bridge core hardening from the blind audit: a confirmed text send mirrors
+  with a detached 5-second context even after the HTTP request is canceled;
+  account identity accepts only canonical PN servers and never leaks an LID;
+  unsupported events and empty history conversations skip chat-name lookups;
+  failed group-name lookups no longer cache `Group <user>` as the stored name;
+  stored timestamps are bounded to the RFC3339/Python-safe UTC range; the
+  default store path is consistent from the repository root; shutdown timeout
+  bounds now strictly exceed send plus mirror persistence; the session store
+  container closes after disconnect; REST write and idle timeouts are bounded;
+  and revoked messages are refused as both reply and reaction targets with
+  `409`.
+- Python and contract hardening: page, context, and search-query bounds are
+  validated before SQLite access; blank message IDs are handled consistently;
+  `send_message` distinguishes an unregistered-route `404` from a missing reply
+  target; and reaction failures distinguish an ineligible target from an
+  unverified identity. Go and Python share one Unicode emoji validator that
+  rejects controls, unassigned code points, and disallowed format characters
+  while allowing the ZWJ and emoji-tag sequences used by real emoji.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

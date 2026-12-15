@@ -498,19 +498,21 @@ def check_reaction_send_policy() -> None:
             allow_redirects=False,
             timeout=(3, 25),
         )
-        for code, message in (
-            (404, "Message target not found"),
-            (409, "Message target identity is not verified"),
-            (403, "Bridge rejected the reaction (HTTP 403)"),
-            (502, "Bridge failed to confirm reaction (HTTP 502); delivery may be unknown"),
+        for code, message, body in (
+            (404, "Message target not found", "Message target not found\n"),
+            (409, "Message target identity is not verified", "Message target identity is not verified\n"),
+            (409, "Message target is not eligible", "Message target is not eligible\n"),
+            (403, "Bridge rejected the reaction (HTTP 403)", "Reactions are disabled\n"),
+            (502, "Bridge failed to confirm reaction (HTTP 502); delivery may be unknown", "Reaction failed\n"),
         ):
             client.post.return_value.status_code = code
+            client.post.return_value.text = body
             assert send_reaction("100@g.us", "MSG1", "\U0001F44D") == (False, message)
         client.post.side_effect = requests.Timeout("fixture")
         assert send_reaction("100@g.us", "MSG1", "\U0001F44D") == (
             False, "Bridge request failed; delivery may be unknown",
         )
-        assert client.post.call_count == 6  # One attempt each; never a retry.
+        assert client.post.call_count == 7  # One attempt each; never a retry.
 
 
 async def main(installed_python: Path | None = None) -> None:

@@ -46,6 +46,14 @@ jobs:
           uv run --locked --no-build --python 3.11 \
             python -m unittest -q test_store test_r16_contract
           uv run --locked --no-build --python 3.11 python smoke_test.py
+      - name: Run real Go/Python cross-language E2E
+        working-directory: whatsapp-bridge
+        env:
+          WHATSAPP_MCP_RUN_E2E: '1'
+        run: |
+          WHATSAPP_MCP_RUN_E2E=1 CGO_ENABLED=1 GOPROXY=off \
+            go test -mod=readonly -race -v \
+            -run TestCrossLanguageBridgePythonE2E ./...
       - name: Check the locally built Python wheel
         working-directory: whatsapp-mcp-server
         run: |

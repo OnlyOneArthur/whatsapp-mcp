@@ -1317,6 +1317,11 @@ def send_message(
 
 _REACTION_CHAT_JID = re.compile(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)")
 _REACTION_MAX_EMOJI_BYTES = 64
+_REACTION_TARGET_INELIGIBLE_MARKER = (
+    "Message target "
+    "is "
+    "not eligible"
+)
 
 
 def _valid_reaction_emoji(emoji: str) -> bool:
@@ -1375,6 +1380,9 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
     if response.status_code == 404:
         return False, "Message target not found"
     if response.status_code == 409:
+        body = getattr(response, "text", None)
+        if isinstance(body, str) and _REACTION_TARGET_INELIGIBLE_MARKER in body:
+            return False, _REACTION_TARGET_INELIGIBLE_MARKER
         return False, "Message target identity is not verified"
     if 400 <= response.status_code < 500:
         return False, f"Bridge rejected the reaction (HTTP {response.status_code})"

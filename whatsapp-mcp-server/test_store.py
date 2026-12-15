@@ -1129,15 +1129,17 @@ class ReactionSendTests(unittest.TestCase):
         )
 
     def test_target_errors_are_distinct(self):
-        for code, message in (
-            (404, "Message target not found"),
-            (409, "Message target identity is not verified"),
-            (400, "Bridge rejected the reaction (HTTP 400)"),
-            (403, "Bridge rejected the reaction (HTTP 403)"),
-            (502, "Bridge failed to confirm reaction (HTTP 502); delivery may be unknown"),
+        for code, message, body in (
+            (404, "Message target not found", "Message target not found\n"),
+            (409, "Message target identity is not verified", "Message target identity is not verified\n"),
+            (409, "Message target is not eligible", "Message target is not eligible\n"),
+            (400, "Bridge rejected the reaction (HTTP 400)", "Invalid emoji\n"),
+            (403, "Bridge rejected the reaction (HTTP 403)", "Reactions are disabled\n"),
+            (502, "Bridge failed to confirm reaction (HTTP 502); delivery may be unknown", "Reaction failed\n"),
         ):
-            with self.subTest(code=code):
+            with self.subTest(code=code, message=message):
                 self.client.post.return_value.status_code = code
+                self.client.post.return_value.text = body
                 self.assertEqual(whatsapp.send_reaction(self.CHAT, "MSG1", self.EMOJI), (False, message))
 
     def test_request_failure_never_retries(self):
