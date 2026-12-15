@@ -24,6 +24,7 @@ import (
 type crossLanguageManifest struct {
 	BaseURL             string `json:"base_url"`
 	StartupBaseURL      string `json:"startup_base_url"`
+	DisabledBaseURL     string `json:"disabled_base_url"`
 	Token               string `json:"token"`
 	DataDir             string `json:"data_dir"`
 	OwnJID              string `json:"own_jid"`
@@ -42,6 +43,9 @@ type crossLanguageManifest struct {
 	RevokedPlaceholder  string `json:"revoked_placeholder"`
 	MediaID             string `json:"media_id"`
 	MediaContent        string `json:"media_content"`
+	MediaPath           string `json:"media_path"`
+	AudioPath           string `json:"audio_path"`
+	MediaDownload       string `json:"media_download_content"`
 	LatestID            string `json:"latest_id"`
 	LatestContent       string `json:"latest_content"`
 	MissingID           string `json:"missing_id"`
@@ -125,6 +129,13 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", token)
 	t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", "1")
 	t.Setenv("WHATSAPP_MCP_ENABLE_REACTION_SEND", "1")
+	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD", "1")
+	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
+	sendDir := filepath.Join(root, "media-send")
+	if err := os.MkdirAll(sendDir, 0700); err != nil {
+		t.Fatalf("create media send dir: %v", err)
+	}
+	t.Setenv("WHATSAPP_MCP_MEDIA_SEND_DIR", sendDir)
 	t.Setenv(
 		"WHATSAPP_MCP_ALLOWED_RECIPIENTS",
 		strings.Join([]string{directChat, failureRecipient, groupChat}, ","),
@@ -146,7 +157,11 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 		}
 	}
 	seed(directTargetID, directChat, directName, directChat, directContent, base.Add(time.Second), false, "", "")
-	seed(mediaID, directChat, directName, directChat, mediaContent, base.Add(2*time.Second), false, "image", "fixture.jpg")
+	if err := store.StoreMessageWithDirectPath(t.Context(), mediaID, directChat, directName, directChat, mediaContent,
+		base.Add(2*time.Second), false, "image", "fixture.jpg", "https://mmg.whatsapp.net/media-fixture",
+		[]byte("media-key"), []byte("file-sha"), []byte("enc-sha"), 21, "/v/t62.7118-24/fixture-media"); err != nil {
+		t.Fatalf("StoreMessageWithDirectPath(%s): %v", mediaID, err)
+	}
 	seed(editedID, directChat, directName, directChat, "Before edit", base.Add(3*time.Second), false, "", "")
 	seed(revokedID, directChat, directName, directChat, revokedContent, base.Add(4*time.Second), false, "", "")
 	seed(groupTargetID, groupChat, groupName, groupAuthor, groupContent, base.Add(5*time.Second), false, "", "")
@@ -225,14 +240,75 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 		},
 	}
 
+	mediaPath, audioPath := "photo.png", "voice.ogg"
+	mediaDownload := "cross-language media fixture"
+	if err := os.WriteFile(filepath.Join(sendDir, mediaPath), pngFixture, 0600); err != nil {
+		t.Fatalf("write media fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sendDir, audioPath), append([]byte("OggS\x00"), []byte("cross-language-audio")...), 0600); err != nil {
+		t.Fatalf("write audio fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sendDir, "bad.ogg"), []byte("not ogg"), 0600); err != nil {
+		t.Fatalf("write invalid audio fixture: %v", err)
+	}
+	var sentMedia []*waProto.Message
+	var uploadKinds []whatsmeow.MediaType
+	mediaSequence := 0
+	media := &mediaService{
+		store: store, own: own,
+		download: func(_ context.Context, _ string, _, _, _ []byte, _ whatsmeow.MediaType, file *os.File) error {
+			_, err := file.Write([]byte(mediaDownload))
+			return err
+		},
+		upload: func(_ context.Context, plaintext []byte, kind whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+			captureMu.Lock()
+			uploadKinds = append(uploadKinds, kind)
+			captureMu.Unlock()
+			return whatsmeow.UploadResponse{
+				URL: "https://mmg.whatsapp.net/e2e-upload", DirectPath: "/v/t62/e2e-upload",
+				MediaKey: []byte("media-key"), FileSHA256: []byte("file-sha"), FileEncSHA256: []byte("enc-sha"),
+				FileLength: uint64(len(plaintext)),
+			}, nil
+		},
+		send: func(_ context.Context, jid types.JID, msg *waProto.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+			if jid.User == "199" {
+				return whatsmeow.SendResponse{}, errors.New("fixture media transport failure")
+			}
+			captureMu.Lock()
+			sentMedia = append(sentMedia, msg)
+			mediaSequence++
+			id := fmt.Sprintf("3EB0CROSSMEDIA%06d", mediaSequence)
+			captureMu.Unlock()
+			return whatsmeow.SendResponse{ID: types.MessageID(id), Timestamp: time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)}, nil
+		},
+	}
 	enabledMux := http.NewServeMux()
-	registerRESTRoutesWithReactions(enabledMux, sendText, reactions)
+	registerRESTRoutesWithReactions(enabledMux, sendText, reactions, media)
 	baseURL := startCrossLanguageServer(t, enabledMux)
 	startupURL := startCrossLanguageServer(t, http.NewServeMux())
+	var mediaEnvMu sync.Mutex
+	disabledMedia := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mediaEnvMu.Lock()
+		defer mediaEnvMu.Unlock()
+		for _, name := range []string{"WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD", "WHATSAPP_MCP_ENABLE_MEDIA_SEND"} {
+			previous, had := os.LookupEnv(name)
+			_ = os.Unsetenv(name)
+			defer func() {
+				if had {
+					_ = os.Setenv(name, previous)
+				}
+			}()
+		}
+		enabledMux.ServeHTTP(w, r)
+	})
+	disabledMux := http.NewServeMux()
+	disabledMux.Handle("/", disabledMedia)
+	disabledURL := startCrossLanguageServer(t, disabledMux)
 
 	manifest := crossLanguageManifest{
 		BaseURL:             baseURL,
 		StartupBaseURL:      startupURL,
+		DisabledBaseURL:     disabledURL,
 		Token:               token,
 		DataDir:             dataDir,
 		OwnJID:              ownJID,
@@ -251,6 +327,9 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 		RevokedPlaceholder:  revokedMessageContent,
 		MediaID:             mediaID,
 		MediaContent:        mediaContent,
+		MediaPath:           mediaPath,
+		AudioPath:           audioPath,
+		MediaDownload:       mediaDownload,
 		LatestID:            latestID,
 		LatestContent:       latestContent,
 		MissingID:           missingID,
@@ -313,6 +392,23 @@ func TestCrossLanguageBridgePythonE2E(t *testing.T) {
 	}
 	if !plainSeen || !quoteSeen {
 		t.Fatalf("captured text sends: plain=%v quote=%v, want both", plainSeen, quoteSeen)
+	}
+	if len(uploadKinds) != 4 || uploadKinds[0] != whatsmeow.MediaImage ||
+		uploadKinds[1] != whatsmeow.MediaAudio || uploadKinds[2] != whatsmeow.MediaImage ||
+		uploadKinds[3] != whatsmeow.MediaImage {
+		t.Fatalf("media upload kinds = %v, want [image audio image image]", uploadKinds)
+	}
+	if len(sentMedia) != 3 {
+		t.Fatalf("media send count = %d, want 3", len(sentMedia))
+	}
+	if sentMedia[0].GetImageMessage() == nil {
+		t.Fatalf("first media send is not an image")
+	}
+	if audio := sentMedia[1].GetAudioMessage(); audio == nil || !audio.GetPTT() {
+		t.Fatalf("audio media send is not a voice note: %v", audio)
+	}
+	if got := sentMedia[2].GetImageMessage().GetCaption(); got != "Cross-language media caption" {
+		t.Fatalf("captioned image media send caption = %q", got)
 	}
 
 	const (

@@ -121,6 +121,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "WHATSAPP_MCP_BRIDGE_TOKEN": "",
             "WHATSAPP_MCP_ENABLE_TEXT_SEND": "",
             "WHATSAPP_MCP_ENABLE_REACTION_SEND": "",
+            "WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD": "",
+            "WHATSAPP_MCP_ENABLE_MEDIA_SEND": "",
+            "WHATSAPP_MCP_MEDIA_SEND_DIR": "",
             "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "",
             "WHATSAPP_MCP_DATA_DIR": str(data_dir) if installed_python else "",
         },
@@ -149,10 +152,10 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "send_reaction": ({"chat_jid", "message_id", "emoji"}, {"success", "message"}),
             "send_file": ({"recipient", "media_path"}, {"success", "message"}),
             "send_audio_message": ({"recipient", "media_path"}, {"success", "message"}),
-            "download_media": ({"message_id", "chat_jid"}, {"success", "message"}),
+            "download_media": ({"message_id", "chat_jid"}, {"success", "message", "path"}),
         }
         # message_id is additive: callers that only read success/message keep working.
-        optional_outputs = {"send_message": {"message_id"}}
+        optional_outputs = {"send_message": {"message_id"}, "download_media": {"path"}}
         assert tools.keys() == snapshot.keys()
         for name, (inputs, outputs) in snapshot.items():
             tool = tools[name]
@@ -163,11 +166,13 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert set(tool.outputSchema["required"]) == outputs - optional_outputs.get(name, set()), name
             annotations = tool.annotations
             assert annotations is not None
-            writes = {"send_message", "send_reaction"}
+            writes = {"send_message", "send_reaction", "send_file", "send_audio_message", "download_media"}
             assert annotations.readOnlyHint == (name not in writes)
             assert annotations.destructiveHint is False
-            assert annotations.idempotentHint == (name != "send_message")
-            assert annotations.openWorldHint == (name in writes)
+            assert annotations.idempotentHint == (
+                name not in {"send_message", "send_file", "send_audio_message"}
+            )
+            assert annotations.openWorldHint == (name in writes or name == "download_media")
         for name, field, schema in (
             ("search_contacts", "query", {"type": "string", "maxLength": 512}),
             ("list_messages", "limit", {"type": "integer", "minimum": 1, "maximum": 50}),
@@ -289,9 +294,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         for name, arguments, message in (
             ("send_message", {"recipient": "100@g.us", "message": "Fixture"}, "Text sending is disabled"),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"}, "Reactions are disabled"),
-            ("send_file", {"recipient": "100@g.us", "media_path": "fixture.png"}, "Media is disabled"),
-            ("send_audio_message", {"recipient": "100@g.us", "media_path": "fixture.wav"}, "Media is disabled"),
-            ("download_media", {"message_id": "fixture-message", "chat_jid": "100@g.us"}, "Media is disabled"),
+            ("send_file", {"recipient": "100@g.us", "media_path": "fixture.png"}, "Media sending is disabled"),
+            ("send_audio_message", {"recipient": "100@g.us", "media_path": "fixture.wav"}, "Media sending is disabled"),
+            ("download_media", {"message_id": "fixture-message", "chat_jid": "100@g.us"}, "Media downloads are disabled"),
         ):
             denied = await session.call_tool(name, arguments)
             assert not denied.isError and len(denied.content) == 1, denied.content
@@ -303,6 +308,8 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert json.loads(denied_block.text) == status, denied.content
             if name == "send_message":
                 status = {**status, "message_id": None}
+            if name == "download_media":
+                status = {**status, "path": None}
             assert denied.structuredContent == status
         empty = await session.call_tool("list_messages", {"query": "no matching fixture"})
         assert not empty.isError and empty.content[0].type == "text"

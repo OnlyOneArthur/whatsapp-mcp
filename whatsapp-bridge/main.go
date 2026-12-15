@@ -103,6 +103,30 @@ func NewMessageStore(ctx context.Context) (*MessageStore, error) {
 	return &MessageStore{db: db}, nil
 }
 
+func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 func migrateMessages(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -115,41 +139,61 @@ func migrateMessages(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	switch version {
-	case 1:
+	case 2:
 		return nil
+	case 1:
+		hasDirectPath, err := tableHasColumn(ctx, tx, "messages", "direct_path")
+		if err != nil {
+			return err
+		}
+		if !hasDirectPath {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN direct_path TEXT`); err != nil {
+				return err
+			}
+		}
 	case 0:
 		// Adopt the existing schema without rewriting its rows.
+		if _, err := tx.ExecContext(ctx, `
+			CREATE TABLE IF NOT EXISTS chats (
+				jid TEXT PRIMARY KEY,
+				name TEXT,
+				last_message_time TIMESTAMP
+			);
+
+			CREATE TABLE IF NOT EXISTS messages (
+				id TEXT,
+				chat_jid TEXT,
+				sender TEXT,
+				content TEXT,
+				timestamp TIMESTAMP,
+				is_from_me BOOLEAN,
+				media_type TEXT,
+				filename TEXT,
+				url TEXT,
+				media_key BLOB,
+				file_sha256 BLOB,
+				file_enc_sha256 BLOB,
+				file_length INTEGER,
+				direct_path TEXT,
+				PRIMARY KEY (id, chat_jid),
+				FOREIGN KEY (chat_jid) REFERENCES chats(jid)
+			);
+		`); err != nil {
+			return err
+		}
+		hasDirectPath, err := tableHasColumn(ctx, tx, "messages", "direct_path")
+		if err != nil {
+			return err
+		}
+		if !hasDirectPath {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN direct_path TEXT`); err != nil {
+				return err
+			}
+		}
 	default:
 		return fmt.Errorf("unsupported message schema version %d", version)
 	}
-	if _, err := tx.ExecContext(ctx, `
-		CREATE TABLE IF NOT EXISTS chats (
-			jid TEXT PRIMARY KEY,
-			name TEXT,
-			last_message_time TIMESTAMP
-		);
-		
-		CREATE TABLE IF NOT EXISTS messages (
-			id TEXT,
-			chat_jid TEXT,
-			sender TEXT,
-			content TEXT,
-			timestamp TIMESTAMP,
-			is_from_me BOOLEAN,
-			media_type TEXT,
-			filename TEXT,
-			url TEXT,
-			media_key BLOB,
-			file_sha256 BLOB,
-			file_enc_sha256 BLOB,
-			file_length INTEGER,
-			PRIMARY KEY (id, chat_jid),
-			FOREIGN KEY (chat_jid) REFERENCES chats(jid)
-		);
-	`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 2"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -163,6 +207,13 @@ func (store *MessageStore) Close() error {
 // StoreMessage inserts a new message and advances its chat summary atomically.
 func (store *MessageStore) StoreMessage(ctx context.Context, id, chatJID, chatName, sender, content string, timestamp time.Time, isFromMe bool,
 	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
+	return store.StoreMessageWithDirectPath(ctx, id, chatJID, chatName, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, "")
+}
+
+// StoreMessageWithDirectPath inserts one message row including its evidential
+// media direct path, which is required for safe opt-in media downloads.
+func (store *MessageStore) StoreMessageWithDirectPath(ctx context.Context, id, chatJID, chatName, sender, content string, timestamp time.Time, isFromMe bool,
+	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64, directPath string) error {
 	if id == "" || chatJID == "" || timestamp.IsZero() || (content == "" && mediaType == "") {
 		return nil
 	}
@@ -182,10 +233,10 @@ func (store *MessageStore) StoreMessage(ctx context.Context, id, chatJID, chatNa
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO messages
-		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, direct_path)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO NOTHING`,
-		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength)
+		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, directPath)
 	if err != nil {
 		return err
 	}
@@ -261,6 +312,7 @@ type SendMessageRequest struct {
 	Recipient        string `json:"recipient"`
 	Message          string `json:"message"`
 	MediaPath        string `json:"media_path,omitempty"`
+	MediaType        string `json:"media_type,omitempty"`
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 }
 
@@ -333,28 +385,28 @@ func deliverTextMessage(ctx context.Context, send sendMessageFunc, messageStore 
 }
 
 // Extract media info from a message
-func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, url string, mediaKey []byte, fileSHA256 []byte, fileEncSHA256 []byte, fileLength uint64) {
+func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, url string, mediaKey []byte, fileSHA256 []byte, fileEncSHA256 []byte, fileLength uint64, directPath string) {
 	msg = unwrapDocumentWithCaption(msg)
 	if msg == nil {
-		return "", "", "", nil, nil, nil, 0
+		return "", "", "", nil, nil, nil, 0, ""
 	}
 
 	// Check for image message
 	if img := msg.GetImageMessage(); img != nil {
 		return "image", "image_" + time.Now().Format("20060102_150405") + ".jpg",
-			img.GetURL(), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
+			img.GetURL(), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength(), img.GetDirectPath()
 	}
 
 	// Check for video message
 	if vid := msg.GetVideoMessage(); vid != nil {
 		return "video", "video_" + time.Now().Format("20060102_150405") + ".mp4",
-			vid.GetURL(), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
+			vid.GetURL(), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength(), vid.GetDirectPath()
 	}
 
 	// Check for audio message
 	if aud := msg.GetAudioMessage(); aud != nil {
 		return "audio", "audio_" + time.Now().Format("20060102_150405") + ".ogg",
-			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
+			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength(), aud.GetDirectPath()
 	}
 
 	// Check for document message
@@ -364,10 +416,10 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 			filename = "document_" + time.Now().Format("20060102_150405")
 		}
 		return "document", filename,
-			doc.GetURL(), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
+			doc.GetURL(), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength(), doc.GetDirectPath()
 	}
 
-	return "", "", "", nil, nil, nil, 0
+	return "", "", "", nil, nil, nil, 0, ""
 }
 
 // Handle regular incoming messages with media support
@@ -389,7 +441,7 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 	content := extractTextContent(msg.Message)
 
 	// Extract media info
-	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg.Message)
+	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, directPath := extractMediaInfo(msg.Message)
 
 	// Skip if there's no content and no media before resolving chat names, so
 	// unsupported events never trigger a GetGroupInfo lookup.
@@ -402,7 +454,7 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
 
 	// Store message in database
-	err := messageStore.StoreMessage(
+	err := messageStore.StoreMessageWithDirectPath(
 		ctx,
 		msg.Info.ID,
 		chatJID,
@@ -418,6 +470,7 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 		fileSHA256,
 		fileEncSHA256,
 		fileLength,
+		directPath,
 	)
 
 	if err != nil {
@@ -463,7 +516,11 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 
 // registerRESTRoutesWithReactions registers the loopback surface. Reactions
 // need an explicit transport, so a nil service leaves /api/react closed.
-func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService) {
+func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, mediaServices ...*mediaService) {
+	var media *mediaService
+	if len(mediaServices) > 0 {
+		media = mediaServices[0]
+	}
 	token := os.Getenv("WHATSAPP_MCP_BRIDGE_TOKEN")
 	_, tokenErr := hex.DecodeString(token)
 	auth := []byte("Bearer " + token)
@@ -493,10 +550,6 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		}
 	}
 	mux.HandleFunc("/api/send", protect(func(w http.ResponseWriter, r *http.Request) {
-		if !enabled {
-			http.Error(w, "Text sending is disabled", http.StatusForbidden)
-			return
-		}
 		var req SendMessageRequest
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		decoder.DisallowUnknownFields()
@@ -519,7 +572,36 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			return
 		}
 		if req.MediaPath != "" {
-			http.Error(w, "Media is disabled", http.StatusForbidden)
+			if media == nil {
+				http.Error(w, "Media sending is disabled", http.StatusForbidden)
+				return
+			}
+			if _, err := mediaSendEnabled(); err != nil {
+				http.Error(w, "Media sending is disabled", http.StatusForbidden)
+				return
+			}
+			if !allowed[req.Recipient] {
+				http.Error(w, "Recipient is not allowed", http.StatusForbidden)
+				return
+			}
+			if req.ReplyToMessageID != "" {
+				http.Error(w, "Quoted replies are not supported for media sends", http.StatusBadRequest)
+				return
+			}
+			if _, err := types.ParseJID(req.Recipient); err != nil {
+				http.Error(w, "Invalid recipient JID", http.StatusBadRequest)
+				return
+			}
+			response, status := media.sendMedia(r.Context(), mediaSendInput{
+				Recipient: req.Recipient, Message: req.Message, MediaPath: req.MediaPath, MediaType: req.MediaType,
+			})
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(response)
+			return
+		}
+		if !enabled {
+			http.Error(w, "Text sending is disabled", http.StatusForbidden)
 			return
 		}
 		if !allowed[req.Recipient] {
@@ -618,9 +700,40 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		}
 		json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
 	}))
-	mux.HandleFunc("/api/download", protect(func(w http.ResponseWriter, _ *http.Request) {
-		// ponytail: keep media off until filesystem and transfer checks are verified.
-		http.Error(w, "Media is disabled", http.StatusForbidden)
+	mux.HandleFunc("/api/download", protect(func(w http.ResponseWriter, r *http.Request) {
+		if media == nil || os.Getenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") != "1" {
+			http.Error(w, "Media downloads are disabled", http.StatusForbidden)
+			return
+		}
+		var req DownloadMediaRequest
+		if err := decodeBoundedJSON(w, r, &req); err != nil {
+			var oversized *http.MaxBytesError
+			if errors.As(err, &oversized) {
+				http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
+			} else {
+				http.Error(w, "Invalid request format", http.StatusBadRequest)
+			}
+			return
+		}
+		chat, err := types.ParseJID(req.ChatJID)
+		if err != nil || chat.String() != req.ChatJID {
+			http.Error(w, "Invalid chat JID", http.StatusBadRequest)
+			return
+		}
+		if req.MessageID == "" || len(req.MessageID) > 128 {
+			http.Error(w, "Message id is required", http.StatusBadRequest)
+			return
+		}
+		if !allowed[req.ChatJID] {
+			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		response, status := media.downloadMedia(ctx, req)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(response)
 	}))
 }
 
@@ -710,6 +823,7 @@ func main() {
 	// reconnect would otherwise run in the background while startup also
 	// retries, and its terminal-event handling is ours to emit (R08).
 	client.InitialAutoReconnect = false
+	configureMediaHTTPClient(client)
 
 	messageStore, err := NewMessageStore(ctx)
 	if err != nil {
@@ -845,7 +959,7 @@ func main() {
 		}
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
 		return ok, message, messageID, nil
-	}, reactionServiceFor(client, messageStore, lifecycle))
+	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
 }
@@ -966,7 +1080,7 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 				continue
 			}
 			content := extractTextContent(msg.GetMessage())
-			mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg.GetMessage())
+			mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, directPath := extractMediaInfo(msg.GetMessage())
 			if content == "" && mediaType == "" {
 				continue
 			}
@@ -975,8 +1089,8 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 				nameResolved = true
 			}
 			sender := authorFromHistoryMessage(jid, msg, own.Own(jid))
-			if err := messageStore.StoreMessage(ctx, key.GetID(), chatJID, name, sender, content,
-				time.Unix(int64(ts), 0), key.GetFromMe(), mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength); err != nil {
+			if err := messageStore.StoreMessageWithDirectPath(ctx, key.GetID(), chatJID, name, sender, content,
+				time.Unix(int64(ts), 0), key.GetFromMe(), mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, directPath); err != nil {
 				logger.Warnf("Failed to store history message")
 			} else {
 				syncedCount++

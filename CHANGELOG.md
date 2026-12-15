@@ -6,6 +6,32 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+### Added
+
+- Opt-in R09 media support. The app store schema moves to version 2 with an
+  authoritative `direct_path` column while preserving legacy rows. The Go
+  bridge gains authenticated, loopback-only media download and staged media send
+  routes with explicit enable flags, exact recipient policy, rooted filesystem
+  access, 16 MiB send and 25 MiB download caps, CDN host restrictions, MIME and
+  audio framing checks, and a bounded private per-message cache. The Python MCP
+  server exposes `download_media`, `send_file`, and `send_audio_message` with
+  matching opt-in gates, validation, status mappings, and structured results.
+- Go and Python unit coverage for schema migration, direct-path persistence,
+  media containment, symlinks, traversal, MIME/audio rejection, cache isolation,
+  host allowlists, redirects, and HTTP status mappings, plus media round-trips in
+  the real Go/Python cross-language E2E suite.
+
+### Changed
+
+- Media tools now advertise their real enabled/disabling behavior instead of
+  permanently reporting `Media is disabled`; all media remains off by default.
+- `download_media` is no longer advertised as read-only because it creates cache
+  files; it remains idempotent and open-world. Media sends now reject quoted
+  replies instead of ignoring them, download requests use a 25-second bridge
+  deadline, and media URL validation parses the URL before matching the CDN
+  allowlist so credentials, query-string tricks, and custom ports cannot bypass
+  it.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added

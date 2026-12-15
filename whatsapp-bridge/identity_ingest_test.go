@@ -263,8 +263,8 @@ func TestIngestLegacyMixedRowsPreserved(t *testing.T) {
 		t.Fatalf("schema changed:\nbefore %s\nafter  %s", schemaBefore, after)
 	}
 	var version, chats, messages int
-	if err := messageStore.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
-		t.Fatalf("schema version = %d, err = %v, want 1", version, err)
+	if err := messageStore.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Fatalf("schema version = %d, err = %v, want 2", version, err)
 	}
 	if err := messageStore.db.QueryRow("SELECT (SELECT count(*) FROM chats), (SELECT count(*) FROM messages)").Scan(&chats, &messages); err != nil {
 		t.Fatal(err)

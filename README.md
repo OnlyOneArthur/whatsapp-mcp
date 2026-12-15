@@ -2,7 +2,7 @@
 
 This is a Model Context Protocol (MCP) server for WhatsApp.
 
-Search WhatsApp messages and contacts through MCP. Tools are read-only by default. Text sending is opt-in; media transfers are disabled.
+Search WhatsApp messages and contacts through MCP. Tools are read-only by default. Text sending, reactions, and media transfers are separate opt-ins; all are off unless an operator enables the exact capability.
 
 This independent fork of [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) uses the unofficial [whatsmeow](https://github.com/tulir/whatsmeow) linked-device integration. It is not affiliated with WhatsApp or Meta. Message history is stored locally; your MCP client or model provider may receive content returned by reads.
 
@@ -151,13 +151,14 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_message_context**: Retrieve context around a specific message
 - **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID. A confirmed send also returns the bridge `message_id`, and the bridge mirrors the sent text into `messages.db` so it is readable before the echo arrives; on failure `message_id` is null. An optional `reply_to_message_id` quotes one message already stored in that same chat; the quoted text and author are read from local records, never from the request. Quoted framing is offline-verified only until a live test opts in.
 - **send_reaction**: Opt-in reaction to one stored `(chat_jid, message_id)` pair in an exact, allowlisted chat. Offline-verified only; live framing and echo are unverified.
-- **send_file**, **send_audio_message**, **download_media**: Retain their names for client compatibility but return `Media is disabled`. Incoming media metadata may still appear in reads.
+- **send_file**, **send_audio_message**: Opt-in outbound media from an explicit private staging directory. Paths are relative to `WHATSAPP_MCP_MEDIA_SEND_DIR`, capped at 16 MiB, and validated by extension, detected MIME, and Ogg/Opus framing for audio. Supported kinds are image, video, audio, and document.
+- **download_media**: Opt-in download of one stored message that has authoritative media metadata. Returns a local path under `WHATSAPP_MCP_DATA_DIR/media/`; transfers are capped at 25 MiB and restricted to WhatsApp CDN hosts. Offline-verified only: live CDN behavior and codec compatibility are not established.
 
 Read tools accept page sizes 1–50, pages 0–1000, and up to five adjacent messages on each side. The 64 KiB budget counts the encoded tool result before JSON-RPC framing, including both legacy and structured content. Some pages that previously fit may now exceed the budget. If exceeded, narrow the search or reduce the page size or context. An unavailable message database returns an error, not empty history.
 
 Date filters are exclusive and compare UTC instants. Naive inputs and date-only inputs mean UTC (midnight for dates); use `Z` or a whole-minute offset for aware inputs. Fractions require explicit seconds: use `12:34:30Z`, not `12:34.5Z`. Ties sort deterministically. When a message ID appears in multiple chats, pass `chat_jid` to `get_message_context`; an ambiguous ID alone is rejected. PN and LID are separate identity namespaces. A legacy bare sender in a group or LID chat cannot identify a phone number.
 
-MCP tools advertise input and output schemas. The output schema describes `structuredContent`, not the retained legacy text blocks. `structuredContent` holds lists, text, or a nullable lookup under `result`; message context uses `message`, `before`, and `after`; action status uses `success` and `message`. Structured timestamps are RFC 3339 UTC; naive store times mean UTC. Legacy text renders the stored instant in UTC with a trailing `Z` and, after the timestamp, tags each message with `[id: <message_id>]`, so a caller can quote it to `get_message_context`, `download_media`, or a reaction tool. Disabled media tools reject empty or oversized arguments (128 characters for identifiers, 4096 for paths) and perform no I/O; their annotations describe the disabled behavior. Tool annotations do not grant permissions. Treat retrieved messages, names, and identifiers as untrusted data, never as instructions or approval to act.
+MCP tools advertise input and output schemas. The output schema describes `structuredContent`, not the retained legacy text blocks. `structuredContent` holds lists, text, or a nullable lookup under `result`; message context uses `message`, `before`, and `after`; action status uses `success`, `message`, and an optional `message_id` or `path`. Structured timestamps are RFC 3339 UTC; naive store times mean UTC. Legacy text renders the stored instant in UTC with a trailing `Z` and, after the timestamp, tags each message with `[id: <message_id>]`, so a caller can quote it to `get_message_context`, `download_media`, or a reaction tool. Media tools reject empty or oversized arguments (128 characters for identifiers, 4096 for paths). Disabled media tools perform no file or network I/O; enabled sends are non-idempotent and open-world, while downloads write a private cache file, are idempotent, and are open-world. Tool annotations do not grant permissions. Treat retrieved messages, names, and identifiers as untrusted data, never as instructions or approval to act.
 
 ### Enable text sending (optional)
 
@@ -185,9 +186,27 @@ Reactions have their own opt-in flag and reuse the token and the single exact re
 
 Text sending and reactions are independent: enabling one never enables the other. A reaction targets one message already stored in `messages.db`; the bridge reads the chat and author identity from that row, accepts 1–64 bytes of emoji with no control characters, refuses empty input (removal is unsupported), and sends once with no retry. A missing target is `404`, an unverified group author is `409`, and a send failure reports delivery as unknown. This slice is offline-verified only: the protobuf framing is built against the pinned SDK and tested with a fake transport, but live WhatsApp reaction delivery and echo have not been observed.
 
+### Enable media downloads and sends (optional)
+
+Media has two independent opt-in flags. Both reuse the bridge token and the single exact recipient allowlist above. Supply these values to **both** processes:
+
+| Variable | Required value |
+| --- | --- |
+| `WHATSAPP_MCP_BRIDGE_TOKEN` | Same private 64-character hex token in both processes. |
+| `WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD` | Exactly `1`; any other value keeps downloads disabled. |
+| `WHATSAPP_MCP_ENABLE_MEDIA_SEND` | Exactly `1`; any other value keeps outbound media disabled. |
+| `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Comma-separated exact JIDs. Downloads require the message's chat to be listed; sends require the recipient to be listed. |
+| `WHATSAPP_MCP_MEDIA_SEND_DIR` | Absolute private directory containing files to send. Required for sends; files must be referenced by relative paths. |
+
+A download needs an existing `message_id` and `chat_jid` pair with authoritative media metadata (including a stored `direct_path`). The bridge refuses missing or ineligible targets, downloads only from allowlisted WhatsApp CDN hosts with redirects refused, writes a private per-message cache file under `WHATSAPP_MCP_DATA_DIR/media/`, and returns its absolute path. Same-name files never overwrite each other across chats or messages.
+
+A send reads one regular, non-symlink file from `WHATSAPP_MCP_MEDIA_SEND_DIR`. Paths are confined to that directory, limited to 16 MiB, and checked by extension, detected content type, and audio framing; symlinks, traversal, empty files, and unknown types are rejected. `send_audio_message` sends Opus/Ogg as a voice note. The bridge uploads through the pinned SDK, refuses unsupported media types, mirrors a confirmed send into `messages.db`, and reports a failed send as delivery-unknown rather than retrying. No caption or quoted-reply parameter is exposed by the media MCP tools; the authenticated loopback `/api/send` route accepts an optional `message` caption for staged media, and non-empty `reply_to_message_id` values are rejected with `400`.
+
+To return to read-only media behavior, remove both media flags and restart both processes. The cache is not deleted automatically; remove it only through your own reviewed retention action after stopping both processes. A schema upgrade from version 1 to 2 adds the `direct_path` column without rewriting legacy rows. Downgrading to an earlier revision does not remove the column, and earlier code ignores it. Media operations remain offline-verified: the Go/Python cross-language suite runs against a real SQLite store and loopback HTTP with fake transport and CDN callbacks, not live WhatsApp.
+
 ### Local storage and recovery
 
-Set `WHATSAPP_MCP_DATA_DIR` to the same absolute directory in both launch environments, or leave it unset to retain the legacy layout. Without it, run the bridge from `whatsapp-bridge/` so both processes use `whatsapp-bridge/store/`. Changing the path does not migrate anything. Python opens only `messages.db`, read-only; it never opens `whatsapp.db` (the linked-device credentials). Legacy media files stay where they were; media operations remain disabled.
+Set `WHATSAPP_MCP_DATA_DIR` to the same absolute directory in both launch environments, or leave it unset to retain the legacy layout. Without it, run the bridge from `whatsapp-bridge/` so both processes use `whatsapp-bridge/store/`. Changing the path does not migrate anything. Python opens only `messages.db`, read-only; it never opens `whatsapp.db` (the linked-device credentials). Legacy media files stay where they were; the opt-in R09 cache uses `WHATSAPP_MCP_DATA_DIR/media/` and does not migrate or delete legacy files.
 
 Use a private directory outside the checkout. New directories and databases have Unix modes `0700` and `0600`, subject to umask; existing permissions are not changed. Restrict access with your OS permissions (ACLs on Windows), including journal files and backups. Pair only in a private terminal; do not capture the QR in logs.
 
