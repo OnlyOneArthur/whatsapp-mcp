@@ -294,6 +294,12 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             ),
             (False, "Message target is not eligible", None),
         )
+        self.assertEqual(
+            whatsapp.download_media(
+                manifest["media_id"], "999@s.whatsapp.net"
+            ),
+            (False, "Recipient is not allowed", None),
+        )
 
         self.assertEqual(
             whatsapp.send_file(manifest["direct_chat"], manifest["media_path"]),
@@ -374,10 +380,27 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
                 allow_redirects=False,
                 timeout=(3, 25),
             )
+            quoted_media = session.post(
+                f"{manifest['base_url']}/send",
+                json={
+                    "recipient": manifest["direct_chat"],
+                    "message": "Quoted media probe",
+                    "media_path": manifest["media_path"],
+                    "reply_to_message_id": manifest["direct_target_id"],
+                },
+                headers=headers,
+                allow_redirects=False,
+                timeout=(3, 25),
+            )
         self.assertEqual(traversal.status_code, 400)
         self.assertIn("Invalid media path", traversal.text)
         self.assertEqual(wrong_kind.status_code, 400)
         self.assertIn("Invalid media type", wrong_kind.text)
+        self.assertEqual(quoted_media.status_code, 400)
+        self.assertIn(
+            "Quoted replies are not supported for media sends",
+            quoted_media.text,
+        )
 
         with patch.dict(
             os.environ,
@@ -422,10 +445,23 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
                     allow_redirects=False,
                     timeout=(3, 25),
                 )
+                disallowed_media_send = session.post(
+                    f"{manifest['disabled_base_url']}/send",
+                    json={
+                        "recipient": "999@s.whatsapp.net",
+                        "message": "Media probe",
+                        "media_path": manifest["media_path"],
+                    },
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=(3, 25),
+                )
             self.assertEqual(download.status_code, 403)
             self.assertIn("Media downloads are disabled", download.text)
             self.assertEqual(media_send.status_code, 403)
             self.assertIn("Media sending is disabled", media_send.text)
+            self.assertEqual(disallowed_media_send.status_code, 403)
+            self.assertIn("Media sending is disabled", disallowed_media_send.text)
 
 
 if __name__ == "__main__":

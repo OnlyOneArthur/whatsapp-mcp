@@ -201,6 +201,28 @@ func TestMediaDirectPathValidation(t *testing.T) {
 	}
 }
 
+func TestValidateMediaURLRejectsSSRFBypasses(t *testing.T) {
+	for _, rawURL := range []string{
+		"https://evil.com?@mmg.whatsapp.net/x",
+		"https://user@mmg.whatsapp.net/x",
+		"https://mmg.whatsapp.net:8443/x",
+		"http://mmg.whatsapp.net/x",
+	} {
+		if err := validateMediaURL(rawURL); err == nil {
+			t.Errorf("accepted bypass URL %q", rawURL)
+		}
+	}
+	for _, rawURL := range []string{
+		"https://mmg.whatsapp.net/x",
+		"https://mmg.whatsapp.net:443/x",
+		"https://media-sg1.cdn.whatsapp.net/x",
+	} {
+		if err := validateMediaURL(rawURL); err != nil {
+			t.Errorf("rejected valid URL %q: %v", rawURL, err)
+		}
+	}
+}
+
 func TestMediaSendPolicy(t *testing.T) {
 	store := mediaFixtureStore(t)
 	sendDir := t.TempDir()
@@ -219,8 +241,12 @@ func TestMediaSendPolicy(t *testing.T) {
 		return nil
 	}
 	res := postMediaJSON(t, mux, "/api/send", `{"recipient":"`+mediaChat+`","media_path":"photo.png"}`)
-	if res.Code != http.StatusForbidden || uploadCalls != 0 {
+	if res.Code != http.StatusForbidden || uploadCalls != 0 || !strings.Contains(res.Body.String(), "Media sending is disabled") {
 		t.Fatalf("disabled media send = %d uploads=%d %q", res.Code, uploadCalls, res.Body.String())
+	}
+	res = postMediaJSON(t, mux, "/api/send", `{"recipient":"999@s.whatsapp.net","media_path":"photo.png"}`)
+	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "Media sending is disabled") {
+		t.Fatalf("disabled media send to disallowed recipient = %d %q", res.Code, res.Body.String())
 	}
 
 	t.Setenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND", "1")
@@ -230,6 +256,14 @@ func TestMediaSendPolicy(t *testing.T) {
 	// The send path never uses the download callback.
 	if downloadCalls != 0 {
 		t.Fatal("download callback ran during send")
+	}
+	res = postMediaJSON(t, mux, "/api/send", `{"recipient":"999@s.whatsapp.net","media_path":"photo.png"}`)
+	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "Recipient is not allowed") {
+		t.Fatalf("enabled media send to disallowed recipient = %d %q", res.Code, res.Body.String())
+	}
+	res = postMediaJSON(t, mux, "/api/send", `{"recipient":"`+mediaChat+`","media_path":"photo.png","reply_to_message_id":"MEDIA-1"}`)
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "Quoted replies are not supported for media sends") {
+		t.Fatalf("quoted media send = %d %q", res.Code, res.Body.String())
 	}
 	for _, tc := range []struct {
 		name, path, mediaType string

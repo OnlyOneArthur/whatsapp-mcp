@@ -25,6 +25,12 @@ WhatsApp or Meta.
 
 - Media tools now advertise their real enabled/disabling behavior instead of
   permanently reporting `Media is disabled`; all media remains off by default.
+- `download_media` is no longer advertised as read-only because it creates cache
+  files; it remains idempotent and open-world. Media sends now reject quoted
+  replies instead of ignoring them, download requests use a 25-second bridge
+  deadline, and media URL validation parses the URL before matching the CDN
+  allowlist so credentials, query-string tricks, and custom ports cannot bypass
+  it.
 
 ## [0.1.1] - 2026-12-15
 

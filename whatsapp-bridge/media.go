@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -156,25 +157,17 @@ var allowedMediaCDNHost = func(host string) bool {
 }
 
 func validateMediaURL(rawURL string) error {
-	if rawURL == "" {
-		return errors.New("empty media URL")
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return errors.New("invalid media URL")
 	}
-	if !strings.HasPrefix(strings.ToLower(rawURL), "https://") {
-		return errors.New("media URL must use HTTPS")
+	if !strings.EqualFold(parsed.Scheme, "https") || parsed.Opaque != "" || parsed.User != nil {
+		return errors.New("media URL must use HTTPS without credentials")
 	}
-	rest := rawURL[len("https://"):]
-	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-		rest = rest[:slash]
+	if port := parsed.Port(); port != "" && port != "443" {
+		return errors.New("media URL must use the default HTTPS port")
 	}
-	host := rest
-	if at := strings.LastIndexByte(host, '@'); at >= 0 {
-		host = host[at+1:]
-	}
-	if colon := strings.LastIndexByte(host, ':'); colon >= 0 {
-		// IPv6 literals and custom ports are never valid media CDN hosts.
-		host = host[:colon]
-	}
-	if !allowedMediaCDNHost(host) {
+	if !allowedMediaCDNHost(parsed.Hostname()) {
 		return errors.New("media host is not allowed")
 	}
 	return nil

@@ -43,7 +43,7 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotent
 TEXT_SEND = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
 REACTION_SEND = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 MEDIA_SEND = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
-MEDIA_DOWNLOAD = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+MEDIA_DOWNLOAD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 PageSize = Annotated[int, Field(strict=True, ge=1, le=50)]
 Page = Annotated[int, Field(strict=True, ge=0, le=1000)]
 ContextSize = Annotated[int, Field(strict=True, ge=0, le=5)]

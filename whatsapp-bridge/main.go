@@ -572,20 +572,24 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			return
 		}
 		if req.MediaPath != "" {
+			if media == nil {
+				http.Error(w, "Media sending is disabled", http.StatusForbidden)
+				return
+			}
+			if _, err := mediaSendEnabled(); err != nil {
+				http.Error(w, "Media sending is disabled", http.StatusForbidden)
+				return
+			}
 			if !allowed[req.Recipient] {
 				http.Error(w, "Recipient is not allowed", http.StatusForbidden)
 				return
 			}
-			if req.ReplyToMessageID != "" && !validReplyToken(req.ReplyToMessageID) {
-				http.Error(w, "Invalid reply target", http.StatusBadRequest)
+			if req.ReplyToMessageID != "" {
+				http.Error(w, "Quoted replies are not supported for media sends", http.StatusBadRequest)
 				return
 			}
 			if _, err := types.ParseJID(req.Recipient); err != nil {
 				http.Error(w, "Invalid recipient JID", http.StatusBadRequest)
-				return
-			}
-			if media == nil {
-				http.Error(w, "Media sending is disabled", http.StatusForbidden)
 				return
 			}
 			response, status := media.sendMedia(r.Context(), mediaSendInput{
@@ -724,7 +728,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		response, status := media.downloadMedia(ctx, req)
 		w.Header().Set("Content-Type", "application/json")

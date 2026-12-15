@@ -166,7 +166,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert set(tool.outputSchema["required"]) == outputs - optional_outputs.get(name, set()), name
             annotations = tool.annotations
             assert annotations is not None
-            writes = {"send_message", "send_reaction", "send_file", "send_audio_message"}
+            writes = {"send_message", "send_reaction", "send_file", "send_audio_message", "download_media"}
             assert annotations.readOnlyHint == (name not in writes)
             assert annotations.destructiveHint is False
             assert annotations.idempotentHint == (
