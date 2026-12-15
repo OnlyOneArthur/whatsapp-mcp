@@ -125,7 +125,7 @@ This application consists of two main components:
 
 2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
 
-The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`) require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
+The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`, `/api/edit`, `/api/revoke`, `/api/mark-read`) require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
 
 ### Data Storage
 
@@ -151,6 +151,9 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_message_context**: Retrieve context around a specific message
 - **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID. A confirmed send also returns the bridge `message_id`, and the bridge mirrors the sent text into `messages.db` so it is readable before the echo arrives; on failure `message_id` is null. An optional `reply_to_message_id` quotes one message already stored in that same chat; the quoted text and author are read from local records, never from the request. Quoted framing is offline-verified only until a live test opts in.
 - **send_reaction**: Opt-in reaction to one stored `(chat_jid, message_id)` pair in an exact, allowlisted chat. Offline-verified only; live framing and echo are unverified.
+- **edit_message**: Opt-in edit of one outbound stored text message in an exact, allowlisted chat. Updates the local row after the bridge confirms the edit. Offline-verified only; live delivery, echo, and client rendering are unverified.
+- **revoke_message**: Opt-in destructive revoke of one outbound stored message. Only the first revoke is sent; a second call returns `Message is already revoked` and sends nothing. The local row becomes `[Message deleted]` only after confirmation, and the original content is not preserved. Offline-verified only; live delivery and echo are unverified.
+- **mark_read**: Opt-in read receipt for 1–50 stored inbound messages from one sender in one exact, allowlisted chat. Group receipts are batched per author. Returns `Messages marked read`; no row is rewritten. Offline-verified only; live sender-visible read state is unverified.
 - **send_file**, **send_audio_message**, **download_media**: Retain their names for client compatibility but return `Media is disabled`. Incoming media metadata may still appear in reads.
 
 Read tools accept page sizes 1–50, pages 0–1000, and up to five adjacent messages on each side. The 64 KiB budget counts the encoded tool result before JSON-RPC framing, including both legacy and structured content. Some pages that previously fit may now exceed the budget. If exceeded, narrow the search or reduce the page size or context. An unavailable message database returns an error, not empty history.
@@ -184,6 +187,22 @@ Reactions have their own opt-in flag and reuse the token and the single exact re
 | `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Comma-separated exact JIDs. There is no second, broader reaction list. |
 
 Text sending and reactions are independent: enabling one never enables the other. A reaction targets one message already stored in `messages.db`; the bridge reads the chat and author identity from that row, accepts 1–64 bytes of emoji with no control characters, refuses empty input (removal is unsupported), and sends once with no retry. A missing target is `404`, an unverified group author is `409`, and a send failure reports delivery as unknown. This slice is offline-verified only: the protobuf framing is built against the pinned SDK and tested with a fake transport, but live WhatsApp reaction delivery and echo have not been observed.
+
+### Enable outbound edits, revokes, and read receipts (optional)
+
+Edits, revokes, and read receipts each have their own opt-in flag and reuse the bridge token and exact recipient list above. Supply the relevant values to **both** the bridge and the MCP subprocess:
+
+| Variable | Required value |
+| --- | --- |
+| `WHATSAPP_MCP_BRIDGE_TOKEN` | Same private 64-character hex token in both processes. |
+| `WHATSAPP_MCP_ENABLE_MESSAGE_EDIT` | Exactly `1`; absent or any other value keeps edits disabled. |
+| `WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE` | Exactly `1`; absent or any other value keeps revokes disabled. |
+| `WHATSAPP_MCP_ENABLE_MARK_READ` | Exactly `1`; absent or any other value keeps read receipts disabled. |
+| `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | Comma-separated exact JIDs. There is no second action list. |
+
+Text sending, reactions, edits, revokes, and read receipts are independent: enabling one never enables another. Each action targets a row already stored in `messages.db` and never accepts message text, author, or chat identity from the request path. Edits accept 1–4096 bytes of UTF-8 text; revokes accept no text; read receipts accept 1–50 message IDs from one sender in one chat. A missing or cross-chat target is `404`; an ineligible target (inbound message, unresolved or non-canonical author, media without text, non-emoji edit target, already revoked message, or outbound/sender-less read target) is `409`. Edits and revokes are single-attempt with no retry, and the local mirror changes only after the bridge confirms. Revokes are one-way: the original text is not retained, and a second revoke is refused locally. Read receipts do not rewrite rows.
+
+These actions are offline-verified only: framing is built against the pinned SDK and tested with a fake transport, but live delivery, echo, and client rendering have not been observed. Confirm the action in a real client before relying on it.
 
 ### Local storage and recovery
 

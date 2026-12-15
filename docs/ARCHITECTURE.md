@@ -24,13 +24,13 @@ WhatsApp linked-device service
 
 | Component | Responsibility and contract today |
 | --- | --- |
-| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/download` denies all requests after authentication. |
+| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react`, `/api/edit`, `/api/revoke`, `/api/mark-read` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/edit`, `/api/revoke` and `/api/mark-read` each require a separate opt-in and reuse the same token and exact recipient list; `/api/download` denies all requests after authentication. |
 | WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
 | App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, and media metadata. `PRAGMA user_version = 1` marks the existing layout without rewriting legacy rows. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched. |
 | [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media tools deny without accessing files, FFmpeg, or HTTP. |
 | MCP client | Owns stdio subprocess lifecycle and user-facing confirmation UX. Model instructions and client hints do not constitute authorization at the server. |
 
-Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
+Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `edit_message`, `revoke_message`, `mark_read`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
 
 ## Inbound edits and revokes
 
@@ -58,6 +58,33 @@ reply sends one `ExtendedTextMessage` with `StanzaID` set to the stored id,
 bytes on a rune boundary) as `QuotedMessage.Conversation`. The send stays
 single-attempt with no retry, and a refusal or SDK failure happens before any
 WhatsApp I/O. Client rendering of the quoted block is offline-verified only.
+
+## Outbound edits, revokes and read receipts (R13)
+
+`POST /api/edit`, `POST /api/revoke` and `POST /api/mark-read` are separate
+opt-ins on top of the bridge token and exact recipient list; enabling one
+never enables another. Each request names one stored `(chat_jid, message_id)`
+target, and the bridge reads text, direction and author identity from that row.
+A missing, malformed or cross-chat target is `404`; an ineligible target is
+`409`. Ineligible means an inbound row for edit or revoke, an unresolved or
+non-canonical author, a media row with no text, an edit target with no
+emoji-only text, an already revoked row, or a read target that is outbound or
+has no resolvable sender.
+
+Editing sends one `ProtocolMessage` edit with the new text and updates the
+stored row only after the SDK call returns; it never rewrites the chat summary
+or touches the original timestamp beyond the edit time. Revoking sends one
+revoke and rewrites the row content to `[Message deleted]`; the original body
+is discarded, and a second revoke is refused locally as `409` without another
+SDK call. A confirmed revoke therefore cannot be undone. Read receipts use the
+SDK `MarkRead` call with the row's chat and sender, batching 1–50 inbound IDs
+from one sender per call; they never rewrite stored rows. Edits, revokes and
+receipts are single-attempt with no retry. The Python tools expose the same
+rules and add no local bypass; a rejected bridge response is returned as a
+short reason string, never as stored content.
+
+All three paths are offline-verified only. Delivery, echo and client rendering
+have not been observed live, so the roadmap rows stay open.
 
 ## Connection lifecycle (R08)
 
@@ -118,7 +145,10 @@ ineligible stored target is refused with 409 before the transport and emits
 nothing. A delivered message that could not be mirrored locally emits
 `store_failed` with reason `store_error`; that write happens after delivery, so
 the record never changes the HTTP result and carries no body, id or chat JID.
-A noninteractive QR warning can also appear on stderr; it is plain text.
+Outbound edit, revoke and read-receipt failures emit `message_edit_failed`,
+`message_revoke_failed` or `mark_read_failed` with the same fixed reason
+vocabulary before the HTTP 502; each record carries no body, text, id or chat
+JID. A noninteractive QR warning can also appear on stderr; it is plain text.
 
 Two terminal socket events get opposite treatment. A `stream:error` replacement
 means another process connected with the same keys: the SDK suppresses reconnect

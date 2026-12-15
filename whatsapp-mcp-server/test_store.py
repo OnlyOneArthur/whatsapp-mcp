@@ -1338,3 +1338,151 @@ class SendReplyTargetTests(unittest.TestCase):
             (True, "Message sent", "3EB0QUOTEDID"),
         )
         assert self.client.post.call_args.kwargs["json"]["reply_to_message_id"] == self.REPLY
+
+
+class ActionSendTests(unittest.TestCase):
+    """Fail-closed HTTP contracts for edit, revoke and mark-read tools."""
+
+    TOKEN = "0123456789abcdef" * 4
+    CHAT = "100@g.us"
+
+    def setUp(self):
+        self._env = patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_BRIDGE_TOKEN": self.TOKEN,
+                "WHATSAPP_MCP_ENABLE_MESSAGE_EDIT": "1",
+                "WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE": "1",
+                "WHATSAPP_MCP_ENABLE_MARK_READ": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 100 ",
+            },
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self._session_patch = patch("requests.Session", autospec=True)
+        self.session = self._session_patch.start()
+        self.addCleanup(self._session_patch.stop)
+        self.client = self.session.return_value.__enter__.return_value
+        self.client.post.return_value.status_code = 200
+        self.client.post.return_value.json.return_value = {"success": True}
+
+    def test_each_action_has_an_independent_gate(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_MESSAGE_EDIT": ""}):
+            self.assertEqual(
+                whatsapp.edit_message(self.CHAT, "MSG1", "new"),
+                (False, "Message editing is disabled"),
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE": ""}):
+            self.assertEqual(
+                whatsapp.revoke_message(self.CHAT, "MSG1"),
+                (False, "Message revocation is disabled"),
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_MARK_READ": ""}):
+            self.assertEqual(
+                whatsapp.mark_read(self.CHAT, ["MSG1"]),
+                (False, "Read receipts are disabled"),
+            )
+        self.session.assert_not_called()
+
+    def test_allowlist_and_token_are_checked_before_http(self):
+        for chat in ("100", "100@s.whatsapp.net", "100@lid", "200@g.us", " 100@g.us", "100@g.us "):
+            with self.subTest(chat=chat):
+                self.assertEqual(whatsapp.edit_message(chat, "MSG1", "new"), (False, "Recipient is not allowed"))
+                self.assertEqual(whatsapp.revoke_message(chat, "MSG1"), (False, "Recipient is not allowed"))
+                self.assertEqual(whatsapp.mark_read(chat, ["MSG1"]), (False, "Recipient is not allowed"))
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            self.assertEqual(
+                whatsapp.edit_message(self.CHAT, "MSG1", "new"),
+                (False, "Bridge credential is not configured"),
+            )
+        self.session.assert_not_called()
+
+    def test_edit_validation_is_bounded_and_trimmed(self):
+        self.assertEqual(whatsapp.edit_message(self.CHAT, "   ", "new"), (False, "Message id is required"))
+        self.assertEqual(whatsapp.edit_message(self.CHAT, "x" * 129, "new"), (False, "Message id is required"))
+        self.assertEqual(whatsapp.edit_message(self.CHAT, "MSG1", "   "), (False, "Message is required"))
+        self.assertEqual(whatsapp.edit_message(self.CHAT, "MSG1", "👍" * 1366), (False, "Message is too long"))
+        self.assertEqual(
+            whatsapp.edit_message(self.CHAT, " MSG1 ", "  new text  "),
+            (True, "Message edited"),
+        )
+        self.client.post.assert_called_once_with(
+            "http://127.0.0.1:8080/api/edit",
+            json={"chat_jid": self.CHAT, "message_id": "MSG1", "message": "new text"},
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+            allow_redirects=False,
+            timeout=(3, 25),
+        )
+        self.assertIs(self.client.trust_env, False)
+
+    def test_revoke_posts_exactly_once(self):
+        self.assertEqual(whatsapp.revoke_message(self.CHAT, " MSG1 "), (True, "Message revoked"))
+        self.client.post.assert_called_once_with(
+            "http://127.0.0.1:8080/api/revoke",
+            json={"chat_jid": self.CHAT, "message_id": "MSG1"},
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+            allow_redirects=False,
+            timeout=(3, 25),
+        )
+
+    def test_mark_read_deduplicates_in_first_seen_order(self):
+        self.assertEqual(
+            whatsapp.mark_read(self.CHAT, [" B ", "A", "B", "C", "A"]),
+            (True, "Messages marked read"),
+        )
+        self.client.post.assert_called_once_with(
+            "http://127.0.0.1:8080/api/mark-read",
+            json={"chat_jid": self.CHAT, "message_ids": ["B", "A", "C"]},
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+            allow_redirects=False,
+            timeout=(3, 25),
+        )
+
+    def test_mark_read_rejects_malformed_lists(self):
+        for ids in ([], ["x"] * 51, [""], ["   "], ["x" * 129], "MSG1", None, [5]):
+            with self.subTest(ids=str(ids)[:20]):
+                self.assertFalse(whatsapp.mark_read(self.CHAT, ids)[0])  # type: ignore[arg-type]
+        self.session.assert_not_called()
+
+    def test_target_and_transport_errors_are_distinct(self):
+        cases = (
+            (404, {}, "Message target not found"),
+            (409, {}, "Message target is not eligible"),
+            (400, {}, "Bridge rejected the edit (HTTP 400)"),
+            (403, {}, "Bridge rejected the edit (HTTP 403)"),
+            (502, {}, "Bridge failed to confirm the edit (HTTP 502); delivery may be unknown"),
+        )
+        for status, payload, expected in cases:
+            with self.subTest(status=status):
+                self.client.post.return_value.status_code = status
+                self.client.post.return_value.json.return_value = payload
+                self.assertEqual(whatsapp.edit_message(self.CHAT, "MSG1", "new"), (False, expected))
+        self.client.post.return_value.status_code = 200
+        self.client.post.return_value.json.return_value = {"success": False}
+        self.assertEqual(
+            whatsapp.edit_message(self.CHAT, "MSG1", "new"),
+            (False, "Bridge did not confirm the edit; delivery may be unknown"),
+        )
+        import requests
+
+        self.client.post.side_effect = requests.Timeout("fixture")
+        self.assertEqual(
+            whatsapp.revoke_message(self.CHAT, "MSG1"),
+            (False, "Bridge request failed; delivery may be unknown"),
+        )
+
+    def test_main_tool_results_are_flat_and_do_not_echo_payloads(self):
+        import main
+
+        self.assertEqual(
+            main.edit_message(self.CHAT, "MSG1", "new text"),
+            {"success": True, "message": "Message edited"},
+        )
+        self.assertEqual(
+            main.revoke_message(self.CHAT, "MSG1"),
+            {"success": True, "message": "Message revoked"},
+        )
+        self.assertEqual(
+            main.mark_read(self.CHAT, ["MSG1", "MSG1"]),
+            {"success": True, "message": "Messages marked read"},
+        )

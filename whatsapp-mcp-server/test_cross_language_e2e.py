@@ -267,7 +267,59 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             (False, "Message target is not eligible"),
         )
 
-        # d. Real HTTP media-disabled responses (403), plus tool-level refusal.
+        # d. Real HTTP /api/edit, /api/revoke and /api/mark-read.
+        self.assertEqual(
+            whatsapp.edit_message(
+                manifest["direct_chat"], manifest["action_edit_id"], manifest["action_edit_after"]
+            ),
+            (True, "Message edited"),
+        )
+        edited_action = whatsapp.get_message_context(
+            manifest["action_edit_id"], before=0, after=0, chat_jid=manifest["direct_chat"]
+        )
+        self.assertEqual(edited_action.message.content, manifest["action_edit_after"])
+        self.assertEqual(
+            whatsapp.edit_message(
+                manifest["direct_chat"], manifest["direct_target_id"], "incoming edit"
+            ),
+            (False, "Message target is not eligible"),
+        )
+        self.assertEqual(
+            whatsapp.edit_message(manifest["direct_chat"], manifest["missing_id"], "missing edit"),
+            (False, "Message target not found"),
+        )
+        self.assertEqual(
+            whatsapp.revoke_message(manifest["direct_chat"], manifest["action_revoke_id"]),
+            (True, "Message revoked"),
+        )
+        revoked_action = whatsapp.get_message_context(
+            manifest["action_revoke_id"], before=0, after=0, chat_jid=manifest["direct_chat"]
+        )
+        self.assertEqual(revoked_action.message.content, manifest["revoked_placeholder"])
+        self.assertEqual(
+            whatsapp.revoke_message(manifest["direct_chat"], manifest["action_revoke_id"]),
+            (False, "Message target is not eligible"),
+        )
+        self.assertEqual(
+            whatsapp.mark_read(
+                manifest["direct_chat"], [manifest["direct_target_id"], manifest["direct_target_id"]]
+            ),
+            (True, "Messages marked read"),
+        )
+        self.assertEqual(
+            whatsapp.mark_read(manifest["group_chat"], [manifest["group_target_id"]]),
+            (True, "Messages marked read"),
+        )
+        self.assertEqual(
+            whatsapp.mark_read(manifest["direct_chat"], [manifest["action_edit_id"]]),
+            (False, "Message target is not eligible"),
+        )
+        self.assertEqual(
+            whatsapp.mark_read(manifest["direct_chat"], [manifest["missing_id"]]),
+            (False, "Message target not found"),
+        )
+
+        # e. Real HTTP media-disabled responses (403), plus tool-level refusal.
         self.assertEqual(
             whatsapp.send_file(manifest["direct_chat"], "fixture.jpg"),
             (False, "Media is disabled"),

@@ -461,9 +461,15 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return err
 }
 
-// registerRESTRoutesWithReactions registers the loopback surface. Reactions
-// need an explicit transport, so a nil service leaves /api/react closed.
+// registerRESTRoutesWithReactions keeps the existing loopback surface for
+// callers that do not wire message actions.
 func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService) {
+	registerRESTRoutesWithActions(mux, sendText, reactions, nil)
+}
+
+// registerRESTRoutesWithActions registers the loopback surface. Reactions and
+// message actions need explicit transports; nil services leave those routes closed.
+func registerRESTRoutesWithActions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, actions *actionService) {
 	token := os.Getenv("WHATSAPP_MCP_BRIDGE_TOKEN")
 	_, tokenErr := hex.DecodeString(token)
 	auth := []byte("Bearer " + token)
@@ -622,6 +628,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		// ponytail: keep media off until filesystem and transfer checks are verified.
 		http.Error(w, "Media is disabled", http.StatusForbidden)
 	}))
+	registerActionRoutes(mux, protect, actions)
 }
 
 func main() {
@@ -834,7 +841,7 @@ func main() {
 		return
 	}
 
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
+	registerRESTRoutesWithActions(mux, func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
 		jid, err := types.ParseJID(recipient)
 		if err != nil {
 			return false, "Invalid recipient JID", "", nil
@@ -845,7 +852,7 @@ func main() {
 		}
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
 		return ok, message, messageID, nil
-	}, reactionServiceFor(client, messageStore, lifecycle))
+	}, reactionServiceFor(client, messageStore, lifecycle), actionServiceFor(client, messageStore, lifecycle))
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
 }

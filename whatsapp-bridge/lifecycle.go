@@ -15,18 +15,21 @@ import (
 // They describe what this process did, not whether WhatsApp is healthy: a
 // socket can connect and still be unusable, so no event claims readiness.
 const (
-	eventBridgeStart        = "bridge_start"
-	eventPairingStart       = "pairing_start"
-	eventPairingSucceeded   = "pairing_succeeded"
-	eventPairingFailed      = "pairing_failed"
-	eventConnectFailed      = "connect_failed"
-	eventShutdownRequested  = "shutdown_requested"
-	eventShutdownIncomplete = "shutdown_incomplete"
-	eventSendFailed         = "send_failed"
-	eventReactionFailed     = "reaction_failed"
-	eventStoreFailed        = "store_failed"
-	eventStreamReplaced     = "stream_replaced"
-	eventLoggedOut          = "logged_out"
+	eventBridgeStart         = "bridge_start"
+	eventPairingStart        = "pairing_start"
+	eventPairingSucceeded    = "pairing_succeeded"
+	eventPairingFailed       = "pairing_failed"
+	eventConnectFailed       = "connect_failed"
+	eventShutdownRequested   = "shutdown_requested"
+	eventShutdownIncomplete  = "shutdown_incomplete"
+	eventSendFailed          = "send_failed"
+	eventReactionFailed      = "reaction_failed"
+	eventMessageEditFailed   = "message_edit_failed"
+	eventMessageRevokeFailed = "message_revoke_failed"
+	eventMarkReadFailed      = "mark_read_failed"
+	eventStoreFailed         = "store_failed"
+	eventStreamReplaced      = "stream_replaced"
+	eventLoggedOut           = "logged_out"
 )
 
 // Failure reasons are fixed codes derived from our own sentinels and context
@@ -115,6 +118,27 @@ func emitReactionFailure(logger *slog.Logger, err error) {
 // emitStoreFailure records that a delivered message could not be written to
 // the local store. The send itself already succeeded, so this event never
 // changes the HTTP result; it carries no body, JID or driver text.
+func emitMessageEditFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Error(eventMessageEditFailed, "reason", sendFailureReason(err))
+}
+
+func emitMessageRevokeFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Error(eventMessageRevokeFailed, "reason", sendFailureReason(err))
+}
+
+func emitMarkReadFailure(logger *slog.Logger, err error) {
+	if logger == nil {
+		return
+	}
+	logger.Error(eventMarkReadFailed, "reason", sendFailureReason(err))
+}
+
 func emitStoreFailure(logger *slog.Logger) {
 	if logger == nil {
 		return

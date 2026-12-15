@@ -6,6 +6,26 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+### Added
+
+- Opt-in outbound edit, revoke and read-receipt primitives. Each action has
+  its own enable flag, reuses the bridge token and exact recipient allowlist,
+  targets one stored row read in the bridge, and never accepts text, author or
+  chat identity from the request path. Edits require 1–4096 bytes of UTF-8,
+  revokes are one-way and refused on a second attempt, and group read receipts
+  batch per author. A missing target is `404`, an ineligible target is `409`,
+  and failures emit a redacted `message_edit_failed`, `message_revoke_failed`
+  or `mark_read_failed` record. Edits and revokes update
+  the local row only after confirmation; read receipts do not rewrite rows.
+- Real Go-to-Python E2E coverage now includes these actions: valid edit,
+  revoke and mark-read through the real HTTP routes, plus disabled, missing,
+  ineligible, revoke-once and repeated-reaction assertions.
+
+### Fixed
+
+- Group read receipts now split message IDs by sender before calling the SDK,
+  so a batch spanning two authors cannot mark the wrong user's messages.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added
