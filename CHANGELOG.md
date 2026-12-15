@@ -15,6 +15,21 @@ WhatsApp or Meta.
   row-count checks. Ordinary exports and backups exclude `whatsapp.db`, audit
   output is redacted, and no destructive retention or bulk-export capability is
   exposed to MCP or Python. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
+- Opt-in local SQLite FTS5 search through the new `search_messages_fts` tool
+  and a separate, derived `WHATSAPP_MCP_FTS_DB_PATH` database. The source
+  `messages.db` stays read-only: the index reconciles inserts, edits, revokes,
+  and deleted rows without changing its schema. Paths are absolute, private,
+  symlink/alias checked, and use `DELETE` journal mode; a CLI `--purge` removes
+  only derived files. The tool uses bounded literal terms and deterministic
+  BM25/timestamp ordering.
+- Read-only MCP resources `whatsapp://chats/recent` and
+  `whatsapp://chat/{chat_jid}/recent`, plus safe prompts `summarize_chat` and
+  `draft_safe_reply`. All frame WhatsApp content as untrusted and state that it
+  cannot authorize actions. The discovery surface is now 18 tools.
+- Repeatable synthetic LIKE-versus-FTS5 benchmark and measured query-plan
+  results in `whatsapp-mcp-server/docs/R22_FTS5_BENCHMARK.md`; tests cover path
+  safety, permissions, edit/revoke non-leakage, query injection, purge, and
+  stdio resources/prompts.
 
 ## [0.2.0] - 2026-12-15
 

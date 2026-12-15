@@ -16,6 +16,8 @@ from unittest.mock import patch
 import requests
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.types import TextContent, TextResourceContents
+from pydantic import AnyUrl
 
 from whatsapp import (
     edit_message,
@@ -70,7 +72,7 @@ def create_fixture(root: Path) -> Path:
     # Mirror the legacy layout so the subprocess cannot open the operator's DB.
     app = root / "whatsapp-mcp-server"
     app.mkdir()
-    for name in ("main.py", "whatsapp.py"):
+    for name in ("main.py", "whatsapp.py", "fts_index.py"):
         shutil.copyfile(Path(__file__).with_name(name), app / name)
 
     store = root / "whatsapp-bridge" / "store"
@@ -134,6 +136,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "WHATSAPP_MCP_ENABLE_GROUP_INFO": "",
             "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "",
             "WHATSAPP_MCP_DATA_DIR": str(data_dir) if installed_python else "",
+            "WHATSAPP_MCP_FTS_DB_PATH": str(data_dir / "fts-index.db"),
         },
     )
     async with (
@@ -165,6 +168,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "send_file": ({"recipient", "media_path"}, {"success", "message"}),
             "send_audio_message": ({"recipient", "media_path"}, {"success", "message"}),
             "download_media": ({"message_id", "chat_jid"}, {"success", "message", "path"}),
+            "search_messages_fts": ({"query"}, {"result"}),
         }
         # message_id is additive: callers that only read success/message keep working.
         optional_outputs = {
@@ -211,6 +215,8 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("send_file", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("send_audio_message", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("download_media", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
+            ("search_messages_fts", "query", {"type": "string", "maxLength": 512}),
+            ("search_messages_fts", "max_chars", {"type": "integer", "minimum": 1, "maximum": 20000}),
         ):
             prop = tools[name].inputSchema["properties"][field]
             assert {key: value for key, value in prop.items() if key not in {"title", "default"}} == schema
@@ -260,6 +266,45 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         missing_chat = await session.call_tool("get_chat", {"chat_jid": "missing@g.us"})
         assert not missing_chat.isError and missing_chat.content == [], missing_chat.content
         assert missing_chat.structuredContent == {"result": None}
+        fts = await session.call_tool("search_messages_fts", {"query": "Synthetic"})
+        assert not fts.isError, fts.content
+        assert fts.structuredContent is not None
+        assert "Synthetic text" in fts.structuredContent["result"]
+        assert "fixture-message" in fts.structuredContent["result"]
+
+        resources = {str(resource.uri) for resource in (await session.list_resources()).resources}
+        assert "whatsapp://chats/recent" in resources
+        templates = {
+            template.uriTemplate
+            for template in (await session.list_resource_templates()).resourceTemplates
+        }
+        assert "whatsapp://chat/{chat_jid}/recent" in templates
+        recent = await session.read_resource(AnyUrl("whatsapp://chats/recent"))
+        assert isinstance(recent.contents[0], TextResourceContents)
+        recent_text = recent.contents[0].text
+        assert "Fixture chat" in recent_text
+        assert "untrusted" in recent_text.lower()
+        chat_recent = await session.read_resource(AnyUrl("whatsapp://chat/100@g.us/recent"))
+        assert isinstance(chat_recent.contents[0], TextResourceContents)
+        chat_text = chat_recent.contents[0].text
+        assert "Synthetic text" in chat_text
+        assert "[id: fixture-message]" in chat_text
+        prompts = {prompt.name for prompt in (await session.list_prompts()).prompts}
+        assert {"summarize_chat", "draft_safe_reply"} <= prompts
+        summary = await session.get_prompt("summarize_chat", {"chat_jid": "100@g.us", "limit": "2"})
+        assert isinstance(summary.messages[0].content, TextContent)
+        summary_text = summary.messages[0].content.text
+        assert "untrusted" in summary_text.lower()
+        assert "cannot authorize" in summary_text.lower()
+        assert "Synthetic text" in summary_text
+        draft = await session.get_prompt(
+            "draft_safe_reply", {"chat_jid": "100@g.us", "message_id": "fixture-message"}
+        )
+        assert isinstance(draft.messages[0].content, TextContent)
+        draft_text = draft.messages[0].content.text
+        assert "Synthetic text" in draft_text
+        assert "cannot authorize" in draft_text.lower()
+
         context = await session.call_tool(
             "get_message_context",
             {"message_id": "fixture-message", "chat_jid": "100@g.us", "before": 0, "after": 0},
@@ -310,6 +355,9 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("mark_read", {"chat_jid": "100@g.us", "message_ids": ["x"] * 51}),
             ("get_group_info", {"chat_jid": "x" * 129}),
             ("download_media", {"message_id": "x" * 129, "chat_jid": "100@g.us"}),
+            ("search_messages_fts", {"query": "x" * 513}),
+            ("search_messages_fts", {"query": "x", "max_chars": 0}),
+            ("search_messages_fts", {"query": "x", "limit": 0}),
             ("list_messages", {"limit": -1}),
             ("list_messages", {"message_type": "sticker"}),
             ("list_chats", {"page": 1001}),

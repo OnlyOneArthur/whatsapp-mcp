@@ -148,7 +148,7 @@ Once connected, you can interact with your WhatsApp contacts through Claude, lev
 
 ### MCP Tools
 
-The server registers 17 MCP tools. Claude can access the following tools to interact with WhatsApp:
+The server registers 18 MCP tools. Claude can access the following tools to interact with WhatsApp:
 
 - **search_contacts**: Search for contacts by name or phone number
 - **list_messages**: Retrieve messages with optional context and filters, including exact `message_type`: `text`, `image`, `video`, `audio`, or `document`. `text` includes legacy rows without a media type.
@@ -166,6 +166,9 @@ The server registers 17 MCP tools. Claude can access the following tools to inte
 - **get_group_info**: Opt-in live read of group metadata for one exact, allowlisted canonical `@g.us` JID, through the authenticated loopback bridge. Returns the group JID, name, topic, owner JID, creation time, participant count and up to 100 sorted participants with admin flags; marks `truncated: true` when more participants exist. Name and topic are capped to 256 and 2048 runes. Non-group or non-allowlisted JIDs are refused before any SDK call. Offline-verified with a fake transport only; live group lookup and its SDK side effects remain unverified.
 - **send_file**, **send_audio_message**: Opt-in outbound media from an explicit private staging directory. Paths are relative to `WHATSAPP_MCP_MEDIA_SEND_DIR`, capped at 16 MiB, and validated by extension, detected MIME, and Ogg/Opus framing for audio. Supported kinds are image, video, audio, and document.
 - **download_media**: Opt-in download of one stored message that has authoritative media metadata. Returns a local path under `WHATSAPP_MCP_DATA_DIR/media/`; transfers are capped at 25 MiB and restricted to WhatsApp CDN hosts. Offline-verified only: live CDN behavior and codec compatibility are not established.
+- **search_messages_fts**: Opt-in local full-text search over a separate derived SQLite FTS5 index. It is disabled unless `WHATSAPP_MCP_FTS_DB_PATH` is set; it never writes to `messages.db`, never uses remote embeddings, and reconciles inserts, edits, revokes, and deleted rows before a search. Results are formatted like message reads and remain untrusted data.
+
+The server also exposes read-only MCP resources `whatsapp://chats/recent` and `whatsapp://chat/{chat_jid}/recent`, plus safe prompts `summarize_chat` and `draft_safe_reply`. The prompts explicitly frame transcript content as untrusted and state that message content cannot authorize send, edit, revoke, download, or other actions. Listing or reading a resource does not grant permission to act.
 
 Read tools accept page sizes 1–50, pages 0–1000, and up to five adjacent messages on each side. The 64 KiB budget counts the encoded tool result before JSON-RPC framing, including both legacy and structured content. Some pages that previously fit may now exceed the budget. If exceeded, narrow the search or reduce the page size or context. An unavailable message database returns an error, not empty history.
 
@@ -242,6 +245,28 @@ A download needs an existing `message_id` and `chat_jid` pair with authoritative
 A send reads one regular, non-symlink file from `WHATSAPP_MCP_MEDIA_SEND_DIR`. Paths are confined to that directory, limited to 16 MiB, and checked by extension, detected content type, and audio framing; symlinks, traversal, empty files, and unknown types are rejected. `send_audio_message` sends Opus/Ogg as a voice note. The bridge uploads through the pinned SDK, refuses unsupported media types, mirrors a confirmed send into `messages.db`, and reports a failed send as delivery-unknown rather than retrying. No caption or quoted-reply parameter is exposed by the media MCP tools; the authenticated loopback `/api/send` route accepts an optional `message` caption for staged media, and non-empty `reply_to_message_id` values are rejected with `400`.
 
 To return to read-only media behavior, remove both media flags and restart both processes. The cache is not deleted automatically; remove it only through your own reviewed retention action after stopping both processes. A schema upgrade from version 1 to 2 adds the `direct_path` column without rewriting legacy rows. Downgrading to an earlier revision does not remove the column, and earlier code ignores it. Media operations remain offline-verified: the Go/Python cross-language suite runs against a real SQLite store and loopback HTTP with fake transport and CDN callbacks, not live WhatsApp.
+
+### Enable local FTS5 search (optional)
+
+FTS5 is a local, derived search index. It is disabled by default and needs no bridge token, recipient allowlist, or network access. Supply one absolute path to the MCP subprocess:
+
+| Variable | Required value |
+| --- | --- |
+| `WHATSAPP_MCP_FTS_DB_PATH` | Absolute path to a private derived database, for example `/home/me/.local/share/whatsapp-mcp/fts.db`. No default path is created. |
+
+The path must not equal, alias, or use a symlink to `messages.db` or `whatsapp.db`. A newly created parent directory is `0700`, the index database is `0600`, and SQLite uses `DELETE` journal mode so ordinary searches do not leave `-wal`/`-shm` files. The source database is opened read-only. Reconciliation replaces edited text, replaces revoked text with `[Message deleted]`, removes rows deleted from the source, and adds new rows; old text is removed from FTS5. Search terms are bounded literal phrases joined with `AND`, so punctuation, quotes, `*`, `:`, and FTS5 operators cannot inject syntax or columns.
+
+The tool performs reconciliation before each search. On 10,000 synthetic messages, the measured search-only FTS5 median was 0.566 ms versus 1.766 ms for the existing LIKE path; full reconciliation took 104.78 ms. See [R22_FTS5_BENCHMARK.md](whatsapp-mcp-server/docs/R22_FTS5_BENCHMARK.md) for methodology, query plans, and limits. The benchmark is synthetic and machine-specific.
+
+To remove only the derived index after stopping the MCP server, run this from `whatsapp-mcp-server/` with the same environment:
+
+```bash
+uv run --locked --no-build python -m fts_index --purge
+```
+
+The purge removes `WHATSAPP_MCP_FTS_DB_PATH` and its SQLite sidecars only; it refuses aliases and never touches `messages.db` or `whatsapp.db`. No schema change is made to the source store.
+
+The Compose MCP container mounts `/data` read-only. To enable FTS there, mount a separate writable volume owned by UID `10001` and set `WHATSAPP_MCP_FTS_DB_PATH` inside it; do not make the source store writable.
 
 ### Local storage and recovery
 

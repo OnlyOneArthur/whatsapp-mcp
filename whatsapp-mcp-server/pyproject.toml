@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [tool.setuptools]
-py-modules = ["whatsapp_mcp_server.main", "whatsapp_mcp_server.whatsapp"]
+py-modules = ["whatsapp_mcp_server.main", "whatsapp_mcp_server.whatsapp", "whatsapp_mcp_server.fts_index"]
 package-dir = {whatsapp_mcp_server = "."}
 include-package-data = false
 
