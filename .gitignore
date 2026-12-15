@@ -1,5 +1,9 @@
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 claude_desktop_config.json
 whatsapp.log
-# Go bridge build output inside the package directory
+# Go bridge build output and local store inside the package directory
 whatsapp-bridge/whatsapp-client
+whatsapp-bridge/store/

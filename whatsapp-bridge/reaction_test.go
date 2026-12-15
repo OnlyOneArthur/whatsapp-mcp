@@ -128,6 +128,48 @@ func TestBuildReactionMessageRefusesUnverifiedTargets(t *testing.T) {
 	}
 }
 
+func TestValidReactionEmojiUnicodeContract(t *testing.T) {
+	accepted := []struct {
+		name  string
+		emoji string
+	}{
+		{"thumbs up", "\U0001F44D"},
+		{"heart on fire", "\u2764\uFE0F\u200D\U0001F525"},
+		{"family", "\U0001F468\u200D\U0001F469\u200D\U0001F467"},
+		{"technologist medium skin tone", "\U0001F469\U0001F3FD\u200D\U0001F4BB"},
+		{"england tag flag", "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validReactionEmoji(tc.emoji); err != nil {
+				t.Errorf("validReactionEmoji(%q) = %v, want nil", tc.emoji, err)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name  string
+		emoji string
+	}{
+		{"empty", ""},
+		{"whitespace", "   "},
+		{"nul", "\x00"},
+		{"newline", "\n"},
+		{"bidi override", "\u202e\U0001F44D"},
+		{"zero width space", "\u200b\U0001F44D"},
+		{"private use", "\ue000"},
+		{"unassigned tag", "\U000E0000\U0001F44D"},
+		{"65 bytes", strings.Repeat("a", 65)},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validReactionEmoji(tc.emoji); err == nil {
+				t.Errorf("validReactionEmoji(%q) = nil, want refusal", tc.emoji)
+			}
+		})
+	}
+}
+
 func TestReactionPolicyRequiresExactAllowlist(t *testing.T) {
 	policy := reactionPolicy{enabled: true, allowed: map[string]bool{
 		"123@s.whatsapp.net":      true,

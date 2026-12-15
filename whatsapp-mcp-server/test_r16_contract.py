@@ -194,22 +194,16 @@ class ContextBatchContractTests(StoreTestCase):
         with self.store_env(), self.assertRaisesRegex(ValueError, "invalid timestamp"):
             whatsapp.list_messages(chat_jid="invalid@g.us", include_context=True)
 
-    def test_context_page_preserves_negative_context_limit(self):
+    def test_context_page_rejects_negative_context_limit(self):
         self.add_batch_chat()
         for before, after in ((-1, 1), (1, -1)):
-            with self.subTest(before=before, after=after):
-                text, _ = self.traced_context(
+            with self.subTest(before=before, after=after), self.store_env(), self.assertRaises(ValueError):
+                whatsapp.list_messages(
                     chat_jid="batch@g.us",
                     limit=2,
                     context_before=before,
                     context_after=after,
                 )
-                expected = self.expected_context(
-                    [("m5", "batch@g.us"), ("m4", "batch@g.us")],
-                    before=before,
-                    after=after,
-                )
-                self.assertEqual(text, expected)
 
     def test_context_page_preserves_asymmetric_bounds(self):
         self.add_batch_chat()
