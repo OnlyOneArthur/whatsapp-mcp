@@ -5,6 +5,7 @@ open a live WhatsApp session and every database is created below a temporary
 directory.
 """
 
+import json
 import os
 import sqlite3
 import unittest
@@ -12,7 +13,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from unittest.mock import patch
 
 from pydantic import TypeAdapter
@@ -1151,6 +1152,168 @@ class ReactionSendTests(unittest.TestCase):
             (False, "Bridge request failed; delivery may be unknown"),
         )
         assert self.client.post.call_count == 1
+
+
+class GroupInfoTests(unittest.TestCase):
+    """Strictly bounded, opt-in live group metadata retrieval."""
+
+    TOKEN = "0123456789abcdef" * 4
+    CHAT = "120363000000000001@g.us"
+    GROUP: ClassVar[dict[str, object]] = {
+        "jid": CHAT,
+        "name": "Fixture group",
+        "topic": "Fixture topic",
+        "owner_jid": "100@s.whatsapp.net",
+        "created_at": "2025-01-01T00:00:00Z",
+        "participant_count": 2,
+        "participants": [
+            {"jid": "100@s.whatsapp.net", "is_admin": True, "is_super_admin": False},
+            {"jid": "101@lid", "is_admin": False, "is_super_admin": True},
+        ],
+        "truncated": False,
+    }
+
+    def setUp(self):
+        self._env = patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_BRIDGE_TOKEN": self.TOKEN,
+                "WHATSAPP_MCP_ENABLE_GROUP_INFO": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": f" {self.CHAT} , 100@g.us ",
+            },
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self._session_patch = patch("requests.Session", autospec=True)
+        self.session = self._session_patch.start()
+        self.addCleanup(self._session_patch.stop)
+        self.client = self.session.return_value.__enter__.return_value
+        self.response = self.client.post.return_value
+        self.response.status_code = 200
+        self.response.iter_content.return_value = [
+            b'{"success":true,"message":"Group info retrieved","group":' + json.dumps(self.GROUP).encode() + b"}"
+        ]
+
+    def test_disabled_by_default_without_bridge_calls(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_GROUP_INFO": ""}):
+            self.assertEqual(
+                whatsapp.get_group_info(self.CHAT),
+                {"success": False, "message": "Group info is disabled"},
+            )
+        self.session.assert_not_called()
+
+    def test_recipient_must_be_allowlisted_group_jid(self):
+        for chat in ("100", "100@s.whatsapp.net", "100@lid", "200@g.us", f" {self.CHAT}"):
+            with self.subTest(chat=chat):
+                self.assertEqual(
+                    whatsapp.get_group_info(chat),
+                    {"success": False, "message": "Recipient is not allowed"},
+                )
+        self.session.assert_not_called()
+
+    def test_missing_token_fails_before_http(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            self.assertEqual(
+                whatsapp.get_group_info(self.CHAT),
+                {"success": False, "message": "Bridge credential is not configured"},
+            )
+        self.session.assert_not_called()
+
+    def test_success_is_bounded_and_closes_response(self):
+        self.assertEqual(
+            whatsapp.get_group_info(self.CHAT),
+            {"success": True, "message": "Group info retrieved", "group": self.GROUP},
+        )
+        self.client.post.assert_called_once_with(
+            "http://127.0.0.1:8080/api/group-info",
+            json={"chat_jid": self.CHAT},
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+            allow_redirects=False,
+            stream=True,
+            timeout=(3, 20),
+        )
+        self.response.iter_content.assert_called_once_with(chunk_size=8192)
+        self.response.close.assert_called_once_with()
+        self.assertIs(self.client.trust_env, False)
+
+    def test_response_size_and_chunk_types_are_bounded(self):
+        for chunks in (
+            [b"x" * (64 * 1024 + 1)],
+            [b"x" * (64 * 1024), b"y"],
+            ["not bytes"],
+        ):
+            with self.subTest(chunks=len(chunks)):
+                self.response.iter_content.return_value = chunks
+                self.assertEqual(
+                    whatsapp.get_group_info(self.CHAT),
+                    {"success": False, "message": "Invalid bridge response"},
+                )
+                self.response.close.assert_called()
+
+    def test_disabled_and_allowlist_errors_pass_through(self):
+        for code, body, message in (
+            (403, {"success": False, "message": "Group info is disabled"}, "Group info is disabled"),
+            (403, {"success": False, "message": "Recipient is not allowed"}, "Recipient is not allowed"),
+            (403, {"success": False, "message": "other"}, "Bridge rejected group info (HTTP 403)"),
+            (400, {"success": False, "message": "Invalid group JID"}, "Bridge rejected group info (HTTP 400)"),
+            (502, {"success": False, "message": "failed"}, "Bridge failed to retrieve group info (HTTP 502)"),
+        ):
+            with self.subTest(code=code, body=body):
+                self.response.status_code = code
+                self.response.iter_content.return_value = [json.dumps(body).encode()]
+                self.assertEqual(
+                    whatsapp.get_group_info(self.CHAT),
+                    {"success": False, "message": message},
+                )
+
+    def test_invalid_json_or_unconfirmed_success_is_rejected(self):
+        for raw in (
+            b"not json",
+            b'{"success":false}',
+            b'{"success":true}',
+            b'{"success":true,"group":{}}',
+            b'{"success":true,"group":"not an object"}',
+        ):
+            with self.subTest(raw=raw):
+                self.response.iter_content.return_value = [raw]
+                result = whatsapp.get_group_info(self.CHAT)
+                self.assertFalse(result["success"])
+
+    def test_malformed_group_payload_is_rejected(self):
+        base = dict(self.GROUP)
+        bad_groups = [
+            {**base, "jid": "120363000000000099@g.us"},
+            {**base, "name": 1},
+            {**base, "participant_count": True},
+            {**base, "participant_count": -1},
+            {**base, "truncated": "false"},
+            {**base, "participants": "nope"},
+            {**base, "participants": [{"jid": "", "is_admin": False, "is_super_admin": False}]},
+            {**base, "participants": [{"jid": "100", "is_admin": 1, "is_super_admin": False}]},
+            {**base, "participants": [
+                {"jid": f"{i}", "is_admin": False, "is_super_admin": False}
+                for i in range(101)
+            ]},
+        ]
+        for group in bad_groups:
+            with self.subTest(keys=sorted(group)):
+                self.response.iter_content.return_value = [
+                    json.dumps({"success": True, "group": group}).encode()
+                ]
+                self.assertEqual(
+                    whatsapp.get_group_info(self.CHAT),
+                    {"success": False, "message": "Invalid bridge response"},
+                )
+
+    def test_request_failure_never_retries(self):
+        import requests
+
+        self.client.post.side_effect = requests.Timeout("fixture")
+        self.assertEqual(
+            whatsapp.get_group_info(self.CHAT),
+            {"success": False, "message": "Bridge request failed"},
+        )
+        self.assertEqual(self.client.post.call_count, 1)
 
 
 class TextSendTests(unittest.TestCase):

@@ -24,13 +24,40 @@ WhatsApp linked-device service
 
 | Component | Responsibility and contract today |
 | --- | --- |
-| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/download` denies all requests after authentication. |
+| [Go bridge](../whatsapp-bridge/main.go) | Owns the linked-device session, QR pairing, live/history ingestion and SQLite writes. On `127.0.0.1:8080`, `/api/send`, `/api/react`, `/api/group-info` and `/api/download` require a bearer token; unauthenticated `/livez` returns empty `204` process liveness only. `/api/send` permits opt-in text to exact allowlisted JIDs, answers a confirmed send with the SDK `message_id`, mirrors the sent text into `messages.db` so the row is readable before the echo, and accepts an optional `reply_to_message_id` that quotes a row already stored in the same chat, with the quoted author and text read from the store; `/api/react` permits opt-in reactions to one stored `(chat_jid, message_id)` pair in an exact allowlisted chat; `/api/group-info` permits an opt-in live group metadata/participant read for one exact allowlisted canonical `@g.us` JID; `/api/download` denies all requests after authentication. |
 | WhatsApp session store | `store/whatsapp.db`, schema owned by `whatsmeow`; linked-device identity and cryptographic credentials. Python does not need access. Preserve independently of rebuildable data. |
 | App message store | `store/messages.db`, Go creates `chats` and `messages`; Python joins them. A chat is keyed by JID; a message by `(id, chat_jid)`. Rows include content, identity, timestamps, and media metadata. `PRAGMA user_version = 1` marks the existing layout without rewriting legacy rows. New messages and chat summaries commit together; duplicate keys preserve the first row. Existing cached files are left untouched. |
 | [Python MCP server](../whatsapp-mcp-server/main.py) | FastMCP over stdio. [Read helpers](../whatsapp-mcp-server/whatsapp.py) use direct SQLite. Sends are off by default. Enabled text sends require an exact recipient allowlist and authenticated loopback HTTP. Media tools deny without accessing files, FFmpeg, or HTTP. |
 | MCP client | Owns stdio subprocess lifecycle and user-facing confirmation UX. Model instructions and client hints do not constitute authorization at the server. |
 
-Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
+Stdio tools: `search_contacts`, `list_messages`, `list_chats`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`, `send_message`, `send_reaction`, `get_group_info`, `send_file`, `send_audio_message`, `download_media`. No MCP resources, prompts, Streamable HTTP, or per-send confirmation in the server. Both processes accept the same absolute `WHATSAPP_MCP_DATA_DIR`. If unset, Go uses `store/` relative to its working directory and Python resolves the DB relative to its source. The [audit](AUDIT.md) records the pre-hardening baseline; see [configuration](../README.md#enable-text-sending-optional) for current policy.
+
+## Group info (R15)
+
+Group metadata is a live read, not a cached lookup, so it has its own opt-in
+(`WHATSAPP_MCP_ENABLE_GROUP_INFO=1`) in addition to the shared bridge token and
+exact recipient allowlist. The pinned SDK obtains group participants through a
+group IQ in namespace `w:g2`, which can also persist LID mappings and redacted
+phone names; that side effect is why normal read-only operation does not expose
+it. `POST /api/group-info` is registered after the startup socket check and
+behind the same drain gate, token authentication and POST-only protection as
+the other write routes. The feature flag is checked before the allowlist, so a
+disabled bridge makes no SDK call even for an allowlisted chat. Requests are
+limited to 64 KiB of JSON and the lookup runs under a 15-second context; body,
+allowlist and canonical `@g.us` validation happen before the SDK call. A lookup
+failure or timeout returns `502` with no group fields and emits a redacted
+`group_info_failed` record (fixed reason code, never the JID, name or topic).
+
+A successful view returns the canonical JID, group name, topic, owner JID
+(preferring PN, falling back to LID), RFC 3339 creation time, participant count
+and at most 100 participants sorted by canonical JID, with admin flags preserved
+and `truncated: true` when the source had more. Text is bounded to 256 runes for
+the name and 2048 for the topic on a UTF-8 boundary. The MCP tool
+`get_group_info` validates the same local flag, allowlist and token before the
+loopback request, bounds the response to 64 KiB, validates the returned JID and
+field types, and returns at most 100 participants. Tests use a fake SDK
+function and the real loopback route; live group retrieval, participant/admin
+semantics and SDK side effects are not verified against a linked account.
 
 ## Inbound edits and revokes
 

@@ -6,6 +6,17 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+### Added
+
+- Opt-in live group metadata through authenticated loopback `POST
+  /api/group-info` and the `get_group_info` stdio tool. The read is independently
+  gated by `WHATSAPP_MCP_ENABLE_GROUP_INFO=1` and the shared token and exact
+  canonical `@g.us` allowlist; it performs one bounded 15-second SDK lookup,
+  returns bounded name/topic and sorted capped participants with truncation
+  metadata, fails closed with redacted logging, and makes no SDK call when
+  disabled. Offline-verified with a fake transport; live group retrieval remains
+  unverified. No schema or dependency changes.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added

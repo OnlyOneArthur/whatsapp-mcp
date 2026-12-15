@@ -17,7 +17,7 @@ import requests
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from whatsapp import send_message, send_reaction
+from whatsapp import get_group_info, send_message, send_reaction
 
 
 def check_read_only_store(root: Path) -> None:
@@ -121,6 +121,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "WHATSAPP_MCP_BRIDGE_TOKEN": "",
             "WHATSAPP_MCP_ENABLE_TEXT_SEND": "",
             "WHATSAPP_MCP_ENABLE_REACTION_SEND": "",
+            "WHATSAPP_MCP_ENABLE_GROUP_INFO": "",
             "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "",
             "WHATSAPP_MCP_DATA_DIR": str(data_dir) if installed_python else "",
         },
@@ -147,12 +148,13 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             "get_message_context": ({"message_id"}, {"message", "before", "after"}),
             "send_message": ({"recipient", "message"}, {"success", "message", "message_id"}),
             "send_reaction": ({"chat_jid", "message_id", "emoji"}, {"success", "message"}),
+            "get_group_info": ({"chat_jid"}, {"success", "message", "group"}),
             "send_file": ({"recipient", "media_path"}, {"success", "message"}),
             "send_audio_message": ({"recipient", "media_path"}, {"success", "message"}),
             "download_media": ({"message_id", "chat_jid"}, {"success", "message"}),
         }
         # message_id is additive: callers that only read success/message keep working.
-        optional_outputs = {"send_message": {"message_id"}}
+        optional_outputs = {"send_message": {"message_id"}, "get_group_info": {"group"}}
         assert tools.keys() == snapshot.keys()
         for name, (inputs, outputs) in snapshot.items():
             tool = tools[name]
@@ -164,10 +166,11 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             annotations = tool.annotations
             assert annotations is not None
             writes = {"send_message", "send_reaction"}
+            open_world = writes | {"get_group_info"}
             assert annotations.readOnlyHint == (name not in writes)
             assert annotations.destructiveHint is False
             assert annotations.idempotentHint == (name != "send_message")
-            assert annotations.openWorldHint == (name in writes)
+            assert annotations.openWorldHint == (name in open_world)
         for name, field, schema in (
             ("search_contacts", "query", {"type": "string", "maxLength": 512}),
             ("list_messages", "limit", {"type": "integer", "minimum": 1, "maximum": 50}),
@@ -180,6 +183,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ]}),
             ("send_reaction", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("send_reaction", "emoji", {"type": "string", "minLength": 1, "maxLength": 64}),
+            ("get_group_info", "chat_jid", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("send_file", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("send_audio_message", "media_path", {"type": "string", "minLength": 1, "maxLength": 4096}),
             ("download_media", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
@@ -276,6 +280,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("send_file", {"recipient": "100@g.us", "media_path": "x" * 4097}),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "x" * 129, "emoji": "\U0001F44D"}),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "a" * 65}),
+            ("get_group_info", {"chat_jid": "x" * 129}),
             ("download_media", {"message_id": "x" * 129, "chat_jid": "100@g.us"}),
             ("list_messages", {"limit": -1}),
             ("list_messages", {"message_type": "sticker"}),
@@ -289,6 +294,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         for name, arguments, message in (
             ("send_message", {"recipient": "100@g.us", "message": "Fixture"}, "Text sending is disabled"),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"}, "Reactions are disabled"),
+            ("get_group_info", {"chat_jid": "100@g.us"}, "Group info is disabled"),
             ("send_file", {"recipient": "100@g.us", "media_path": "fixture.png"}, "Media is disabled"),
             ("send_audio_message", {"recipient": "100@g.us", "media_path": "fixture.wav"}, "Media is disabled"),
             ("download_media", {"message_id": "fixture-message", "chat_jid": "100@g.us"}, "Media is disabled"),
@@ -303,6 +309,8 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert json.loads(denied_block.text) == status, denied.content
             if name == "send_message":
                 status = {**status, "message_id": None}
+            if name == "get_group_info":
+                status = {**status, "group": None}
             assert denied.structuredContent == status
         empty = await session.call_tool("list_messages", {"query": "no matching fixture"})
         assert not empty.isError and empty.content[0].type == "text"
@@ -337,6 +345,22 @@ from unittest.mock import Mock, patch
 
 def send(self, url, **kwargs):
     assert self.trust_env is False
+    if url == 'http://127.0.0.1:8080/api/group-info':
+        assert kwargs['json'] == {'chat_jid': '100@g.us'}, kwargs['json']
+        assert kwargs['stream'] is True and kwargs['allow_redirects'] is False
+        marker = Path('group.fixture')
+        assert not marker.exists()
+        marker.touch()
+        body = {
+            'success': True, 'message': 'Group info retrieved',
+            'group': {'jid': '100@g.us', 'name': 'Fixture chat', 'topic': '',
+                      'owner_jid': '100@s.whatsapp.net', 'created_at': '2025-01-01T00:00:00Z',
+                      'participant_count': 1,
+                      'participants': [{'jid': '100@s.whatsapp.net', 'is_admin': True, 'is_super_admin': False}],
+                      'truncated': False},
+        }
+        import json as _json
+        return Mock(status_code=200, iter_content=Mock(return_value=[_json.dumps(body).encode()]), close=Mock())
     if url == 'http://127.0.0.1:8080/api/send':
         payload = kwargs['json']
         expected = {'recipient': '100@g.us', 'message': 'Fixture'}
@@ -364,6 +388,7 @@ with patch('requests.Session.post', send), patch(
             "WHATSAPP_MCP_BRIDGE_TOKEN": "0123456789abcdef" * 4,
             "WHATSAPP_MCP_ENABLE_TEXT_SEND": "1",
             "WHATSAPP_MCP_ENABLE_REACTION_SEND": "1",
+            "WHATSAPP_MCP_ENABLE_GROUP_INFO": "1",
             "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "100@g.us",
             "WHATSAPP_MCP_DATA_DIR": "",
         },
@@ -408,6 +433,15 @@ with patch('requests.Session.post', send), patch(
         assert not permitted_reaction.isError
         assert permitted_reaction.structuredContent == {"success": True, "message": "Reaction sent"}
         assert (app / "react.fixture").exists()
+        forbidden_group = await session.call_tool("get_group_info", {"chat_jid": "200@g.us"})
+        assert forbidden_group.structuredContent == {"success": False, "message": "Recipient is not allowed", "group": None}
+        assert not (app / "group.fixture").exists()
+        permitted_group = await session.call_tool("get_group_info", {"chat_jid": "100@g.us"})
+        assert not permitted_group.isError
+        group_payload = permitted_group.structuredContent
+        assert group_payload is not None and group_payload["success"] is True
+        assert group_payload["group"]["jid"] == "100@g.us"
+        assert (app / "group.fixture").exists()
 
 
 def check_text_send_policy() -> None:
@@ -515,9 +549,38 @@ def check_reaction_send_policy() -> None:
         assert client.post.call_count == 7  # One attempt each; never a retry.
 
 
+def check_group_info_policy() -> None:
+    fixture_token = "0123456789abcdef" * 4
+    env = {
+        "WHATSAPP_MCP_BRIDGE_TOKEN": fixture_token,
+        "WHATSAPP_MCP_ENABLE_GROUP_INFO": "1",
+        "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 200@s.whatsapp.net ",
+    }
+    group = {
+        "jid": "100@g.us", "name": "Fixture", "topic": "", "owner_jid": "100@s.whatsapp.net",
+        "created_at": "2025-01-01T00:00:00Z", "participant_count": 0,
+        "participants": [], "truncated": False,
+    }
+    with patch.dict(os.environ, env), patch("requests.Session", autospec=True) as session:
+        assert get_group_info("200@s.whatsapp.net") == {"success": False, "message": "Recipient is not allowed"}
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            assert get_group_info("100@g.us") == {"success": False, "message": "Bridge credential is not configured"}
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_GROUP_INFO": "0"}):
+            assert get_group_info("100@g.us") == {"success": False, "message": "Group info is disabled"}
+        session.assert_not_called()
+        client = session.return_value.__enter__.return_value
+        response = client.post.return_value
+        response.status_code = 200
+        response.iter_content.return_value = [json.dumps({"success": True, "group": group}).encode()]
+        assert get_group_info("100@g.us") == {"success": True, "message": "Group info retrieved", "group": group}
+        assert client.trust_env is False
+        assert response.close.call_count == 1
+
+
 async def main(installed_python: Path | None = None) -> None:
     check_text_send_policy()
     check_reaction_send_policy()
+    check_group_info_policy()
     with TemporaryDirectory(prefix="whatsapp-mcp-smoke-") as directory:
         app = create_fixture(Path(directory))
         await check_enabled_stdio_policy(app)
