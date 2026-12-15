@@ -6,6 +6,8 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+## [0.1.1] - 2026-12-15
+
 ### Added
 
 - Real Go-to-Python cross-language E2E coverage: an opt-in Go test starts an
