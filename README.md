@@ -249,6 +249,8 @@ Set `WHATSAPP_MCP_DATA_DIR` to the same absolute directory in both launch enviro
 
 Use a private directory outside the checkout. New directories and databases have Unix modes `0700` and `0600`, subject to umask; existing permissions are not changed. Restrict access with your OS permissions (ACLs on Windows), including journal files and backups. Pair only in a private terminal; do not capture the QR in logs.
 
+Operator-only export, media retention, and restore-drill commands live in the Go CLI rather than MCP: see [operator data operations](docs/OPERATIONS.md). Ordinary exports and backups exclude the session database `whatsapp.db`; media pruning is explicit and never runs implicitly.
+
 1. Stop the MCP client and bridge before copying. Copy the entire data directory, including both databases and any SQLite sidecars, to a new private backup location. Protect the copy like the original: it contains message data and linked-device credentials.
 2. To restore, copy that snapshot into a **different** empty private directory. With both processes stopped, point both environments at the restored directory. Check history and linked-device state after startup; a backup cannot reactivate a session revoked by WhatsApp.
 3. Roll back a path change by stopping both processes and restoring the previous environment values. Keep both directories; do not replace, delete, or merge live database files.

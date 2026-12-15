@@ -6,6 +6,16 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+### Added
+
+- Opt-in R20 operator-only `whatsapp-ops` Go CLI for read-only JSONL export of
+  `messages.db`, explicit `os.OpenRoot` media-cache pruning with dry-run/apply
+  parity and scoped confirmation tokens, consistent `VACUUM INTO` message
+  backups, and non-destructive restore drills with integrity, schema-version, and
+  row-count checks. Ordinary exports and backups exclude `whatsapp.db`, audit
+  output is redacted, and no destructive retention or bulk-export capability is
+  exposed to MCP or Python. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
 ## [0.2.0] - 2026-12-15
 
 ### Fixed
