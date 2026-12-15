@@ -1,0 +1,69 @@
+---
+name: whatsapp-mcp-revival
+
+services:
+  whatsapp-bridge:
+    build:
+      context: .
+      dockerfile: whatsapp-bridge/Dockerfile
+    image: whatsapp-mcp-bridge:r17
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - whatsapp_data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 35s
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      WHATSAPP_MCP_DATA_DIR: /data
+      WHATSAPP_MCP_BRIDGE_TOKEN: ${WHATSAPP_MCP_BRIDGE_TOKEN:-}
+      WHATSAPP_MCP_ALLOWED_RECIPIENTS: ${WHATSAPP_MCP_ALLOWED_RECIPIENTS:-}
+      WHATSAPP_MCP_ENABLE_TEXT_SEND: ${WHATSAPP_MCP_ENABLE_TEXT_SEND:-0}
+      WHATSAPP_MCP_ENABLE_REACTION_SEND: ${WHATSAPP_MCP_ENABLE_REACTION_SEND:-0}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+
+  whatsapp-mcp-server:
+    build:
+      context: .
+      dockerfile: whatsapp-mcp-server/Dockerfile
+    image: whatsapp-mcp-server:r17
+    profiles: ["mcp"]
+    stdin_open: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - whatsapp_data:/data:ro
+    network_mode: "service:whatsapp-bridge"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      WHATSAPP_MCP_DATA_DIR: /data
+      WHATSAPP_MCP_BRIDGE_TOKEN: ${WHATSAPP_MCP_BRIDGE_TOKEN:-}
+      WHATSAPP_MCP_ALLOWED_RECIPIENTS: ${WHATSAPP_MCP_ALLOWED_RECIPIENTS:-}
+      WHATSAPP_MCP_ENABLE_TEXT_SEND: ${WHATSAPP_MCP_ENABLE_TEXT_SEND:-0}
+      WHATSAPP_MCP_ENABLE_REACTION_SEND: ${WHATSAPP_MCP_ENABLE_REACTION_SEND:-0}
+    depends_on:
+      whatsapp-bridge:
+        condition: service_healthy
+
+volumes:
+  whatsapp_data:

@@ -41,6 +41,13 @@ WhatsApp or Meta.
   disabled. Offline-verified with a fake transport; live group retrieval remains
   unverified. No schema or dependency changes.
 
+- Source-only Docker and Compose packaging for Linux amd64: multi-stage Go and
+  Python builds, non-root UID `10001` runtimes, read-only containers, a named
+  private data volume, no published bridge ports, an MCP container sharing the
+  bridge's network namespace so `127.0.0.1:8080` stays loopback-only, a Go
+  `/livez` healthcheck helper, and a 35-second stop grace period over the Go
+  drain timeout. See [docs/DOCKER.md](docs/DOCKER.md). No image is published.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added

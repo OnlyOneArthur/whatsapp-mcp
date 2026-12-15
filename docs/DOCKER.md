@@ -1,0 +1,199 @@
+# Docker and Compose packaging
+
+Status: source packaging for Linux amd64, verified with Docker 29.10.2 and
+Compose 5.8.1 in this checkout. No container image is published. Live WhatsApp
+pairing, message delivery, and GUI-client behavior remain unverified in a
+container. Read [SECURITY.md](../SECURITY.md) before exposing any data path.
+
+## What this topology does
+
+```text
+host
+└── compose network
+    ├── whatsapp-bridge container
+    │   ├── WhatsApp websocket via whatsmeow
+    │   ├── HTTP listener on 127.0.0.1:8080 (inside its namespace only)
+    │   └── /data named volume: messages.db + whatsapp.db
+    └── whatsapp-mcp-server container
+        ├── network_mode: service:whatsapp-bridge
+        ├── reaches the bridge at 127.0.0.1:8080
+        └── /data mounted read-only
+```
+
+The bridge has **no published ports**. A normal sibling container gets its own
+network namespace, so the bridge's `127.0.0.1:8080` is not reachable from that
+sibling. The MCP container deliberately shares the bridge's network namespace
+with `network_mode: "service:whatsapp-bridge"`; that is why it can use the
+bridge's loopback address without changing the bridge bind address to
+`0.0.0.0`. The MCP server remains stdio-only and exposes no port.
+
+## Threat model
+
+Protected assets are the linked-device session (`whatsapp.db`), message history
+(`messages.db`), the bearer token, and any media retained in the volume.
+
+Controls in this packaging:
+
+- `.dockerignore` excludes `.git`, stores, `*.db` and sidecars, `.env*`, virtual
+  environments, orchestration state, and build output. Real session material
+  must never enter a build context.
+- Both images run as UID/GID `10001`, not root. The bridge volume directory is
+  created `0700` and owned by that UID.
+- Both containers use `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]`, and
+  `no-new-privileges:true`. No Docker socket is mounted.
+- The bridge has no host-published ports. The MCP container shares the bridge
+  namespace and mounts `/data` read-only.
+- The bridge keeps its authentication, exact-recipient allowlist, action gates,
+  and fail-closed defaults. An empty token means read-only operation; an empty
+  allowlist permits no send or reaction.
+- `stop_grace_period: 35s` exceeds the Go bridge's `30s` shutdown timeout, so
+  Docker sends `SIGTERM` and allows the bridge to drain before `SIGKILL`.
+
+Residual risk: the host root, anyone who can use the Docker daemon, and anyone
+who can read the volume can read the session and message data. This topology
+does not add encryption at rest, per-user isolation, or remote authentication.
+Do not publish the bridge port, add a Docker socket, or attach an MCP client to
+an untrusted host. The two containers intentionally share a network namespace;
+do not run unrelated processes in the MCP container.
+
+## Build and start
+
+From the repository root:
+
+```bash
+docker compose config -q
+docker compose build
+docker compose up -d whatsapp-bridge
+docker compose logs -f whatsapp-bridge
+```
+
+The image builder uses Go 1.26, matching `whatsapp-bridge/go.mod` (`go 1.26.0`
+and `toolchain go1.26.12`). A Go 1.24 image cannot build this module as written.
+
+### Pairing
+
+The first start has no session and normally prints a QR code. Compose without a
+TTY suppresses interactive QR output, so pair with an attached terminal:
+
+```bash
+docker compose stop whatsapp-bridge
+docker compose run --rm -it whatsapp-bridge
+```
+
+Scan the QR with WhatsApp, wait for the linked-device confirmation, then press
+`Ctrl-C`. The session is stored in the named volume. Start the long-running
+service again:
+
+```bash
+docker compose up -d whatsapp-bridge
+```
+
+Do not run the pairing container and the service container against the same
+volume at the same time. Pairing that emits "code_expired" has not linked an
+account; start over with a fresh QR.
+
+## Configuration
+
+Copy `.env.example` to a private `.env` in the repository root, or export the
+same variables in your launcher. The compose file loads `.env` only when it
+exists and passes explicit fail-closed defaults otherwise.
+
+| Variable | Default in compose | Effect |
+| --- | --- | --- |
+| `WHATSAPP_MCP_DATA_DIR` | `/data` | Fixed inside both containers. |
+| `WHATSAPP_MCP_BRIDGE_TOKEN` | empty | Empty means no authenticated writes. Generate with `openssl rand -hex 32`. |
+| `WHATSAPP_MCP_ALLOWED_RECIPIENTS` | empty | Exact JIDs only; empty allows no recipient. |
+| `WHATSAPP_MCP_ENABLE_TEXT_SEND` | `0` | Must be exactly `1` to enable text sends. |
+| `WHATSAPP_MCP_ENABLE_REACTION_SEND` | `0` | Must be exactly `1` to enable reactions. |
+
+The image does not copy `.env`; it is read at runtime. The token must match in
+both services. There is no unauthenticated fallback.
+
+### Run MCP over stdio
+
+The MCP service is in the `mcp` profile so `docker compose up` does not start an
+interactive stdio process by default. For a client that can launch a command,
+use a command equivalent to:
+
+```bash
+docker compose --profile mcp run --rm -T whatsapp-mcp-server
+```
+
+The `-T` flag disables pseudo-TTY allocation so JSON-RPC stays on stdout. The
+container waits for JSON-RPC on stdin, reaches the bridge through the shared
+namespace, and exits when stdin closes. Do not add a published port: the MCP
+server is not an HTTP service.
+
+## Volume permissions, backup, and restore
+
+The image creates `/data` with mode `0700`, owner `10001:10001`; the named volume
+inherits that ownership on first use. Verify on your host:
+
+```bash
+docker compose run --rm --entrypoint id whatsapp-bridge
+docker compose run --rm --entrypoint stat whatsapp-bridge -c '%a:%u:%g %n' /data
+```
+
+Back up the whole volume, including both databases and sidecars, while both
+services are stopped:
+
+```bash
+mkdir -p backups
+docker compose stop
+docker run --rm --user 0 \
+  -v whatsapp-mcp-revival_whatsapp_data:/data:ro \
+  -v "$PWD/backups":/backup \
+  debian:bookworm-slim \
+  tar -C /data -czf /backup/whatsapp-data.tgz .
+```
+
+Restore into a **new** project/volume, never over a live volume:
+
+```bash
+docker volume create whatsapp-mcp-restore_whatsapp_data
+docker run --rm --user 0 \
+  -v whatsapp-mcp-restore_whatsapp_data:/data \
+  -v "$PWD/backups":/backup \
+  debian:bookworm-slim \
+  sh -c 'tar -C /data -xzf /backup/whatsapp-data.tgz && chown -R 10001:10001 /data'
+docker compose -p whatsapp-mcp-restore up -d whatsapp-bridge
+```
+
+A restore cannot reactivate a session revoked by WhatsApp. Keep the original
+volume until the restored copy has been checked. Never merge or delete live
+database files; use a copy.
+
+## Graceful stop and health
+
+```bash
+docker compose stop -t 35 whatsapp-bridge
+```
+
+The container exits with status 0 after `SIGTERM` in the tested fresh-volume
+case. The Compose-wide `stop_grace_period` is 35 seconds, longer than the Go
+drain timeout. If the drain exceeds it, Docker may still send `SIGKILL`; inspect
+logs and do not treat a forced exit as clean.
+
+Both images use `/usr/local/bin/healthcheck`, a small Go helper that calls the
+fixed `http://127.0.0.1:8080/livez` and accepts only HTTP 204. `/livez` proves
+the process is alive; it does **not** prove a WhatsApp session is linked or
+healthy. The MCP container waits for the bridge health condition before start.
+
+## Verified in this checkout
+
+- `docker compose config -q`: pass.
+- `docker compose build` for both images: pass.
+- Image runtime users: `10001:10001`; no exposed/published ports.
+- Fresh named volume: bridge health 204, `/data` mode `700:10001:10001`,
+  `messages.db` and `whatsapp.db` created, root filesystem read-only, stop exit
+  status 0.
+- MCP: UID `10001`, read-only volume, loopback reachability to `/livez` returned
+  204, MCP `initialize` and `tools/list` succeeded over stdio.
+- Restored-volume copy: bridge started with the real healthcheck and stopped
+  with exit status 0; this used synthetic volume data only.
+
+Not verified: live QR scanning or session linking, live message/reaction/quote/
+edit/revoke/read-receipt delivery, media, GUI clients, ARM64 or non-Linux hosts,
+container image signing, and published-image supply chain. The host had an
+unrelated process already listening on `127.0.0.1:8080`; the container was
+verified to have no published ports and to keep its own loopback listener.

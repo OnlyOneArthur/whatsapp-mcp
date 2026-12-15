@@ -59,6 +59,16 @@ field types, and returns at most 100 participants. Tests use a fake SDK
 function and the real loopback route; live group retrieval, participant/admin
 semantics and SDK side effects are not verified against a linked account.
 
+## Container packaging (R17)
+
+The source-only [Docker and Compose packaging](DOCKER.md) keeps the bridge bound
+to `127.0.0.1:8080` with no published host ports. The MCP container shares the
+bridge's network namespace (`network_mode: service:whatsapp-bridge`) rather than
+moving the bridge to `0.0.0.0`; both run read-only as UID `10001`, with a named
+private volume only on the bridge. This changes packaging, not the trust
+boundary: MCP still uses stdio JSON-RPC and the bridge still owns WhatsApp
+connectivity and writes.
+
 ## Inbound edits and revokes
 
 Live ingestion treats `ProtocolMessage_MESSAGE_EDIT` and `ProtocolMessage_REVOKE`

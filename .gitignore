@@ -7,3 +7,5 @@ whatsapp.log
 # Go bridge build output and local store inside the package directory
 whatsapp-bridge/whatsapp-client
 whatsapp-bridge/store/
+# Local Docker volume backups; never commit message or session data.
+backups/

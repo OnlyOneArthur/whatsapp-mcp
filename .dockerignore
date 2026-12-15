@@ -1,0 +1,37 @@
+# Keep sessions, credentials, databases, local state and build output out of
+# every Docker build context. The bridge data directory is a runtime volume.
+.git
+.git/**
+.github
+store
+**/store
+*.db
+**/*.db
+*.db-wal
+**/*.db-wal
+*.db-shm
+**/*.db-shm
+*.db-journal
+**/*.db-journal
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+.venv
+**/.venv
+__pycache__
+**/__pycache__
+.orchestration
+.pi
+dist
+**/dist
+build
+**/build
+backups
+**/backups
+*.tgz
+*.tar.gz
+whatsapp-bridge/whatsapp-client
+*.log
