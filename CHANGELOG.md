@@ -6,6 +6,8 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-16
+
 ### Added
 
 - Opt-in R20 operator-only `whatsapp-ops` Go CLI for read-only JSONL export of
