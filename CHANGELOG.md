@@ -6,6 +6,10 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+### Docs
+
+- Document the shipped v0.2.1 status and 2026-12-16 redacted live self-chat verification in `ROADMAP.md`, and add a hardened portable systemd `--user` unit template with installation, interactive pairing, and background-operation guidance in [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
 ## [0.2.1] - 2026-12-16
 
 ### Added

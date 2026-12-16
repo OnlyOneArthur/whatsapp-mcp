@@ -1,0 +1,23 @@
+# First-time QR pairing must be completed interactively in a private terminal
+# before enabling this headless user service. Do not put secrets in this unit.
+[Unit]
+Description=WhatsApp MCP bridge (headless, paired session)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/whatsapp-bridge
+EnvironmentFile=%h/.config/whatsapp-mcp/bridge.env
+WorkingDirectory=%h/.local/share/whatsapp-mcp
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=35
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

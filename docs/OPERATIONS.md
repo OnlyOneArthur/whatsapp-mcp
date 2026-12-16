@@ -135,3 +135,63 @@ whatsapp-ops restore-verify --backup /private/backups/messages-2026-12-15.db \
   HTTP route. The bridge and Python behavior are unchanged.
 - Offline tests use synthetic databases and media trees. They prove containment,
   redaction, parity, and restore checks without live WhatsApp data.
+
+## Background systemd user operation
+
+The Python MCP server reads `messages.db` on demand, so read-only searches,
+history and contact queries work while the Go bridge is stopped. The bridge
+must run for live WhatsApp sync, outbound writes, media transfers and live
+lookups. Keep it running for always-on use; a linked device can expire if it
+stays offline too long.
+
+The unit template at `docs/systemd/whatsapp-bridge.service` runs the bridge
+headless from `%h/.local/bin/whatsapp-bridge`, reads
+`%h/.config/whatsapp-mcp/bridge.env`, and works in
+`%h/.local/share/whatsapp-mcp`. It contains no credentials, JIDs or
+machine-specific paths. Install it and prepare the private environment file:
+
+```sh
+install -d -m 0700 \
+  "$HOME/.local/bin" "$HOME/.config/whatsapp-mcp" \
+  "$HOME/.config/systemd/user" "$HOME/.local/share/whatsapp-mcp"
+(cd whatsapp-bridge && CGO_ENABLED=1 go build -mod=readonly \
+  -o "$HOME/.local/bin/whatsapp-bridge" .)
+chmod 0700 "$HOME/.local/bin/whatsapp-bridge"
+install -m 0600 /dev/null "$HOME/.config/whatsapp-mcp/bridge.env"
+# Edit bridge.env with private values, including an absolute WHATSAPP_MCP_DATA_DIR
+# and WHATSAPP_MCP_BRIDGE_TOKEN (64 hex characters); see .env.example.
+chmod 0600 "$HOME/.config/whatsapp-mcp/bridge.env"
+install -m 0644 docs/systemd/whatsapp-bridge.service \
+  "$HOME/.config/systemd/user/whatsapp-bridge.service"
+```
+
+First-time QR pairing must be done interactively in a private terminal, not by
+this headless unit. Start the bridge once in the foreground with the same
+environment file, scan the QR with the dedicated test account, wait for the
+linked-device confirmation, then stop it with Ctrl-C before starting the
+service. Never capture or share the QR, and do not print `bridge.env`:
+
+```sh
+set -a
+. "$HOME/.config/whatsapp-mcp/bridge.env"
+set +a
+( cd "$HOME/.local/share/whatsapp-mcp" && "$HOME/.local/bin/whatsapp-bridge" )
+```
+
+After pairing, reload and control the user service:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable whatsapp-bridge.service
+systemctl --user start whatsapp-bridge.service
+systemctl --user status whatsapp-bridge.service
+systemctl --user stop whatsapp-bridge.service
+journalctl --user -u whatsapp-bridge.service -f
+```
+
+The unit sends `SIGTERM` and allows 35 seconds to stop, exceeding the bridge's
+30-second graceful shutdown timeout. `systemctl --user` follows the login
+session; on a headless host that must keep the bridge running without an active
+login, review the host policy and enable user lingering separately with
+`loginctl enable-linger "$USER"`. Live session recovery and Docker Compose QR
+pairing remain unverified.
