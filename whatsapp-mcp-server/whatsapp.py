@@ -1290,6 +1290,17 @@ def send_message(
     if 400 <= response.status_code < 500:
         return False, f"Bridge rejected the send (HTTP {response.status_code})", None
     if response.status_code != 200:
+        if response.status_code == 502:
+            try:
+                result = response.json()
+            except ValueError:
+                result = None
+            if (
+                isinstance(result, dict)
+                and result.get("success") is False
+                and result.get("message") == "Not connected to WhatsApp"
+            ):
+                return False, "Not connected to WhatsApp", None
         return (
             False,
             f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown",

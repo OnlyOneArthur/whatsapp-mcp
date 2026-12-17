@@ -1541,6 +1541,93 @@ class TextSendTests(unittest.TestCase):
             (False, "Bridge failed to confirm delivery (HTTP 502); delivery may be unknown", None),
         )
 
+    def test_disconnected_502_is_reported_without_uncertainty(self):
+        self.client.post.return_value.status_code = 502
+        self.assertEqual(
+            self.send(
+                {"success": False, "message": "Not connected to WhatsApp"}
+            ),
+            (False, "Not connected to WhatsApp", None),
+        )
+
+    def test_502_stays_ambiguous_without_the_exact_safe_contract(self):
+        response = self.client.post.return_value
+        response.status_code = 502
+        generic = (
+            "Bridge failed to confirm delivery (HTTP 502); "
+            "delivery may be unknown"
+        )
+        for payload in (
+            {
+                "success": False,
+                "message": "WhatsApp send failed; delivery may be unknown",
+            },
+            {"success": False, "message": "Not connected to WhatsApp "},
+            {"success": False, "message": "unexpected bridge detail"},
+            {"success": True, "message": "Not connected to WhatsApp"},
+            {"success": 0, "message": "Not connected to WhatsApp"},
+            {"message": "Not connected to WhatsApp"},
+            "Not connected to WhatsApp",
+            ["Not connected to WhatsApp"],
+        ):
+            with self.subTest(payload=payload):
+                response.json.side_effect = None
+                response.json.return_value = payload
+                self.assertEqual(
+                    whatsapp.send_message(self.RECIPIENT, "Fixture"),
+                    (False, generic, None),
+                )
+
+        response.json.side_effect = ValueError("not json")
+        response.text = "Not connected to WhatsApp"
+        self.assertEqual(
+            whatsapp.send_message(self.RECIPIENT, "Fixture"),
+            (False, generic, None),
+        )
+
+        response.json.side_effect = None
+        response.json.return_value = {
+            "success": False,
+            "message": "Not connected to WhatsApp",
+        }
+        for status, expected in (
+            (400, "Bridge rejected the send (HTTP 400)"),
+            (
+                500,
+                "Bridge failed to confirm delivery (HTTP 500); "
+                "delivery may be unknown",
+            ),
+            (
+                503,
+                "Bridge failed to confirm delivery (HTTP 503); "
+                "delivery may be unknown",
+            ),
+        ):
+            with self.subTest(status=status):
+                response.status_code = status
+                self.assertEqual(
+                    whatsapp.send_message(self.RECIPIENT, "Fixture"),
+                    (False, expected, None),
+                )
+
+        response.status_code = 200
+        self.assertEqual(
+            whatsapp.send_message(self.RECIPIENT, "Fixture"),
+            (
+                False,
+                "Bridge did not confirm the send; delivery may be unknown",
+                None,
+            ),
+        )
+
+        import requests
+
+        self.client.post.side_effect = requests.Timeout("fixture")
+        self.assertEqual(
+            whatsapp.send_message(self.RECIPIENT, "Fixture"),
+            (False, "Bridge request failed; delivery may be unknown", None),
+        )
+
     def test_plain_send_404_is_not_reported_as_a_reply_target(self):
         self.client.post.return_value.status_code = 404
         self.assertEqual(
