@@ -92,9 +92,9 @@ func TestHealthcheckTargets(t *testing.T) {
 func TestParseHealthcheckArgs(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		args     []string
-		want     bool
-		wantErr  bool
+		args    []string
+		want    bool
+		wantErr bool
 	}{
 		{nil, false, false},
 		{[]string{"-ready"}, true, false},
