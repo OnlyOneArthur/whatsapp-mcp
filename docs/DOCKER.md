@@ -109,6 +109,8 @@ exists and passes explicit fail-closed defaults otherwise.
 | `WHATSAPP_MCP_ENABLE_TEXT_SEND` | `0` | Must be exactly `1` to enable text sends. |
 | `WHATSAPP_MCP_ENABLE_REACTION_SEND` | `0` | Must be exactly `1` to enable reactions. |
 | `WHATSAPP_MCP_ENABLE_GROUP_INFO` | `0` | Must be exactly `1` to enable live group info. |
+| `WHATSAPP_MCP_ENABLE_PROFILE_PICTURE` | `0` | Must be exactly `1` to enable bounded profile-picture metadata; reuses the token and exact allowlist. |
+| `WHATSAPP_MCP_FTS_DB_PATH` | unset | Optional absolute derived-index path; leave unset in base Compose and use `docker-compose.fts.yml` to opt in. |
 | `WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD` | `0` | Must be exactly `1` to enable media downloads. |
 | `WHATSAPP_MCP_ENABLE_MEDIA_SEND` | `0` | Must be exactly `1` to enable staged media sends. |
 | `WHATSAPP_MCP_MEDIA_SEND_DIR` | empty | Absolute private staging directory; required for media sends. |
@@ -117,7 +119,38 @@ exists and passes explicit fail-closed defaults otherwise.
 | `WHATSAPP_MCP_ENABLE_MARK_READ` | `0` | Must be exactly `1` to enable read receipts. |
 
 The image does not copy `.env`; it is read at runtime. The token must match in
-both services. There is no unauthenticated fallback.
+both services. There is no unauthenticated fallback. Profile-picture metadata is
+disabled by default; enabling it requires the exact canonical JID in
+`WHATSAPP_MCP_ALLOWED_RECIPIENTS` and returns metadata only, never image bytes.
+
+### Opt-in derived FTS index
+
+The base Compose model leaves FTS disabled and mounts no FTS directory; `/data`
+stays read-only for the MCP server and the root filesystem stays read-only. The
+separate `docker-compose.fts.yml` override is not loaded automatically. It adds
+only a private writable bind mount at `/fts` for the MCP server and sets
+`WHATSAPP_MCP_FTS_DB_PATH=/fts/fts-index.db`.
+
+Prepare an existing private host directory outside `/data`, with mode `0700`
+and owned or writable by container UID/GID `10001:10001` (use the mapped
+equivalent if your host remaps ownership). `create_host_path: false` makes
+Compose refuse a missing directory. Mount only this derived-index directory,
+never message or session databases, their sidecars, or a shared public
+directory:
+
+```bash
+FTS_DIR="$HOME/whatsapp-fts"
+install -d -m 0700 "$FTS_DIR"
+sudo chown 10001:10001 "$FTS_DIR"
+WHATSAPP_MCP_FTS_HOST_DIR="$FTS_DIR" docker compose \
+  -f docker-compose.yml -f docker-compose.fts.yml \
+  --profile mcp run --rm -T whatsapp-mcp-server
+```
+
+Use that two-file form in an MCP client launcher when FTS is desired. Do not
+point `WHATSAPP_MCP_FTS_HOST_DIR` at `/data`, a session directory, or a shared
+public directory. To disable FTS, use the base Compose form again and keep
+`WHATSAPP_MCP_FTS_DB_PATH` commented in `.env`.
 
 ### Run MCP over stdio
 

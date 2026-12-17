@@ -1,0 +1,15 @@
+---
+# Opt-in derived FTS mount for the MCP server only. Use with docker-compose.yml;
+# this file is not loaded by default. Keep /data read-only and provide an
+# existing private host directory via WHATSAPP_MCP_FTS_HOST_DIR.
+services:
+  whatsapp-mcp-server:
+    volumes:
+      - type: bind
+        source: ${WHATSAPP_MCP_FTS_HOST_DIR:?Set private FTS directory}
+        target: /fts
+        read_only: false
+        bind:
+          create_host_path: false
+    environment:
+      WHATSAPP_MCP_FTS_DB_PATH: /fts/fts-index.db
