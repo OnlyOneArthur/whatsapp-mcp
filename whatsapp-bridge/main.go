@@ -426,16 +426,79 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 
 var textRecipientJID = regexp.MustCompile(`^(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)$`)
 
-func newRESTServer(port int, mux *http.ServeMux) *http.Server {
-	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
+type bridgeReadiness struct {
+	mu               sync.RWMutex
+	connected        func() bool
+	routesRegistered bool
+	loggedOut        bool
+}
+
+func newBridgeReadiness() *bridgeReadiness { return &bridgeReadiness{} }
+
+func (r *bridgeReadiness) setConnected(check func() bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.connected = check
+	r.mu.Unlock()
+}
+
+func (r *bridgeReadiness) markRoutesRegistered() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.routesRegistered = true
+	r.mu.Unlock()
+}
+
+func (r *bridgeReadiness) markLoggedOut() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.loggedOut = true
+	r.mu.Unlock()
+}
+
+func (r *bridgeReadiness) ready() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	connected := r.connected
+	routesRegistered := r.routesRegistered
+	loggedOut := r.loggedOut
+	r.mu.RUnlock()
+	return routesRegistered && !loggedOut && connected != nil && connected()
+}
+
+func newRESTServer(port int, mux *http.ServeMux, states ...*bridgeReadiness) *http.Server {
+	var readiness *bridgeReadiness
+	if len(states) > 0 {
+		readiness = states[0]
+	}
+	if readiness == nil {
+		readiness = newBridgeReadiness()
+	}
+	handleHealth := func(path string, ready func() bool) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if ready != nil && !ready() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+	handleHealth("/livez", nil)
+	handleHealth("/readyz", readiness.ready)
 	return &http.Server{
 		Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: mux,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
@@ -719,7 +782,8 @@ func main() {
 	workCtx, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
 	mux := http.NewServeMux()
-	server := newRESTServer(8080, mux)
+	readiness := newBridgeReadiness()
+	server := newRESTServer(8080, mux, readiness)
 	server.Handler = work.admitHTTP(server.Handler)
 	server.BaseContext = func(net.Listener) context.Context { return workCtx }
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", server.Addr)
@@ -777,6 +841,7 @@ func main() {
 	}
 	client.InitialAutoReconnect = false
 	configureMediaHTTPClient(client)
+	readiness.setConnected(func() bool { return client.IsConnected() && client.IsLoggedIn() })
 
 	messageStore, err := NewMessageStore(ctx)
 	if err != nil {
@@ -827,6 +892,7 @@ func main() {
 			logger.Infof("Connected to WhatsApp")
 
 		case *events.LoggedOut:
+			readiness.markLoggedOut()
 			logger.Warnf("Device logged out, please scan QR code to log in again")
 			handleTerminalDisconnect(lifecycle, v, cancelBridge)
 
@@ -901,6 +967,7 @@ func main() {
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
 		return ok, message, messageID, nil
 	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle))
+	readiness.markRoutesRegistered()
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
 }

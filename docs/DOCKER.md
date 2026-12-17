@@ -185,16 +185,21 @@ drain timeout. If the drain exceeds it, Docker may still send `SIGKILL`; inspect
 logs and do not treat a forced exit as clean.
 
 The bridge image uses `/usr/local/bin/healthcheck`, a small Go helper built with
-`CGO_ENABLED=0` that calls the fixed `http://127.0.0.1:8080/livez` and accepts
-only HTTP 204. `/livez` proves
+`CGO_ENABLED=0`. With no flags it calls the fixed
+`http://127.0.0.1:8080/livez` and accepts only HTTP 204. `/livez` proves
 the process is alive; it does **not** prove a WhatsApp session is linked or
-healthy. The MCP container waits for the bridge health condition before start.
+healthy. Compose runs `healthcheck -ready`, which calls the fixed
+`http://127.0.0.1:8080/readyz` and accepts only HTTP 204. `/readyz` returns 503
+until the API routes are registered and the WhatsApp session is connected and
+logged in; it also returns 503 on disconnection and after `LoggedOut`. The MCP
+container waits for the bridge health condition before start.
 
 Two intentional design choices are worth calling out:
 
 - `/livez` is process liveness only. A `LoggedOut` event does not automatically
-  cancel the process, because that would race the SDK's session deletion;
-  operators review the logs and restart the container deliberately.
+  cancel the process, because that would race the SDK's session deletion; it
+  latches `/readyz` to 503 instead. Operators review the logs and restart the
+  container deliberately.
 - SQLite stays in `DELETE` journal mode because the MCP server mounts `/data`
   read-only. WAL mode needs `-shm` writes that fail on a read-only mount;
   `restart: unless-stopped` recovers crash journals on the writable bridge
@@ -205,9 +210,12 @@ Two intentional design choices are worth calling out:
 - `docker compose config -q`: pass.
 - `docker compose build` for both images: pass.
 - Image runtime users: `10001:10001`; no exposed/published ports.
-- Fresh named volume: bridge health 204, `/data` mode `700:10001:10001`,
-  `messages.db` and `whatsapp.db` created, root filesystem read-only, stop exit
-  status 0.
+- Fresh named volume: bridge `/livez` returned 204, `/data` mode
+  `700:10001:10001`, `messages.db` and `whatsapp.db` created, root filesystem
+  read-only, stop exit status 0. Compose now uses `healthcheck -ready`, so an
+  unpaired fresh volume is expected to remain at 503 until a session connects;
+  the readiness transitions are covered by synthetic Go tests, while live
+  pairing remains unverified.
 - MCP: UID `10001`, read-only volume, loopback reachability to `/livez` returned
   204, MCP `initialize` and `tools/list` succeeded over stdio with all 17 tools
   (baseline 13 plus `get_group_info`, `edit_message`, `revoke_message`,

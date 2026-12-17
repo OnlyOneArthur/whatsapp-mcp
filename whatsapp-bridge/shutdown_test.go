@@ -6,6 +6,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -125,7 +128,7 @@ func TestR08LivenessDuringStartupAndStop(t *testing.T) {
 		{http.MethodGet, "/livez?fixture=ignored", http.StatusNoContent},
 		{http.MethodHead, "/livez", http.StatusNoContent},
 		{http.MethodPost, "/livez", http.StatusMethodNotAllowed},
-		{http.MethodGet, "/readyz", http.StatusNotFound},
+		{http.MethodGet, "/readyz", http.StatusServiceUnavailable},
 		{http.MethodPost, "/api/send", http.StatusNotFound},
 		{http.MethodPost, "/api/download", http.StatusNotFound},
 	} {
@@ -181,6 +184,113 @@ func TestR08LivenessDuringStartupAndStop(t *testing.T) {
 		t.Fatalf("loopback address not released after shutdown: %v", err)
 	}
 	rebound.Close()
+}
+
+func TestBridgeReadinessTracksRoutesConnectionAndLogout(t *testing.T) {
+	readiness := newBridgeReadiness()
+	var connected atomic.Bool
+	connected.Store(true)
+	readiness.setConnected(func() bool { return connected.Load() })
+
+	mux := http.NewServeMux()
+	srv := newRESTServer(0, mux, readiness)
+	ln, err := net.Listen("tcp4", srv.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	defer srv.Close()
+	go func() { _ = srv.Serve(ln) }()
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: time.Second}
+	url := "http://" + ln.Addr().String()
+	check := func(method string, wantStatus int) {
+		t.Helper()
+		req, err := http.NewRequest(method, url+"/readyz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != wantStatus {
+			t.Fatalf("%s /readyz: status %d, want %d", method, res.StatusCode, wantStatus)
+		}
+		if res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s /readyz: Cache-Control = %q, want no-store", method, res.Header.Get("Cache-Control"))
+		}
+		if len(body) != 0 {
+			t.Fatalf("%s /readyz: body = %q, want empty", method, body)
+		}
+	}
+
+	check(http.MethodGet, http.StatusServiceUnavailable)
+	readiness.markRoutesRegistered()
+	check(http.MethodGet, http.StatusNoContent)
+	check(http.MethodHead, http.StatusNoContent)
+
+	connected.Store(false)
+	check(http.MethodGet, http.StatusServiceUnavailable)
+	connected.Store(true)
+	check(http.MethodGet, http.StatusNoContent)
+
+	readiness.markLoggedOut()
+	check(http.MethodGet, http.StatusServiceUnavailable)
+	connected.Store(false)
+	connected.Store(true)
+	check(http.MethodGet, http.StatusServiceUnavailable)
+}
+
+func TestBridgeReadinessConcurrentAccess(t *testing.T) {
+	readiness := newBridgeReadiness()
+	var connected atomic.Bool
+	readiness.setConnected(func() bool { return connected.Load() })
+	readiness.markRoutesRegistered()
+
+	mux := http.NewServeMux()
+	srv := newRESTServer(0, mux, readiness)
+	server := httptest.NewServer(srv.Handler)
+	defer server.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			connected.Store(i%2 == 0)
+			readiness.setConnected(func() bool { return connected.Load() })
+			if i%10 == 0 {
+				readiness.markRoutesRegistered()
+			}
+			if i == 150 {
+				readiness.markLoggedOut()
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		client := &http.Client{Timeout: time.Second}
+		for i := 0; i < 100; i++ {
+			res, err := client.Get(server.URL + "/readyz")
+			if err != nil {
+				t.Errorf("GET /readyz: %v", err)
+				return
+			}
+			_, _ = io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			if res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusServiceUnavailable {
+				t.Errorf("GET /readyz: status %d, want 204 or 503", res.StatusCode)
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
 
 func TestR08HTTPDrain(t *testing.T) {
