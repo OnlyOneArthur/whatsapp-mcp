@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -40,17 +39,11 @@ type reactionPolicy struct {
 }
 
 func loadReactionPolicy() reactionPolicy {
-	policy := reactionPolicy{
-		enabled: os.Getenv("WHATSAPP_MCP_ENABLE_REACTION_SEND") == "1",
-		allowed: make(map[string]bool),
+	runtime := loadRuntimePolicy()
+	return reactionPolicy{
+		enabled: runtime.capabilityEnabled("WHATSAPP_MCP_ENABLE_REACTION_SEND"),
+		allowed: runtime.allowedRecipients(),
 	}
-	for _, entry := range strings.Split(os.Getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS"), ",") {
-		jid := strings.TrimSpace(entry)
-		if textRecipientJID.MatchString(jid) {
-			policy.allowed[jid] = true
-		}
-	}
-	return policy
 }
 
 func (p reactionPolicy) authorize(chatJID string) error {

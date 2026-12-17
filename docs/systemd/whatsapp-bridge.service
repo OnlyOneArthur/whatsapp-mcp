@@ -6,6 +6,7 @@ Description=WhatsApp MCP bridge (headless, paired session)
 [Service]
 Type=simple
 ExecStart=%h/.local/bin/whatsapp-bridge
+Environment=WHATSAPP_MCP_ENV_FILE=%h/.config/whatsapp-mcp/bridge.env
 EnvironmentFile=%h/.config/whatsapp-mcp/bridge.env
 WorkingDirectory=%h/.local/share/whatsapp-mcp
 Restart=on-failure

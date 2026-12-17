@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -38,16 +37,11 @@ type groupInfoPolicy struct {
 }
 
 func loadGroupInfoPolicy() groupInfoPolicy {
-	policy := groupInfoPolicy{
-		enabled: os.Getenv("WHATSAPP_MCP_ENABLE_GROUP_INFO") == "1",
-		allowed: make(map[string]bool),
+	runtime := loadRuntimePolicy()
+	return groupInfoPolicy{
+		enabled: runtime.capabilityEnabled("WHATSAPP_MCP_ENABLE_GROUP_INFO"),
+		allowed: runtime.rawAllowedRecipients(),
 	}
-	for _, entry := range strings.Split(os.Getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS"), ",") {
-		if jid := strings.TrimSpace(entry); jid != "" {
-			policy.allowed[jid] = true
-		}
-	}
-	return policy
 }
 
 func (p groupInfoPolicy) authorize(chatJID string) error {

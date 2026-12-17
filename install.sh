@@ -129,6 +129,8 @@ out = []
 for line in lines:
     if line.startswith("ExecStart="):
         out.append("ExecStart=" + fmt_path(bin_dir + "/whatsapp-bridge"))
+    elif line.startswith("Environment=WHATSAPP_MCP_ENV_FILE="):
+        out.append("Environment=" + fmt_path("WHATSAPP_MCP_ENV_FILE=" + config_dir + "/bridge.env"))
     elif line.startswith("EnvironmentFile="):
         out.append("EnvironmentFile=" + fmt_path(config_dir + "/bridge.env"))
     elif line.startswith("WorkingDirectory="):
@@ -191,8 +193,11 @@ print(json.dumps({
     "mcpServers": {
         "whatsapp": {
             "command": sys.argv[1],
-            "env": {"WHATSAPP_MCP_DATA_DIR": sys.argv[2]},
+            "env": {
+                "WHATSAPP_MCP_DATA_DIR": sys.argv[2],
+                "WHATSAPP_MCP_ENV_FILE": sys.argv[3],
+            },
         }
     }
 }, indent=2))
-' "$BIN_DIR/whatsapp-mcp-server" "$DATA_DIR"
+' "$BIN_DIR/whatsapp-mcp-server" "$DATA_DIR" "$CONFIG_DIR/bridge.env"

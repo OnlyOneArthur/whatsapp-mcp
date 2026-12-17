@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -54,17 +53,11 @@ type actionPolicy struct {
 }
 
 func loadActionPolicy(envVar string) actionPolicy {
-	policy := actionPolicy{
-		enabled: os.Getenv(envVar) == "1",
-		allowed: make(map[string]bool),
+	runtime := loadRuntimePolicy()
+	return actionPolicy{
+		enabled: runtime.capabilityEnabled(envVar),
+		allowed: runtime.allowedRecipients(),
 	}
-	for _, entry := range strings.Split(os.Getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS"), ",") {
-		jid := strings.TrimSpace(entry)
-		if textRecipientJID.MatchString(jid) {
-			policy.allowed[jid] = true
-		}
-	}
-	return policy
 }
 
 func (p actionPolicy) allows(chatJID string) bool {
@@ -399,9 +392,10 @@ func writeActionResponse(w http.ResponseWriter, success bool, message string) {
 	_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
 }
 
-func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) http.HandlerFunc, actions *actionService) {
+func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) http.HandlerFunc, actions *actionService, approvals *approvalQueue) {
 	mux.HandleFunc("/api/edit", protect(func(w http.ResponseWriter, r *http.Request) {
 		policy := loadActionPolicy("WHATSAPP_MCP_ENABLE_MESSAGE_EDIT")
+		runtime := loadRuntimePolicy()
 		if !policy.enabled {
 			http.Error(w, "Message editing is disabled", http.StatusForbidden)
 			return
@@ -410,7 +404,8 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 		if !decodeActionJSON(w, r, &req) {
 			return
 		}
-		if !policy.allows(req.ChatJID) {
+		recipientAllowed := policy.allows(req.ChatJID)
+		if !recipientAllowed && (!runtime.approvalQueueEnabled() || approvals == nil) {
 			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
 			return
 		}
@@ -444,6 +439,40 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 			mapLookupError(w, err)
 			return
 		}
+		if !recipientAllowed {
+			chatJID := req.ChatJID
+			preview := fmt.Sprintf("edit %s -> %s", messageID, newText)
+			writePendingApproval(w, approvals, "edit", chatJID, preview, func(execCtx context.Context) approvalExecResult {
+				if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_MESSAGE_EDIT") {
+					return approvalExecResult{Success: false, Message: "Message editing is disabled", Status: http.StatusForbidden}
+				}
+				callCtx, callCancel := context.WithTimeout(execCtx, sendRequestTimeout)
+				defer callCancel()
+				freshTarget, lookupErr := actions.lookupEdit(callCtx, chatJID, messageID)
+				if lookupErr != nil {
+					status := http.StatusInternalServerError
+					msg := "Message target lookup failed"
+					switch {
+					case errors.Is(lookupErr, errActionTargetNotFound):
+						status = http.StatusNotFound
+						msg = "Message target not found"
+					case errors.Is(lookupErr, errActionTargetIneligible):
+						status = http.StatusConflict
+						msg = "Message target is not eligible"
+					}
+					return approvalExecResult{Success: false, Message: msg, Status: status}
+				}
+				success, message := actions.edit(callCtx, chat, messageID, newText)
+				if success {
+					persistActionMirror(callCtx, actions, func(persistCtx context.Context) error {
+						return actions.store.updateEditedMessageContent(persistCtx, chatJID, messageID, freshTarget.Content, newText)
+					})
+					return approvalExecResult{Success: true, Message: message, Status: http.StatusOK}
+				}
+				return approvalExecResult{Success: false, Message: message, Status: http.StatusBadGateway}
+			})
+			return
+		}
 		success, message := actions.edit(ctx, chat, messageID, newText)
 		if success {
 			persistActionMirror(ctx, actions, func(persistCtx context.Context) error {
@@ -455,6 +484,7 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 
 	mux.HandleFunc("/api/revoke", protect(func(w http.ResponseWriter, r *http.Request) {
 		policy := loadActionPolicy("WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE")
+		runtime := loadRuntimePolicy()
 		if !policy.enabled {
 			http.Error(w, "Message revocation is disabled", http.StatusForbidden)
 			return
@@ -463,7 +493,8 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 		if !decodeActionJSON(w, r, &req) {
 			return
 		}
-		if !policy.allows(req.ChatJID) {
+		recipientAllowed := policy.allows(req.ChatJID)
+		if !recipientAllowed && (!runtime.approvalQueueEnabled() || approvals == nil) {
 			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
 			return
 		}
@@ -487,6 +518,39 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 			mapLookupError(w, err)
 			return
 		}
+		if !recipientAllowed {
+			chatJID := req.ChatJID
+			preview := fmt.Sprintf("revoke %s", messageID)
+			writePendingApproval(w, approvals, "revoke", chatJID, preview, func(execCtx context.Context) approvalExecResult {
+				if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE") {
+					return approvalExecResult{Success: false, Message: "Message revocation is disabled", Status: http.StatusForbidden}
+				}
+				callCtx, callCancel := context.WithTimeout(execCtx, sendRequestTimeout)
+				defer callCancel()
+				if _, lookupErr := actions.lookupRevoke(callCtx, chatJID, messageID); lookupErr != nil {
+					status := http.StatusInternalServerError
+					msg := "Message target lookup failed"
+					switch {
+					case errors.Is(lookupErr, errActionTargetNotFound):
+						status = http.StatusNotFound
+						msg = "Message target not found"
+					case errors.Is(lookupErr, errActionTargetIneligible):
+						status = http.StatusConflict
+						msg = "Message target is not eligible"
+					}
+					return approvalExecResult{Success: false, Message: msg, Status: status}
+				}
+				success, message := actions.revoke(callCtx, chat, messageID)
+				if success {
+					persistActionMirror(callCtx, actions, func(persistCtx context.Context) error {
+						return actions.store.updateRevokedMessageContent(persistCtx, chatJID, messageID)
+					})
+					return approvalExecResult{Success: true, Message: message, Status: http.StatusOK}
+				}
+				return approvalExecResult{Success: false, Message: message, Status: http.StatusBadGateway}
+			})
+			return
+		}
 		success, message := actions.revoke(ctx, chat, messageID)
 		if success {
 			persistActionMirror(ctx, actions, func(persistCtx context.Context) error {
@@ -498,6 +562,7 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 
 	mux.HandleFunc("/api/mark-read", protect(func(w http.ResponseWriter, r *http.Request) {
 		policy := loadActionPolicy("WHATSAPP_MCP_ENABLE_MARK_READ")
+		runtime := loadRuntimePolicy()
 		if !policy.enabled {
 			http.Error(w, "Read receipts are disabled", http.StatusForbidden)
 			return
@@ -506,7 +571,8 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 		if !decodeActionJSON(w, r, &req) {
 			return
 		}
-		if !policy.allows(req.ChatJID) {
+		recipientAllowed := policy.allows(req.ChatJID)
+		if !recipientAllowed && (!runtime.approvalQueueEnabled() || approvals == nil) {
 			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
 			return
 		}
@@ -541,6 +607,38 @@ func registerActionRoutes(mux *http.ServeMux, protect func(http.HandlerFunc) htt
 		targets, err := actions.lookupMarkRead(ctx, chat, ids)
 		if err != nil {
 			mapLookupError(w, err)
+			return
+		}
+		if !recipientAllowed {
+			chatJID := req.ChatJID
+			frozenIDs := append([]string(nil), ids...)
+			preview := fmt.Sprintf("mark_read %d message(s)", len(frozenIDs))
+			writePendingApproval(w, approvals, "mark_read", chatJID, preview, func(execCtx context.Context) approvalExecResult {
+				if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_MARK_READ") {
+					return approvalExecResult{Success: false, Message: "Read receipts are disabled", Status: http.StatusForbidden}
+				}
+				callCtx, callCancel := context.WithTimeout(execCtx, sendRequestTimeout)
+				defer callCancel()
+				freshTargets, lookupErr := actions.lookupMarkRead(callCtx, chat, frozenIDs)
+				if lookupErr != nil {
+					status := http.StatusInternalServerError
+					msg := "Message target lookup failed"
+					switch {
+					case errors.Is(lookupErr, errActionTargetNotFound):
+						status = http.StatusNotFound
+						msg = "Message target not found"
+					case errors.Is(lookupErr, errActionTargetIneligible):
+						status = http.StatusConflict
+						msg = "Message target is not eligible"
+					}
+					return approvalExecResult{Success: false, Message: msg, Status: status}
+				}
+				success, message := deliverMarkRead(callCtx, actions.markRead, actions.lifecycle, chat, freshTargets)
+				if success {
+					return approvalExecResult{Success: true, Message: message, Status: http.StatusOK}
+				}
+				return approvalExecResult{Success: false, Message: message, Status: http.StatusBadGateway}
+			})
 			return
 		}
 		success, message := deliverMarkRead(ctx, actions.markRead, actions.lifecycle, chat, targets)

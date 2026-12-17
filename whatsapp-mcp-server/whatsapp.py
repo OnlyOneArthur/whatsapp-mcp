@@ -1,8 +1,10 @@
 import json
 import logging
+import os
 import os.path
 import re
 import sqlite3
+import stat
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1234,6 +1236,104 @@ _BRIDGE_MESSAGE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _REPLY_TARGET = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
+_POLICY_MAX_BYTES = 64 * 1024
+_POLICY_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_APPROVAL_ID_RE = re.compile(r"^apr_[0-9a-f]{16}$")
+
+
+def _load_runtime_policy() -> dict[str, str] | None:
+    """Read WHATSAPP_MCP_ENV_FILE live per call, failing closed on any security error."""
+    env_path = os.getenv("WHATSAPP_MCP_ENV_FILE", "").strip()
+    if not env_path:
+        return None
+    if not os.path.isabs(env_path):
+        return {}
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(env_path, flags)
+    except OSError:
+        return {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return {}
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            return {}
+        if (st.st_mode & 0o077) != 0:
+            return {}
+        if st.st_size > _POLICY_MAX_BYTES:
+            return {}
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(_POLICY_MAX_BYTES + 1)
+    except OSError:
+        return {}
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if len(raw) > _POLICY_MAX_BYTES:
+        return {}
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return {}
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            return {}
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not _POLICY_KEY_RE.fullmatch(key):
+            return {}
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in val):
+            return {}
+        values[key] = val
+    return values
+
+
+def _policy_get(policy: dict[str, str] | None, key: str, default: str = "") -> str:
+    if policy is None:
+        return os.getenv(key, default)
+    return policy.get(key, default)
+
+
+def _recipient_allowed_or_queueable(
+    policy: dict[str, str] | None,
+    recipient: str,
+    pattern: re.Pattern[str],
+    allow_queue: bool = True,
+) -> bool:
+    if not pattern.fullmatch(recipient):
+        return False
+    allowed = _policy_get(policy, "WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
+    if any(recipient == entry.strip() for entry in allowed):
+        return True
+    return allow_queue and _policy_get(policy, "WHATSAPP_MCP_APPROVAL_QUEUE") == "1"
+
+
+def _pending_approval_message(response: requests.Response) -> str | None:
+    if response.status_code != 202:
+        return None
+    try:
+        result = response.json()
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or result.get("status") != "pending_approval":
+        return None
+    approval_id = result.get("approval_id")
+    if not isinstance(approval_id, str) or not _APPROVAL_ID_RE.fullmatch(approval_id):
+        return None
+    return (
+        f"Pending approval ({approval_id}). "
+        f"Run: whatsapp-ops approve {approval_id} (or add --allow to trust this contact)"
+    )
+
+
 def _bridge_message_id(value: object) -> str | None:
     """Return the bridge message id only when it is a bounded opaque token.
 
@@ -1249,14 +1349,12 @@ def _bridge_message_id(value: object) -> str | None:
 def send_message(
     recipient: str, message: str, reply_to_message_id: str | None = None
 ) -> tuple[bool, str, str | None]:
-    if os.getenv("WHATSAPP_MCP_ENABLE_TEXT_SEND") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_TEXT_SEND") != "1":
         return False, "Text sending is disabled", None
-    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    if not re.fullmatch(
-        r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient
-    ) or not any(recipient == entry.strip() for entry in allowed):
+    if not _recipient_allowed_or_queueable(policy, recipient, _REACTION_CHAT_JID):
         return False, "Recipient is not allowed", None
-    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured", None
     if not message.strip():
@@ -1283,6 +1381,11 @@ def send_message(
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown", None
+    pending = _pending_approval_message(response)
+    if pending is not None:
+        return False, pending, None
+    if response.status_code == 429:
+        return False, "Too many pending approvals", None
     if response.status_code == 404 and reply_to_message_id is not None:
         return False, "Reply target not found", None
     if response.status_code == 409:
@@ -1343,14 +1446,12 @@ def _valid_reaction_emoji(emoji: str) -> bool:
 
 
 def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str]:
-    if os.getenv("WHATSAPP_MCP_ENABLE_REACTION_SEND") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_REACTION_SEND") != "1":
         return False, "Reactions are disabled"
-    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    if not _REACTION_CHAT_JID.fullmatch(chat_jid) or not any(
-        chat_jid == entry.strip() for entry in allowed
-    ):
+    if not _recipient_allowed_or_queueable(policy, chat_jid, _REACTION_CHAT_JID):
         return False, "Recipient is not allowed"
-    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured"
     target_id = message_id.strip()
@@ -1373,6 +1474,11 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown"
+    pending = _pending_approval_message(response)
+    if pending is not None:
+        return False, pending
+    if response.status_code == 429:
+        return False, "Too many pending approvals"
     if response.status_code == 404:
         return False, "Message target not found"
     if response.status_code == 409:
@@ -1467,14 +1573,12 @@ def _send_media(
     media_type: str | None,
     caption: str | None = None,
 ) -> tuple[bool, str]:
-    if os.getenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_MEDIA_SEND") != "1":
         return False, "Media sending is disabled"
-    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    if not re.fullmatch(
-        r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)", recipient
-    ) or not any(recipient == entry.strip() for entry in allowed):
+    if not _recipient_allowed_or_queueable(policy, recipient, _REACTION_CHAT_JID):
         return False, "Recipient is not allowed"
-    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured"
     if not _media_path_is_valid(media_path):
@@ -1503,6 +1607,11 @@ def _send_media(
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown"
+    pending = _pending_approval_message(response)
+    if pending is not None:
+        return False, pending
+    if response.status_code == 429:
+        return False, "Too many pending approvals"
     if response.status_code == 413:
         return False, "Media file is too large"
     if response.status_code == 403:
@@ -1543,17 +1652,20 @@ def _valid_action_message_id(value: str) -> bool:
         return False
 
 
-def _action_recipient_allowed(chat_jid: str) -> bool:
-    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    return bool(_ACTION_CHAT_JID.fullmatch(chat_jid)) and any(
-        chat_jid == entry.strip() for entry in allowed
-    )
+def _action_recipient_allowed(
+    chat_jid: str, policy: dict[str, str] | None = None
+) -> bool:
+    return _recipient_allowed_or_queueable(policy, chat_jid, _ACTION_CHAT_JID)
 
 
 def _post_action(
-    path: str, payload: dict[str, Any], action: str, success_message: str
+    path: str,
+    payload: dict[str, Any],
+    action: str,
+    success_message: str,
+    policy: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
-    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured"
     try:
@@ -1570,6 +1682,11 @@ def _post_action(
             )
     except requests.RequestException:
         return False, "Bridge request failed; delivery may be unknown"
+    pending = _pending_approval_message(response)
+    if pending is not None:
+        return False, pending
+    if response.status_code == 429:
+        return False, "Too many pending approvals"
     if response.status_code == 404:
         return False, "Message target not found"
     if response.status_code == 409:
@@ -1591,9 +1708,10 @@ def _post_action(
 
 
 def edit_message(chat_jid: str, message_id: str, message: str) -> tuple[bool, str]:
-    if os.getenv("WHATSAPP_MCP_ENABLE_MESSAGE_EDIT") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_MESSAGE_EDIT") != "1":
         return False, "Message editing is disabled"
-    if not _action_recipient_allowed(chat_jid):
+    if not _action_recipient_allowed(chat_jid, policy):
         return False, "Recipient is not allowed"
     target_id = message_id.strip()
     if not _valid_action_message_id(target_id):
@@ -1608,13 +1726,15 @@ def edit_message(chat_jid: str, message_id: str, message: str) -> tuple[bool, st
         {"chat_jid": chat_jid, "message_id": target_id, "message": new_text},
         "edit",
         "Message edited",
+        policy,
     )
 
 
 def revoke_message(chat_jid: str, message_id: str) -> tuple[bool, str]:
-    if os.getenv("WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE") != "1":
         return False, "Message revocation is disabled"
-    if not _action_recipient_allowed(chat_jid):
+    if not _action_recipient_allowed(chat_jid, policy):
         return False, "Recipient is not allowed"
     target_id = message_id.strip()
     if not _valid_action_message_id(target_id):
@@ -1624,13 +1744,15 @@ def revoke_message(chat_jid: str, message_id: str) -> tuple[bool, str]:
         {"chat_jid": chat_jid, "message_id": target_id},
         "revocation",
         "Message revoked",
+        policy,
     )
 
 
 def mark_read(chat_jid: str, message_ids: list[str]) -> tuple[bool, str]:
-    if os.getenv("WHATSAPP_MCP_ENABLE_MARK_READ") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_MARK_READ") != "1":
         return False, "Read receipts are disabled"
-    if not _action_recipient_allowed(chat_jid):
+    if not _action_recipient_allowed(chat_jid, policy):
         return False, "Recipient is not allowed"
     if (
         not isinstance(message_ids, list)
@@ -1655,6 +1777,7 @@ def mark_read(chat_jid: str, message_ids: list[str]) -> tuple[bool, str]:
         {"chat_jid": chat_jid, "message_ids": deduped},
         "mark-read",
         "Messages marked read",
+        policy,
     )
 
 
@@ -1771,14 +1894,14 @@ def _validated_group_info(expected_jid: str, group: object) -> GroupInfo | None:
 
 
 def get_group_info(chat_jid: str) -> GroupInfoResult:
-    if os.getenv("WHATSAPP_MCP_ENABLE_GROUP_INFO") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_GROUP_INFO") != "1":
         return _group_info_failure("Group info is disabled")
-    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    if not _GROUP_JID.fullmatch(chat_jid) or not any(
-        chat_jid == entry.strip() for entry in allowed
+    if not _recipient_allowed_or_queueable(
+        policy, chat_jid, _GROUP_JID, allow_queue=False
     ):
         return _group_info_failure("Recipient is not allowed")
-    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return _group_info_failure("Bridge credential is not configured")
 
@@ -1893,14 +2016,14 @@ def _validated_profile_picture(
 
 
 def get_profile_picture(jid: str, preview: bool = True) -> ProfilePictureResult:
-    if os.getenv("WHATSAPP_MCP_ENABLE_PROFILE_PICTURE") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_PROFILE_PICTURE") != "1":
         return _profile_picture_failure("Profile picture is disabled")
-    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    if not _PROFILE_JID.fullmatch(jid) or not any(
-        jid == entry.strip() for entry in allowed
+    if not _recipient_allowed_or_queueable(
+        policy, jid, _PROFILE_JID, allow_queue=False
     ):
         return _profile_picture_failure("Recipient is not allowed")
-    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return _profile_picture_failure("Bridge credential is not configured")
 
@@ -1964,14 +2087,14 @@ def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
 
 
 def download_media(message_id: str, chat_jid: str) -> tuple[bool, str, str | None]:
-    if os.getenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") != "1":
+    policy = _load_runtime_policy()
+    if _policy_get(policy, "WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") != "1":
         return False, "Media downloads are disabled", None
     if not _REACTION_CHAT_JID.fullmatch(chat_jid):
         return False, "Invalid chat JID", None
-    allowed = os.getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "").split(",")
-    if not any(chat_jid == entry.strip() for entry in allowed):
+    if not _recipient_allowed_or_queueable(policy, chat_jid, _REACTION_CHAT_JID):
         return False, "Recipient is not allowed", None
-    token = os.getenv("WHATSAPP_MCP_BRIDGE_TOKEN", "")
+    token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         return False, "Bridge credential is not configured", None
     target_id = message_id.strip() if isinstance(message_id, str) else ""
@@ -1991,6 +2114,11 @@ def download_media(message_id: str, chat_jid: str) -> tuple[bool, str, str | Non
             )
     except requests.RequestException:
         return False, "Bridge request failed; media may be unavailable", None
+    pending = _pending_approval_message(response)
+    if pending is not None:
+        return False, pending, None
+    if response.status_code == 429:
+        return False, "Too many pending approvals", None
     if response.status_code == 404:
         return False, "Message target not found", None
     if response.status_code == 409:

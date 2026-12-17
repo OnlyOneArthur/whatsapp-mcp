@@ -116,11 +116,23 @@ Point your MCP client at the installed command:
     "whatsapp": {
       "command": "/home/YOU/.local/bin/whatsapp-mcp-server",
       "env": {
-        "WHATSAPP_MCP_DATA_DIR": "/home/YOU/.local/share/whatsapp-mcp"
+        "WHATSAPP_MCP_DATA_DIR": "/home/YOU/.local/share/whatsapp-mcp",
+        "WHATSAPP_MCP_ENV_FILE": "/home/YOU/.config/whatsapp-mcp/bridge.env"
       }
     }
   }
 }
+```
+
+Setting `WHATSAPP_MCP_ENV_FILE` to the same private `0600` file used by `whatsapp-bridge.service` lets both processes pick up policy changes live without restarts. Manage capabilities, trusted contacts, and per-send approvals with `whatsapp-ops`:
+
+```bash
+whatsapp-ops policy enable full                 # enable all capabilities + approval queue
+whatsapp-ops policy allow +628123456789         # auto-send to trusted contact
+whatsapp-ops pending                            # list drafts awaiting approval
+whatsapp-ops approve apr_<id> [--allow]         # send draft (optionally trust contact)
+whatsapp-ops deny apr_<id>                      # discard draft
+whatsapp-ops policy disable full                # return to read-only immediately
 ```
 
 Override install locations with absolute paths via `WHATSAPP_MCP_BIN_DIR`, `WHATSAPP_MCP_VENV_DIR`, `WHATSAPP_MCP_DATA_DIR`, `WHATSAPP_MCP_CONFIG_DIR`, and `WHATSAPP_MCP_SYSTEMD_DIR` (see `./install.sh --help`).

@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -50,7 +48,7 @@ type MessageStore struct {
 
 const maxStoreTimestampUnix int64 = 253402300799
 
-func storeDSN(name string) (string, error) {
+func resolveStoreDir() (string, error) {
 	dir := os.Getenv("WHATSAPP_MCP_DATA_DIR")
 	if dir == "" {
 		dir = "store"
@@ -61,6 +59,14 @@ func storeDSN(name string) (string, error) {
 		}
 	} else if !filepath.IsAbs(dir) {
 		return "", errors.New("WHATSAPP_MCP_DATA_DIR must be absolute")
+	}
+	return dir, nil
+}
+
+func storeDSN(name string) (string, error) {
+	dir, err := resolveStoreDir()
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
@@ -527,6 +533,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 	var groupInfo *groupInfoService
 	var profilePicture *profilePictureService
 	var actions *actionService
+	var approvals *approvalQueue
 	for _, service := range services {
 		switch typed := service.(type) {
 		case *mediaService:
@@ -537,24 +544,15 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			profilePicture = typed
 		case *actionService:
 			actions = typed
-		}
-	}
-	token := os.Getenv("WHATSAPP_MCP_BRIDGE_TOKEN")
-	_, tokenErr := hex.DecodeString(token)
-	auth := []byte("Bearer " + token)
-	enabled := os.Getenv("WHATSAPP_MCP_ENABLE_TEXT_SEND") == "1"
-	allowed := make(map[string]bool)
-	for _, entry := range strings.Split(os.Getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS"), ",") {
-		jid := strings.TrimSpace(entry)
-		if textRecipientJID.MatchString(jid) {
-			allowed[jid] = true
+		case *approvalQueue:
+			approvals = typed
 		}
 	}
 
 	protect := func(handler http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			values := r.Header.Values("Authorization")
-			if len(token) != 64 || tokenErr != nil || len(values) != 1 || subtle.ConstantTimeCompare([]byte(values[0]), auth) != 1 {
+			policy := loadRuntimePolicy()
+			if !policy.validBridgeAuth(r.Header.Values("Authorization")) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				http.Error(w, "Authentication required", http.StatusUnauthorized)
 				return
@@ -568,6 +566,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		}
 	}
 	mux.HandleFunc("/api/send", protect(func(w http.ResponseWriter, r *http.Request) {
+		policy := loadRuntimePolicy()
 		var req SendMessageRequest
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		decoder.DisallowUnknownFields()
@@ -598,7 +597,8 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 				http.Error(w, "Media sending is disabled", http.StatusForbidden)
 				return
 			}
-			if !allowed[req.Recipient] {
+			recipientAllowed := policy.recipientAllowed(req.Recipient)
+			if !recipientAllowed && (!policy.approvalQueueEnabled() || approvals == nil) {
 				http.Error(w, "Recipient is not allowed", http.StatusForbidden)
 				return
 			}
@@ -606,19 +606,48 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 				http.Error(w, "Quoted replies are not supported for media sends", http.StatusBadRequest)
 				return
 			}
+			if !textRecipientJID.MatchString(req.Recipient) {
+				http.Error(w, "Invalid recipient JID", http.StatusBadRequest)
+				return
+			}
 			if _, err := types.ParseJID(req.Recipient); err != nil {
 				http.Error(w, "Invalid recipient JID", http.StatusBadRequest)
 				return
 			}
-			response, status := media.sendMedia(r.Context(), mediaSendInput{
+			input := mediaSendInput{
 				Recipient: req.Recipient, Message: req.Message, MediaPath: req.MediaPath, MediaType: req.MediaType, Caption: req.Caption,
-			})
+			}
+			if !recipientAllowed {
+				if !validMediaSendRelativePath(req.MediaPath) {
+					http.Error(w, "Invalid media path", http.StatusBadRequest)
+					return
+				}
+				if err := validateMediaCaption(req.Caption); err != nil {
+					http.Error(w, "Invalid caption", http.StatusBadRequest)
+					return
+				}
+				preview := fmt.Sprintf("media %s", req.MediaPath)
+				if req.Caption != "" {
+					preview += " | " + req.Caption
+				}
+				writePendingApproval(w, approvals, "send_media", req.Recipient, preview, func(execCtx context.Context) approvalExecResult {
+					if _, err := mediaSendEnabled(); err != nil {
+						return approvalExecResult{Success: false, Message: "Media sending is disabled", Status: http.StatusForbidden}
+					}
+					ctx, cancel := context.WithTimeout(execCtx, sendRequestTimeout)
+					defer cancel()
+					resp, status := media.sendMedia(ctx, input)
+					return approvalExecResult{Success: resp.Success, Message: resp.Message, MessageID: resp.MessageID, Status: status}
+				})
+				return
+			}
+			response, status := media.sendMedia(r.Context(), input)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(response)
 			return
 		}
-		if !enabled {
+		if !policy.capabilityEnabled("WHATSAPP_MCP_ENABLE_TEXT_SEND") {
 			http.Error(w, "Text sending is disabled", http.StatusForbidden)
 			return
 		}
@@ -626,8 +655,13 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Caption requires media_path", http.StatusBadRequest)
 			return
 		}
-		if !allowed[req.Recipient] {
+		recipientAllowed := policy.recipientAllowed(req.Recipient)
+		if !recipientAllowed && (!policy.approvalQueueEnabled() || approvals == nil) {
 			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
+			return
+		}
+		if !textRecipientJID.MatchString(req.Recipient) {
+			http.Error(w, "Invalid recipient JID", http.StatusBadRequest)
 			return
 		}
 		if strings.TrimSpace(req.Message) == "" {
@@ -636,6 +670,34 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		}
 		if req.ReplyToMessageID != "" && !validReplyToken(req.ReplyToMessageID) {
 			http.Error(w, "Invalid reply target", http.StatusBadRequest)
+			return
+		}
+		if !recipientAllowed {
+			recipient := req.Recipient
+			msgText := req.Message
+			replyTo := req.ReplyToMessageID
+			writePendingApproval(w, approvals, "send_text", recipient, msgText, func(execCtx context.Context) approvalExecResult {
+				if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_TEXT_SEND") {
+					return approvalExecResult{Success: false, Message: "Text sending is disabled", Status: http.StatusForbidden}
+				}
+				ctx, cancel := context.WithTimeout(execCtx, sendRequestTimeout)
+				defer cancel()
+				success, message, messageID, sendErr := sendText(ctx, recipient, msgText, replyTo)
+				status := http.StatusOK
+				if !success {
+					switch {
+					case errors.Is(sendErr, errReplyTargetNotFound):
+						message = "Reply target not found"
+						status = http.StatusNotFound
+					case errors.Is(sendErr, errReplyTargetIneligible):
+						message = "Reply target is not eligible"
+						status = http.StatusConflict
+					default:
+						status = http.StatusBadGateway
+					}
+				}
+				return approvalExecResult{Success: success, Message: message, MessageID: messageID, Status: status}
+			})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
@@ -662,6 +724,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			return
 		}
 		policy := loadReactionPolicy()
+		runtime := loadRuntimePolicy()
 		if !policy.enabled {
 			http.Error(w, "Reactions are disabled", http.StatusForbidden)
 			return
@@ -676,8 +739,13 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			}
 			return
 		}
-		if err := policy.authorize(req.ChatJID); err != nil {
+		recipientAllowed := policy.authorize(req.ChatJID) == nil
+		if !recipientAllowed && (!runtime.approvalQueueEnabled() || approvals == nil) {
 			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
+			return
+		}
+		if !textRecipientJID.MatchString(req.ChatJID) {
+			http.Error(w, "Invalid chat JID", http.StatusBadRequest)
 			return
 		}
 		chat, err := types.ParseJID(req.ChatJID)
@@ -714,6 +782,40 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Invalid request format", http.StatusBadRequest)
 			return
 		}
+		if !recipientAllowed {
+			chatJID := req.ChatJID
+			emoji := req.Emoji
+			preview := fmt.Sprintf("react %s on %s", emoji, messageID)
+			writePendingApproval(w, approvals, "react", chatJID, preview, func(execCtx context.Context) approvalExecResult {
+				if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_REACTION_SEND") {
+					return approvalExecResult{Success: false, Message: "Reactions are disabled", Status: http.StatusForbidden}
+				}
+				freshTarget, lookupErr := reactions.lookup(chatJID, messageID)
+				if errors.Is(lookupErr, errReactionTargetNotFound) {
+					return approvalExecResult{Success: false, Message: "Message target not found", Status: http.StatusNotFound}
+				}
+				if errors.Is(lookupErr, errReactionTargetIneligible) {
+					return approvalExecResult{Success: false, Message: "Message target is not eligible", Status: http.StatusConflict}
+				}
+				if lookupErr != nil {
+					return approvalExecResult{Success: false, Message: "Message target lookup failed", Status: http.StatusInternalServerError}
+				}
+				if _, buildErr := buildReactionMessage(chat, freshTarget, messageID, emoji); errors.Is(buildErr, errReactionTargetIneligible) {
+					return approvalExecResult{Success: false, Message: "Message target identity is not verified", Status: http.StatusConflict}
+				} else if buildErr != nil {
+					return approvalExecResult{Success: false, Message: "Invalid request format", Status: http.StatusBadRequest}
+				}
+				ctx, cancel := context.WithTimeout(execCtx, sendRequestTimeout)
+				defer cancel()
+				success, message := reactions.send(ctx, chat, messageID, freshTarget, emoji)
+				status := http.StatusOK
+				if !success {
+					status = http.StatusBadGateway
+				}
+				return approvalExecResult{Success: success, Message: message, Status: status}
+			})
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
 		defer cancel()
 		success, message := reactions.send(ctx, chat, messageID, target, req.Emoji)
@@ -726,7 +828,8 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 	mux.HandleFunc("/api/group-info", protect(groupInfo.handle))
 	mux.HandleFunc("/api/profile-picture", protect(profilePicture.handle))
 	mux.HandleFunc("/api/download", protect(func(w http.ResponseWriter, r *http.Request) {
-		if media == nil || os.Getenv("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") != "1" {
+		policy := loadRuntimePolicy()
+		if media == nil || !policy.capabilityEnabled("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") {
 			http.Error(w, "Media downloads are disabled", http.StatusForbidden)
 			return
 		}
@@ -740,6 +843,10 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			}
 			return
 		}
+		if !textRecipientJID.MatchString(req.ChatJID) {
+			http.Error(w, "Invalid chat JID", http.StatusBadRequest)
+			return
+		}
 		chat, err := types.ParseJID(req.ChatJID)
 		if err != nil || chat.String() != req.ChatJID {
 			http.Error(w, "Invalid chat JID", http.StatusBadRequest)
@@ -749,8 +856,22 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Message id is required", http.StatusBadRequest)
 			return
 		}
-		if !allowed[req.ChatJID] {
-			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
+		if !policy.recipientAllowed(req.ChatJID) {
+			if !policy.approvalQueueEnabled() || approvals == nil {
+				http.Error(w, "Recipient is not allowed", http.StatusForbidden)
+				return
+			}
+			frozenReq := req
+			preview := fmt.Sprintf("download media %s", req.MessageID)
+			writePendingApproval(w, approvals, "download", req.ChatJID, preview, func(execCtx context.Context) approvalExecResult {
+				if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_MEDIA_DOWNLOAD") {
+					return approvalExecResult{Success: false, Message: "Media downloads are disabled", Status: http.StatusForbidden}
+				}
+				ctx, cancel := context.WithTimeout(execCtx, 25*time.Second)
+				defer cancel()
+				resp, status := media.downloadMedia(ctx, frozenReq)
+				return approvalExecResult{Success: resp.Success, Message: resp.Message, Path: resp.Path, Status: status}
+			})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -760,7 +881,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(response)
 	}))
-	registerActionRoutes(mux, protect, actions)
+	registerActionRoutes(mux, protect, actions, approvals)
 }
 
 func registerRESTRoutesWithActions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, actions *actionService) {
@@ -887,7 +1008,11 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 	var mux *http.ServeMux
 	var readiness *bridgeReadiness
 	var server *http.Server
+	var opsServer *http.Server
+	var opsSockPath string
+	var approvals *approvalQueue
 	if !opts.pairOnly {
+		approvals = newApprovalQueue(nil)
 		mux = http.NewServeMux()
 		readiness = newBridgeReadiness()
 		server = newRESTServer(8080, mux, readiness)
@@ -903,6 +1028,24 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		}
 		defer listener.Close()
 		defer server.Close()
+		opsSockPath, err = resolveOpsSocketPath()
+		if err != nil {
+			logger.Errorf("Failed to resolve ops socket path: %v", err)
+			return 1
+		}
+		opsListener, err := listenOpsSocket(opsSockPath)
+		if err != nil {
+			logger.Errorf("Failed to listen on private ops socket: %v", err)
+			return 1
+		}
+		opsServer = newOpsServer(approvals)
+		opsServer.Handler = work.admitHTTP(opsServer.Handler)
+		opsServer.BaseContext = func(net.Listener) context.Context { return workCtx }
+		defer func() {
+			_ = opsServer.Close()
+			_ = opsListener.Close()
+			_ = os.Remove(opsSockPath)
+		}()
 		if ctx.Err() != nil {
 			return statusAfterCancel()
 		}
@@ -910,6 +1053,12 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logger.Errorf("Bridge HTTP server stopped unexpectedly")
 				close(serverFailed)
+				cancelBridge()
+			}
+		}()
+		go func() {
+			if err := opsServer.Serve(opsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Errorf("Bridge ops socket stopped unexpectedly")
 				cancelBridge()
 			}
 		}()
@@ -975,6 +1124,11 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		}
 		budget, cancelBudget := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancelBudget()
+		if opsServer != nil {
+			if err := opsServer.Shutdown(budget); err != nil {
+				_ = opsServer.Close()
+			}
+		}
 		err := drainBridge(budget, server, work, cancelWork, func() error {
 			return closeBridge(budget, cancelSocket, func() {
 				if dialed {
@@ -1121,7 +1275,7 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		}
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
 		return ok, message, messageID, nil
-	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle))
+	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle), approvals)
 	readiness.markRoutesRegistered()
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()

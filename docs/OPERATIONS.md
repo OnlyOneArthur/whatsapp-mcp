@@ -202,3 +202,47 @@ process and reports `/readyz` 503, while `StreamReplaced` requests shutdown.
 the bridge running without an active login, review the host policy and enable
 user lingering separately with `loginctl enable-linger "$USER"`. Live session
 recovery and Docker Compose QR pairing remain unverified.
+
+## Live policy and per-send approval queue
+
+When `WHATSAPP_MCP_ENV_FILE` points to a private `0600` regular file owned by
+the running user (such as `~/.config/whatsapp-mcp/bridge.env`), both
+`whatsapp-bridge` and `whatsapp-mcp-server` reload capability flags, the bearer
+token, `WHATSAPP_MCP_MEDIA_SEND_DIR`, `WHATSAPP_MCP_ALLOWED_RECIPIENTS`, and
+`WHATSAPP_MCP_APPROVAL_QUEUE` on each request without restarting. Symlinks,
+group/world-readable modes, oversized files (>64 KiB), or invalid syntax fail
+closed without falling back to stale process environment variables.
+
+Use `whatsapp-ops policy` to update the file atomically (0600):
+
+```sh
+whatsapp-ops policy show
+whatsapp-ops policy enable full                 # all 9 capabilities + approval queue + 0700 outbox
+whatsapp-ops policy enable text reactions       # or individual capabilities
+whatsapp-ops policy allow +628123456789         # normalize phone or exact JID into allowlist
+whatsapp-ops policy disallow +628123456789
+whatsapp-ops policy disable full                # return to read-only (preserves token & allowlist)
+```
+
+When `WHATSAPP_MCP_APPROVAL_QUEUE=1`:
+
+- Allowlisted recipients execute immediately (when the requested capability is enabled).
+- Unlisted recipients for outbound actions (`/api/send`, `/api/react`, `/api/edit`,
+  `/api/revoke`, `/api/mark-read`, `/api/download`) do not execute immediately;
+  the bridge queues a bounded in-memory draft (max 32 pending, 10-minute TTL),
+  fires a best-effort metadata-only `notify-send` alert (disable with
+  `WHATSAPP_MCP_NOTIFY=0`), and returns HTTP `202` with an opaque `apr_<hex>` ID.
+- The operator approves or denies drafts strictly over the private `0600` Unix
+  socket `<WHATSAPP_MCP_DATA_DIR>/ops.sock` (protected by `SO_PEERCRED` UID
+  verification on Linux; never exposed on `127.0.0.1:8080`):
+
+```sh
+whatsapp-ops pending
+whatsapp-ops approve apr_<id>                   # re-checks live capability and sends once
+whatsapp-ops approve apr_<id> --allow           # sends once and adds recipient to allowlist
+whatsapp-ops deny apr_<id>
+```
+
+Pending approvals live in bridge memory only and are discarded on bridge restart
+or expiry. `get_group_info` and `get_profile_picture` always require exact
+allowlist membership and never enter the approval queue.

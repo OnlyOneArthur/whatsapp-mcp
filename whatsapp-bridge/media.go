@@ -492,10 +492,11 @@ func (service *mediaService) downloadMedia(ctx context.Context, req DownloadMedi
 }
 
 func mediaSendEnabled() (string, error) {
-	if os.Getenv("WHATSAPP_MCP_ENABLE_MEDIA_SEND") != "1" {
+	policy := loadRuntimePolicy()
+	if !policy.capabilityEnabled("WHATSAPP_MCP_ENABLE_MEDIA_SEND") {
 		return "", errors.New("disabled")
 	}
-	dir := os.Getenv("WHATSAPP_MCP_MEDIA_SEND_DIR")
+	dir := policy.mediaSendDir()
 	if dir == "" || !filepath.IsAbs(dir) {
 		return "", errors.New("disabled")
 	}

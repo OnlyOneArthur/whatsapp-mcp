@@ -75,6 +75,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = runBackup(args[1:], stdout)
 	case "restore-verify":
 		err = runRestoreVerify(args[1:], stdout)
+	case "policy":
+		err = runPolicy(args[1:], stdout)
+	case "pending":
+		err = runPending(args[1:], stdout)
+	case "approve":
+		err = runApprove(args[1:], stdout)
+	case "deny":
+		err = runDeny(args[1:], stdout)
 	default:
 		err = errors.New("unknown command")
 	}

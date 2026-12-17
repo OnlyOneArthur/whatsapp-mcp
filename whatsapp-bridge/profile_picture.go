@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -58,16 +57,11 @@ type ProfilePictureResponse struct {
 }
 
 func loadProfilePicturePolicy() profilePicturePolicy {
-	policy := profilePicturePolicy{
-		enabled: os.Getenv("WHATSAPP_MCP_ENABLE_PROFILE_PICTURE") == "1",
-		allowed: make(map[string]bool),
+	runtime := loadRuntimePolicy()
+	return profilePicturePolicy{
+		enabled: runtime.capabilityEnabled("WHATSAPP_MCP_ENABLE_PROFILE_PICTURE"),
+		allowed: runtime.rawAllowedRecipients(),
 	}
-	for _, entry := range strings.Split(os.Getenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS"), ",") {
-		if jid := strings.TrimSpace(entry); jid != "" {
-			policy.allowed[jid] = true
-		}
-	}
-	return policy
 }
 
 func (p profilePicturePolicy) authorize(jid string) error {
