@@ -13,9 +13,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-// TestPairingFailureRecordIsFixedAndRedacted drives the same emission path
-// main uses: every wrapped cause (SDK event text, JID, path) must collapse to
-// an allowlisted reason code, and the record must carry nothing else.
 func TestPairingFailureRecordIsFixedAndRedacted(t *testing.T) {
 	const secret = "15551234567@s.whatsapp.net"
 	leak := fmt.Errorf("store at /home/operator/private/probe.db: %s", secret)
@@ -68,9 +65,6 @@ func TestPairingFailureRecordIsFixedAndRedacted(t *testing.T) {
 	}
 }
 
-// TestSendFailureReasonIsAllowlistedAndRedacted classifies every wired SDK
-// sentinel together with hostile wrapped text. The classifier must map to a
-// fixed code and never surface the wrapped cause.
 func TestSendFailureReasonIsAllowlistedAndRedacted(t *testing.T) {
 	const secret = "15551234567@s.whatsapp.net"
 	leak := fmt.Errorf("send to %s with body %q at /home/operator/private/probe.db", secret, "private body")
@@ -111,8 +105,6 @@ func TestSendFailureReasonIsAllowlistedAndRedacted(t *testing.T) {
 	}
 }
 
-// TestSendFailureRecordIsFixedAndRedacted drives the emission path: each
-// wrapped cause must collapse to one allowlisted record with no extra fields.
 func TestSendFailureRecordIsFixedAndRedacted(t *testing.T) {
 	const secret = "15551234567@s.whatsapp.net"
 	leak := fmt.Errorf("send to %s with body %q at /home/operator/private/probe.db", secret, "private body")
@@ -165,9 +157,6 @@ func TestSendFailureRecordIsFixedAndRedacted(t *testing.T) {
 	}
 }
 
-// TestSendPathEmitsDisconnectedFailure exercises the emission from the send
-// path itself: a client that reports no socket must still produce exactly one
-// fixed record and keep the existing HTTP-facing message untouched.
 func TestSendPathEmitsDisconnectedFailure(t *testing.T) {
 	var buf bytes.Buffer
 	ok, message, messageID := sendWhatsAppMessage(context.Background(), nil, nil, nil, types.JID{}, "hello", nil, slog.New(slog.NewJSONHandler(&buf, nil)))
@@ -192,8 +181,6 @@ func TestSendPathEmitsDisconnectedFailure(t *testing.T) {
 	}
 }
 
-// TestEmitSendFailureToleratesNilLogger keeps the helper safe when a caller
-// has no lifecycle logger wired.
 func TestEmitSendFailureToleratesNilLogger(t *testing.T) {
 	emitSendFailure(nil, whatsmeow.ErrNotConnected)
 }

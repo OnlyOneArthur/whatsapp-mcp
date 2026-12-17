@@ -32,7 +32,6 @@ else:
 class BudgetedFastMCP(FastMCP):
     async def call_tool(self, name: str, arguments: dict[str, Any]):
         result = await super().call_tool(name, arguments)
-        # Pinned FastMCP returns both legacy blocks and typed content for these tools.
         if (
             not isinstance(result, tuple)
             or len(result) != 2
@@ -99,19 +98,13 @@ class ActionResult(TypedDict):
 
 
 class TextSendResult(ActionResult):
-    # Nullable and absent from the returned dict unless a confirmed send
-    # produced a bounded bridge id; FastMCP materialises the null in structured
-    # output while the legacy text block keeps the pre-message_id shape.
     message_id: NotRequired[str | None]
 
 
 class DownloadMediaResult(ActionResult):
-    # The bridge returns an absolute path inside its private media cache.
-    # It is omitted on every failure; FastMCP keeps the nullable schema.
     path: NotRequired[str | None]
 
 
-# FastMCP keeps its legacy text blocks alongside typed structured results.
 @mcp.tool(annotations=READ_ONLY)
 def search_contacts(query: Search) -> list[Contact]:
     """Search WhatsApp contacts by name or phone number.

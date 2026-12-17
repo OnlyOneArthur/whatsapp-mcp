@@ -42,14 +42,11 @@ var (
 	errMediaTargetIneligible = errors.New("media target is not eligible")
 )
 
-// DownloadMediaRequest identifies one stored media message.
 type DownloadMediaRequest struct {
 	ChatJID   string `json:"chat_jid"`
 	MessageID string `json:"message_id"`
 }
 
-// DownloadMediaResponse is returned by POST /api/download. Path is absolute
-// within this process's private media cache.
 type DownloadMediaResponse struct {
 	Success  bool   `json:"success"`
 	Message  string `json:"message"`
@@ -57,16 +54,10 @@ type DownloadMediaResponse struct {
 	Path     string `json:"path,omitempty"`
 }
 
-// mediaDownloadFunc is the transport seam for downloading one message's media.
-// The file is opened exclusively beneath the private cache root; tests replace
-// this callback with a fake transport.
 type mediaDownloadFunc func(ctx context.Context, directPath string, mediaKey, fileSHA256, fileEncSHA256 []byte, mediaType whatsmeow.MediaType, file *os.File) error
 
-// mediaUploadFunc is the upload seam. Production wraps whatsmeow.Client.Upload.
 type mediaUploadFunc func(ctx context.Context, plaintext []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 
-// mediaService carries the persisted lookup and injectable transport callbacks
-// for the opt-in media download and send paths.
 type mediaService struct {
 	store     *MessageStore
 	own       *accountIdentity
@@ -93,7 +84,6 @@ func mediaServiceFor(client *whatsmeow.Client, messageStore *MessageStore, own *
 	}
 }
 
-// mediaTypeForDownload maps stored media_type strings to pinned SDK constants.
 func mediaTypeForDownload(mediaType string) (whatsmeow.MediaType, bool) {
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
 	case "image":
@@ -105,17 +95,12 @@ func mediaTypeForDownload(mediaType string) (whatsmeow.MediaType, bool) {
 	case "document":
 		return whatsmeow.MediaDocument, true
 	case "sticker":
-		// whatsmeow maps StickerMessage to MediaImage; the stored type remains
-		// sticker so policy and search can distinguish it.
 		return whatsmeow.MediaImage, true
 	default:
 		return "", false
 	}
 }
 
-// validMediaDirectPath validates the persisted authoritative wire path before
-// any network or filesystem use. It must be a root-relative path with no
-// scheme, traversal, whitespace or control characters.
 func validMediaDirectPath(directPath string) bool {
 	if directPath == "" || len(directPath) > maxMediaPathBytes {
 		return false
@@ -131,7 +116,6 @@ func validMediaDirectPath(directPath string) bool {
 			return false
 		}
 	}
-	// Reject an explicit URI scheme prefix (e.g. https: or file:).
 	if colon := strings.IndexByte(directPath, ':'); colon >= 0 {
 		prefix := directPath[:colon]
 		if prefix != "" && strings.Trim(prefix, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-") == "" {
@@ -178,7 +162,6 @@ func validateMediaURL(rawURL string) error {
 	return nil
 }
 
-// boundedMediaBody enforces the wire-byte cap without trusting Content-Length.
 type boundedMediaBody struct {
 	body      io.ReadCloser
 	remaining int64
@@ -243,8 +226,6 @@ func (t mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// mediaHTTPClient is the production egress client. It only permits HTTPS to
-// WhatsApp CDN hosts, refuses redirects, and caps streamed wire bytes.
 func mediaHTTPClient(base *http.Transport) *http.Client {
 	if base == nil {
 		base = http.DefaultTransport.(*http.Transport).Clone()
@@ -307,8 +288,6 @@ func cacheMessageHash(messageID string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// sanitizeMediaFilename keeps a basename bounded and allowlisted. It never
-// returns a path separator or traversal component.
 func sanitizeMediaFilename(name, mediaType string) string {
 	clean := strings.ReplaceAll(name, "\\", "/")
 	clean = path.Base(clean)
@@ -603,9 +582,6 @@ type mediaSendInput struct {
 	Caption   string
 }
 
-// validateMediaCaption bounds user-supplied caption text and rejects control
-// bytes that would make the stored row unsafe to render. Newlines and tabs are
-// the only controls WhatsApp captions legitimately carry.
 func validateMediaCaption(caption string) error {
 	if !utf8.ValidString(caption) || len(caption) > maxMediaCaptionBytes || utf8.RuneCountInString(caption) > maxMediaCaptionRunes {
 		return errors.New("invalid caption")

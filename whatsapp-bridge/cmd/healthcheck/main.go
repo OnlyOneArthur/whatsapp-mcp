@@ -11,8 +11,6 @@ import (
 
 const livezURL = "http://127.0.0.1:8080/livez"
 
-// checkLivez probes the bridge's unauthenticated liveness endpoint. It is
-// deliberately loopback-only and accepts exactly 204 No Content.
 func checkLivez(url string, client *http.Client) error {
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Second}

@@ -42,7 +42,6 @@ func fixtureStoredAt(t *testing.T) time.Time {
 	return at
 }
 
-// seedMessage writes one row exactly as live ingestion would.
 func seedMessage(t *testing.T, store *MessageStore, id, chatJID, sender, content string, isFromMe bool) {
 	t.Helper()
 	if err := store.StoreMessage(t.Context(), id, chatJID, "Fixture chat", sender, content, fixtureStoredAt(t), isFromMe,
@@ -103,7 +102,6 @@ func liveEvent(chatJID, senderJID, infoID string, fromMe bool, raw, unwrapped *w
 	}
 }
 
-// fixtureTimestamp avoids a *testing.T dependency in event builders.
 func fixtureTimestamp() time.Time {
 	at, _ := time.Parse(time.RFC3339, storedAt)
 	return at
@@ -120,8 +118,6 @@ func fixtureOwnPN(t *testing.T) *accountIdentity {
 	return own
 }
 
-// TestLiveEditUpdatesContentInPlace covers the client.go shape: the event
-// carries the new content and Info.ID is already the target id.
 func TestLiveEditUpdatesContentInPlace(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "original text", false)
@@ -147,8 +143,6 @@ func TestLiveEditUpdatesContentInPlace(t *testing.T) {
 	}
 }
 
-// TestWrappedEditUpdatesContentInPlace covers the raw shape where the protocol
-// envelope is still the event message.
 func TestWrappedEditUpdatesContentInPlace(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "original text", false)
@@ -164,8 +158,6 @@ func TestWrappedEditUpdatesContentInPlace(t *testing.T) {
 	}
 }
 
-// TestRevokeReplacesContentWithoutDeleting keeps rows addressable after a
-// revoke, as required by the never-delete rule.
 func TestRevokeReplacesContentWithoutDeleting(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "secret text", false)
@@ -184,14 +176,11 @@ func TestRevokeReplacesContentWithoutDeleting(t *testing.T) {
 	}
 }
 
-// TestCrossChatSpoofIsIgnored proves ProtocolMessage.Key.RemoteJID cannot
-// redirect a mutation into a different chat.
 func TestCrossChatSpoofIsIgnored(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, targetMessageID, fixtureGroup, fixtureGroup, "group text", false)
 	seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "direct text", false)
 	before := messageCount(t, store)
-	// The event arrives on the direct chat but points at the group row.
 	msg := liveEvent(fixtureChat, fixtureChat, targetMessageID, false,
 		nil, &waE2E.Message{ProtocolMessage: revokeEnvelope(targetMessageID, fixtureGroup)})
 
@@ -209,8 +198,6 @@ func TestCrossChatSpoofIsIgnored(t *testing.T) {
 	}
 }
 
-// TestCrossAuthorEditAndRevokeAreRefused covers group spoofing: the DB has no
-// authoritative admin state, so only the author may mutate a row.
 func TestCrossAuthorEditAndRevokeAreRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -235,7 +222,6 @@ func TestCrossAuthorEditAndRevokeAreRefused(t *testing.T) {
 	}
 }
 
-// TestMismatchedIsFromMeIsRefused keeps the direction bit part of the key.
 func TestMismatchedIsFromMeIsRefused(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, targetMessageID, fixtureChat, authorA, "incoming text", false)
@@ -251,8 +237,6 @@ func TestMismatchedIsFromMeIsRefused(t *testing.T) {
 	}
 }
 
-// TestUnresolvedSenderIsRefused stops one unknown sender from matching a row
-// another unknown sender wrote.
 func TestUnresolvedSenderIsRefused(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, targetMessageID, fixtureChat, unknownAuthor, "orphan text", false)
@@ -267,7 +251,6 @@ func TestUnresolvedSenderIsRefused(t *testing.T) {
 	}
 }
 
-// TestUnknownTargetIsANoOp proves a mutation never fabricates a row.
 func TestUnknownTargetIsANoOp(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, "some-other-message", fixtureChat, fixtureChat, "kept", false)
@@ -286,7 +269,6 @@ func TestUnknownTargetIsANoOp(t *testing.T) {
 	}
 }
 
-// TestEmptyEditContentIsANoOp keeps a content-less edit from erasing a row.
 func TestEmptyEditContentIsANoOp(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -312,8 +294,6 @@ func TestEmptyEditContentIsANoOp(t *testing.T) {
 	}
 }
 
-// TestViewOnceProtocolMessageStaysOpaque refuses to look inside wrappers whose
-// contents this process does not unwrap.
 func TestViewOnceProtocolMessageStaysOpaque(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "original text", false)
@@ -330,8 +310,6 @@ func TestViewOnceProtocolMessageStaysOpaque(t *testing.T) {
 	}
 }
 
-// TestHandleMessageRoutesProtocolEvents keeps the hook wired: an edit must not
-// fall through to the insert path.
 func TestHandleMessageRoutesProtocolEvents(t *testing.T) {
 	store := protocolFixtureStore(t)
 	seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "original text", false)
@@ -348,9 +326,6 @@ func TestHandleMessageRoutesProtocolEvents(t *testing.T) {
 	}
 }
 
-// TestEditedMessageWrapperEditIsHandled covers WhatsApp's edit envelope shape:
-// the protocol message sits inside FutureProofMessage.Message. Only this
-// wrapper is drilled into; view-once and ephemeral stay opaque.
 func TestEditedMessageWrapperEditIsHandled(t *testing.T) {
 	for name, place := range map[string]string{"unwrapped": "message", "raw": "raw"} {
 		t.Run(name, func(t *testing.T) {
@@ -359,7 +334,6 @@ func TestEditedMessageWrapperEditIsHandled(t *testing.T) {
 			wrapped := &waE2E.Message{EditedMessage: &waE2E.FutureProofMessage{
 				Message: &waE2E.Message{ProtocolMessage: editEnvelope(targetMessageID, fixtureChat, "edited via wrapper")},
 			}}
-			// The stanza id deliberately differs from the target: only the envelope key may select the row.
 			msg := liveEvent(fixtureChat, fixtureChat, "EDITSTANZA0001", false, nil, nil)
 			if place == "raw" {
 				msg.RawMessage = wrapped
@@ -377,9 +351,6 @@ func TestEditedMessageWrapperEditIsHandled(t *testing.T) {
 	}
 }
 
-// TestEmptyKeyIDIsIgnored proves msg.Info.ID cannot stand in for a missing
-// envelope key: on a live event it is the envelope's own stanza id, so
-// accepting it would mutate whichever row happens to share that id.
 func TestEmptyKeyIDIsIgnored(t *testing.T) {
 	for name, envelope := range map[string]func() *waE2E.ProtocolMessage{
 		"edit":   func() *waE2E.ProtocolMessage { return editEnvelope("", fixtureChat, "should not apply") },
@@ -389,7 +360,6 @@ func TestEmptyKeyIDIsIgnored(t *testing.T) {
 			store := protocolFixtureStore(t)
 			seedMessage(t, store, targetMessageID, fixtureChat, fixtureChat, "original text", false)
 			before := messageCount(t, store)
-			// Info.ID equals an existing row, which the old fallback would have used.
 			msg := liveEvent(fixtureChat, fixtureChat, targetMessageID, false, nil,
 				&waE2E.Message{ProtocolMessage: envelope()})
 

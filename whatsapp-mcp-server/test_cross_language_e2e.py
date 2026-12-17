@@ -51,7 +51,6 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             Path(manifest["data_dir"]),
         )
 
-        # a. Schema round-trip through the real Go-created messages.db.
         direct_messages = whatsapp.list_messages(
             chat_jid=manifest["direct_chat"], limit=50, include_context=False
         )
@@ -78,7 +77,6 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             manifest["group_content"], ""
         ))
 
-        # b. Read-only contact and chat tools against the same Go-created DB.
         contacts = whatsapp.search_contacts(manifest["direct_name"])
         self.assertEqual(
             [(contact.jid, contact.name) for contact in contacts],
@@ -171,7 +169,6 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
         self.assertIn(manifest["group_content"], group_interaction)
         self.assertIn(manifest["group_name"], group_interaction)
 
-        # c. Real HTTP /api/send, including startup state and auth failures.
         whatsapp.WHATSAPP_API_BASE_URL = manifest["startup_base_url"]
         self.assertEqual(
             whatsapp.send_message(manifest["direct_chat"], "Startup state probe"),
@@ -248,7 +245,6 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             ),
         )
 
-        # d. Real HTTP /api/react.
         emoji_family = "\U0001F468\u200d\U0001F469\u200d\U0001F467"
         emoji_fire = "\u2764\ufe0f\u200d\U0001F525"
         self.assertEqual(
@@ -300,7 +296,6 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             (False, "Message target is not eligible"),
         )
 
-        # e. Real HTTP /api/edit, /api/revoke and /api/mark-read.
         self.assertEqual(
             whatsapp.edit_message(
                 manifest["direct_chat"], manifest["action_edit_id"], manifest["action_edit_after"]
@@ -352,7 +347,6 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             (False, "Message target not found"),
         )
 
-        # f. Real opt-in media HTTP routes and Python tools.
         ok, message, media_file = whatsapp.download_media(
             manifest["media_id"], manifest["direct_chat"]
         )
@@ -543,7 +537,6 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             self.assertEqual(disallowed_media_send.status_code, 403)
             self.assertIn("Media sending is disabled", disallowed_media_send.text)
 
-        # g. Real HTTP /api/group-info, including startup/auth/allowlist/malformed.
         whatsapp.WHATSAPP_API_BASE_URL = manifest["startup_base_url"]
         self.assertEqual(
             whatsapp.get_group_info(manifest["group_chat"]),
@@ -660,8 +653,6 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             },
         )
 
-
-        # h. Opt-in profile-picture metadata, including startup/auth/gates.
         whatsapp.WHATSAPP_API_BASE_URL = manifest["startup_base_url"]
         self.assertEqual(
             whatsapp.get_profile_picture(manifest["direct_chat"]),

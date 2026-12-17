@@ -17,8 +17,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-// reactionRecordLines splits emitted stderr-sized JSON into its records so a
-// test can prove exactly one reaction_failed line was written.
 func reactionRecordLines(t *testing.T, buf *bytes.Buffer) []string {
 	t.Helper()
 	trimmed := strings.TrimSuffix(buf.String(), "\n")
@@ -28,15 +26,10 @@ func reactionRecordLines(t *testing.T, buf *bytes.Buffer) []string {
 	return strings.Split(trimmed, "\n")
 }
 
-// TestEmitReactionFailureToleratesNilLogger keeps the helper safe when the
-// reaction route is constructed without lifecycle logging.
 func TestEmitReactionFailureToleratesNilLogger(t *testing.T) {
 	emitReactionFailure(nil, whatsmeow.ErrNotConnected)
 }
 
-// TestReactionFailureRecordIsFixedAndRedacted drives the emission path: every
-// wrapped cause must collapse to one allowlisted record with no extra fields,
-// reusing the send_failed vocabulary so operators alert on one reason set.
 func TestReactionFailureRecordIsFixedAndRedacted(t *testing.T) {
 	const secret = "15551234567@s.whatsapp.net"
 	leak := fmt.Errorf("react %q in %s at /home/operator/private/probe.db", "MSG-LEAK", secret)
@@ -89,7 +82,6 @@ func TestReactionFailureRecordIsFixedAndRedacted(t *testing.T) {
 	}
 }
 
-// storeReactionTarget persists one row so the real lookup can resolve it.
 func storeReactionTarget(t *testing.T, store *MessageStore) types.JID {
 	t.Helper()
 	chat := mustJID(t, "123@s.whatsapp.net")
@@ -100,9 +92,6 @@ func storeReactionTarget(t *testing.T, store *MessageStore) types.JID {
 	return chat
 }
 
-// TestReactionHandlerEmitsReactionFailedWhenDisconnected exercises the
-// production composition with no client: the HTTP contract must stay at 502
-// with the existing fixed text while exactly one redacted record is written.
 func TestReactionHandlerEmitsReactionFailedWhenDisconnected(t *testing.T) {
 	enableReactions(t)
 	store, err := NewMessageStore(t.Context())
@@ -143,9 +132,6 @@ func TestReactionHandlerEmitsReactionFailedWhenDisconnected(t *testing.T) {
 	}
 }
 
-// TestReactionHandlerEmitsReactionFailedOnSendError covers the SDK rejection
-// branch: a transport failure must produce one record classified from the
-// sentinel, with the handler's 502 and fixed body unchanged.
 func TestReactionHandlerEmitsReactionFailedOnSendError(t *testing.T) {
 	enableReactions(t)
 	const secret = "15551234567@s.whatsapp.net"

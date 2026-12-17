@@ -53,7 +53,6 @@ func TestMessageStoreMigration(t *testing.T) {
 		if err != nil || version != 2 {
 			t.Fatalf("schema version = %d, err = %v", version, err)
 		}
-		// The old connection still reads the same rows after upgrade and reopen.
 		if err := legacy.QueryRow(`SELECT (SELECT count(*) FROM chats), (SELECT count(*) FROM messages)`).Scan(&chats, &messages); err != nil || chats != 1 || messages != 1 {
 			t.Fatalf("legacy row counts = %d/%d, err = %v", chats, messages, err)
 		}
@@ -114,7 +113,6 @@ func TestMessageStoreMigrationRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	// This index name conflicts with CREATE TABLE messages after CREATE TABLE chats.
 	if _, err := db.Exec("CREATE TABLE fixture (x); CREATE INDEX messages ON fixture(x)"); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +147,6 @@ func TestMessageIngestionReplayAndAtomicity(t *testing.T) {
 	write := func(id, chat, text string, ts time.Time) error {
 		return store.StoreMessage(t.Context(), id, chat, "Fixture", "sender", text, ts, false, "", "", "", nil, nil, nil, 0)
 	}
-	// Simulate a legacy local-offset summary and a replay with (wrong) newer metadata.
 	if _, err := store.db.Exec("INSERT INTO chats VALUES (?, ?, ?)", "chat", "Legacy", latest); err != nil {
 		t.Fatal(err)
 	}

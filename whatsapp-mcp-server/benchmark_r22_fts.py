@@ -68,7 +68,6 @@ def build_store(root: Path, count: int) -> Path:
                     None,
                 )
             )
-        # pi-lens-ignore: python-sql-injection -- synthetic fixed SQL with bound rows
         db.executemany(
             "INSERT INTO messages "
             "(id, chat_jid, sender, content, timestamp, is_from_me, media_type) "

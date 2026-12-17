@@ -20,13 +20,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Reactions are outbound-only for now: inbound ReactionMessage events carry no
-// text or media and are still skipped by extractTextContent (main.go:243-256).
 const maxReactionBytes = 64
 
-// ReactionTarget is the persisted identity of the message being reacted to.
-// The zero value is deliberately not eligible: a caller must obtain it from the
-// store so that no identity is inferred from the request or the emoji.
 type ReactionTarget struct {
 	Sender   string
 	IsFromMe bool
@@ -37,14 +32,8 @@ var (
 	errReactionTargetIneligible = errors.New("reaction target is not eligible")
 )
 
-// reactionAuthorJID accepts only namespace-explicit, device-free authors that
-// the identity slice can persist. Bare numbers, :device suffixes and unknown
-// sentinels are never converted or matched against another namespace.
 var reactionAuthorJID = regexp.MustCompile(`^[0-9]+@(?:s\.whatsapp\.net|lid)$`)
 
-// reactionPolicy is the pure authorization decision for one reaction request.
-// It reuses the single text allowlist: there is no second list that could be
-// broader than the one operators already review.
 type reactionPolicy struct {
 	enabled bool
 	allowed map[string]bool
@@ -74,9 +63,6 @@ func (p reactionPolicy) authorize(chatJID string) error {
 	return nil
 }
 
-// validReactionEmoji keeps the request bounded and rejects removal semantics:
-// whether an empty text deletes a reaction has not been proven against a live
-// account, so empty input is refused instead of guessed.
 func validReactionEmoji(emoji string) error {
 	if !utf8.ValidString(emoji) {
 		return errors.New("emoji must be valid UTF-8")
@@ -98,10 +84,6 @@ func validReactionEmoji(emoji string) error {
 	return nil
 }
 
-// buildReactionMessage mirrors the pinned SDK key shape (send.go:511-527) but
-// takes every identity value explicitly: FromMe comes from the stored row, never
-// from a sender comparison, and Participant is only set for incoming group
-// messages whose author is a canonical, stored JID.
 func buildReactionMessage(chat types.JID, target ReactionTarget, messageID, emoji string) (*waE2E.Message, error) {
 	if chat.User == "" {
 		return nil, errors.New("chat jid is required")
@@ -120,7 +102,6 @@ func buildReactionMessage(chat types.JID, target ReactionTarget, messageID, emoj
 	}
 	switch chat.Server {
 	case types.DefaultUserServer:
-		// Direct-chat keys never carry Participant.
 	case types.GroupServer:
 		if !target.IsFromMe {
 			if !reactionAuthorJID.MatchString(target.Sender) {
@@ -139,9 +120,6 @@ func buildReactionMessage(chat types.JID, target ReactionTarget, messageID, emoj
 	}}, nil
 }
 
-// GetReactionTarget reads the persisted identity for one exact (chat, message)
-// pair. A miss is reported distinctly so the REST layer can refuse without
-// falling back to another chat or a guessed author.
 func (store *MessageStore) GetReactionTarget(chatJID, messageID string) (ReactionTarget, error) {
 	var target ReactionTarget
 	var content string
@@ -161,18 +139,11 @@ func (store *MessageStore) GetReactionTarget(chatJID, messageID string) (Reactio
 	return target, nil
 }
 
-// reactionService is the transport seam. send is faked in tests; production
-// wiring must wrap it with the lifecycle readiness/work tracking from R08 so a
-// reaction is refused while the session is not ready.
 type reactionService struct {
 	lookup func(chatJID, messageID string) (ReactionTarget, error)
 	send   func(ctx context.Context, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string)
 }
 
-// reactionServiceFor binds the persisted target lookup to the live transport.
-// Keeping the composition here means the store and the client cannot be wired
-// to different services. The lifecycle logger is carried so a refused or
-// rejected reaction emits one redacted reaction_failed record.
 func reactionServiceFor(client *whatsmeow.Client, messageStore *MessageStore, lifecycle *slog.Logger) *reactionService {
 	return &reactionService{
 		lookup: messageStore.GetReactionTarget,
@@ -182,9 +153,6 @@ func reactionServiceFor(client *whatsmeow.Client, messageStore *MessageStore, li
 	}
 }
 
-// sendWhatsAppReaction sends exactly one reaction. It never retries: a failed
-// SendMessage may already have been delivered, so the caller is told delivery is
-// unknown rather than risking a duplicate under a fresh request.
 func sendWhatsAppReaction(ctx context.Context, client *whatsmeow.Client, lifecycle *slog.Logger, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string) {
 	if client == nil || !client.IsConnected() {
 		emitReactionFailure(lifecycle, whatsmeow.ErrNotConnected)
@@ -193,13 +161,8 @@ func sendWhatsAppReaction(ctx context.Context, client *whatsmeow.Client, lifecyc
 	return deliverReaction(ctx, client.SendMessage, lifecycle, chat, messageID, target, emoji)
 }
 
-// reactionSendFunc mirrors whatsmeow's SendMessage so tests can reject without
-// a socket. The response is unused: the caller only needs success or failure.
 type reactionSendFunc func(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 
-// deliverReaction builds and sends the reaction. An ineligible target stays
-// silent because that is a request-shape refusal answered with 409 before the
-// transport, not a delivery failure; only transport failures emit a record.
 func deliverReaction(ctx context.Context, send reactionSendFunc, lifecycle *slog.Logger, chat types.JID, messageID string, target ReactionTarget, emoji string) (bool, string) {
 	message, err := buildReactionMessage(chat, target, messageID, emoji)
 	if err != nil {

@@ -11,14 +11,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Ingestion fixtures: the author recorded for a stored row must keep its PN/LID
-// namespace across both ingestion paths, must use the account's own LID for
-// from-me rows in LID chats, and must stay unknown when that namespace is not
-// known. The change is body-only: schema, chat rows and legacy bare-sender rows
-// survive untouched.
-
-// newIngestFixture opens a synthetic message store and seeds the chats the
-// handlers resolve names for, so GetChatName never needs a live client.
 func newIngestFixture(t *testing.T, chatJIDs ...string) *MessageStore {
 	t.Helper()
 	t.Setenv("WHATSAPP_MCP_DATA_DIR", t.TempDir())
@@ -35,8 +27,6 @@ func newIngestFixture(t *testing.T, chatJIDs ...string) *MessageStore {
 	return messageStore
 }
 
-// ownAccount builds the bridge's own-identity snapshot used by ingestion. It
-// carries the PN only; see accountIdentity for why no own LID is captured.
 func ownAccount(pn types.JID) *accountIdentity {
 	own := &accountIdentity{}
 	own.Set(pn)
@@ -63,7 +53,6 @@ func historyEntry(id string, seconds uint64, fromMe bool, participant string, te
 	}}
 }
 
-// historyEntryFromSelf adds the sync payload's authoritative self-author field.
 func historyEntryFromSelf(id string, seconds uint64, selfAuthor, text string) *waProto.HistorySyncMsg {
 	entry := historyEntry(id, seconds, true, "", text)
 	entry.Message.OriginalSelfAuthorUserJIDString = proto.String(selfAuthor)
@@ -85,7 +74,6 @@ func ingestLive(t *testing.T, messageStore *MessageStore, own *accountIdentity, 
 	}, waLog.Stdout("test", "INFO", false))
 }
 
-// A live message keeps the namespace of the sender the SDK parsed.
 func TestIngestLiveDirectChatKeepsAuthorNamespace(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -110,8 +98,6 @@ func TestIngestLiveDirectChatKeepsAuthorNamespace(t *testing.T) {
 	}
 }
 
-// A live group message is authored by its participant, device qualification
-// dropped, never by the group JID.
 func TestIngestLiveGroupKeepsParticipantNamespace(t *testing.T) {
 	chat := types.NewJID("120363", types.GroupServer)
 	messageStore := newIngestFixture(t, chat.String())
@@ -126,7 +112,6 @@ func TestIngestLiveGroupKeepsParticipantNamespace(t *testing.T) {
 	}
 }
 
-// A direct history chat is authored by the chat JID, namespace included.
 func TestIngestHistoryDirectChatKeepsAuthorNamespace(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -149,7 +134,6 @@ func TestIngestHistoryDirectChatKeepsAuthorNamespace(t *testing.T) {
 	}
 }
 
-// A group history participant keeps its server but loses device qualification.
 func TestIngestHistoryGroupDropsDeviceQualification(t *testing.T) {
 	chat := types.NewJID("120363", types.GroupServer)
 	messageStore := newIngestFixture(t, chat.String())
@@ -160,7 +144,6 @@ func TestIngestHistoryGroupDropsDeviceQualification(t *testing.T) {
 	}
 }
 
-// A from-me history row in a PN chat uses the account PN.
 func TestIngestHistoryFromMeUsesOwnNamespace(t *testing.T) {
 	chat := types.NewJID("123", types.DefaultUserServer)
 	messageStore := newIngestFixture(t, chat.String())
@@ -171,7 +154,6 @@ func TestIngestHistoryFromMeUsesOwnNamespace(t *testing.T) {
 	}
 }
 
-// An authoritative self author in the payload is preserved, LID included.
 func TestIngestHistoryFromMeKeepsAuthoritativeAuthor(t *testing.T) {
 	chat := types.NewJID("999", types.HiddenUserServer)
 	messageStore := newIngestFixture(t, chat.String())
@@ -182,9 +164,6 @@ func TestIngestHistoryFromMeKeepsAuthoritativeAuthor(t *testing.T) {
 	}
 }
 
-// A from-me LID history row with no authoritative payload author is unknown.
-// The snapshot cannot carry an own LID at all (the SDK replaces or clears
-// Store.LID on connect success), so no stale LID and no account PN may appear.
 func TestIngestHistoryFromMeLIDWithoutAuthoritativeAuthorStoresUnknown(t *testing.T) {
 	chat := types.NewJID("999", types.HiddenUserServer)
 	messageStore := newIngestFixture(t, chat.String())
@@ -195,8 +174,6 @@ func TestIngestHistoryFromMeLIDWithoutAuthoritativeAuthorStoresUnknown(t *testin
 	}
 }
 
-// A malformed or unrecognised chat namespace cannot select an own author, so
-// the row is kept with an unknown author instead of a guessed identity.
 func TestIngestHistoryFromMeUnknownNamespaceStoresUnknown(t *testing.T) {
 	chat := types.JID{User: "999", Server: "unknown"}
 	messageStore := newIngestFixture(t, chat.String())
@@ -207,7 +184,6 @@ func TestIngestHistoryFromMeUnknownNamespaceStoresUnknown(t *testing.T) {
 	}
 }
 
-// An author the payload does not identify is recorded as unknown in both paths.
 func TestIngestUnknownAuthorIsNeverGuessed(t *testing.T) {
 	group := types.NewJID("120363", types.GroupServer)
 	direct := types.NewJID("123", types.DefaultUserServer)
@@ -228,9 +204,6 @@ func TestIngestUnknownAuthorIsNeverGuessed(t *testing.T) {
 	}
 }
 
-// The identity change is body-only. Legacy rows written with bare senders keep
-// their value, the schema SQL and chat rows are unchanged, and new rows arrive
-// qualified in the same store.
 func TestIngestLegacyMixedRowsPreserved(t *testing.T) {
 	chat := types.NewJID("999", types.HiddenUserServer)
 	messageStore := newIngestFixture(t, chat.String())
@@ -278,7 +251,6 @@ func TestIngestLegacyMixedRowsPreserved(t *testing.T) {
 	}
 }
 
-// Replaying a history message id keeps the first stored body.
 func TestIngestReplayKeepsFirstRow(t *testing.T) {
 	chat := types.NewJID("999", types.HiddenUserServer)
 	messageStore := newIngestFixture(t, chat.String())

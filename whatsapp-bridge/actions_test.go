@@ -579,8 +579,6 @@ func TestActionLifecycleLogsAreRedacted(t *testing.T) {
 		t.Fatalf("expected allowlisted unknown reason: %s", logText)
 	}
 
-	// A confirmed send whose mirror update fails emits store_failed without
-	// changing the successful HTTP response.
 	enableActions(t)
 	store := replyFixtureStore(t)
 	seedActionRow(t, store, "STOREERR", actionChat, actionAuthor, "old", true, "")

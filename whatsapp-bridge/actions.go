@@ -32,26 +32,22 @@ var (
 	errActionUnavailable      = errors.New("action transport unavailable")
 )
 
-// EditMessageRequest names one stored own text message and its replacement.
 type EditMessageRequest struct {
 	ChatJID   string `json:"chat_jid"`
 	MessageID string `json:"message_id"`
 	Message   string `json:"message"`
 }
 
-// RevokeMessageRequest names one stored own message to revoke.
 type RevokeMessageRequest struct {
 	ChatJID   string `json:"chat_jid"`
 	MessageID string `json:"message_id"`
 }
 
-// MarkReadRequest names one or more inbound stored messages in a single chat.
 type MarkReadRequest struct {
 	ChatJID    string   `json:"chat_jid"`
 	MessageIDs []string `json:"message_ids"`
 }
 
-// actionPolicy is the independent opt-in and shared exact-allowlist decision.
 type actionPolicy struct {
 	enabled bool
 	allowed map[string]bool
@@ -75,7 +71,6 @@ func (p actionPolicy) allows(chatJID string) bool {
 	return textRecipientJID.MatchString(chatJID) && p.allowed[chatJID]
 }
 
-// actionTarget is the persisted identity and body of one message target.
 type actionTarget struct {
 	Sender    string
 	Content   string
@@ -83,7 +78,6 @@ type actionTarget struct {
 	MediaType string
 }
 
-// markReadTarget is one inbound message paired with its canonical group author.
 type markReadTarget struct {
 	ID     string
 	Sender types.JID
@@ -208,7 +202,6 @@ func (store *MessageStore) updateRevokedMessageContent(ctx context.Context, chat
 	return nil
 }
 
-// actionService is the transport and lookup seam for edit, revoke and mark-read.
 type actionService struct {
 	lookupEdit     func(ctx context.Context, chatJID, messageID string) (actionTarget, error)
 	lookupRevoke   func(ctx context.Context, chatJID, messageID string) (actionTarget, error)

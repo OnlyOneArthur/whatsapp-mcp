@@ -25,11 +25,6 @@ func (e timeoutError) Temporary() bool { return e.timeout }
 
 var _ net.Error = timeoutError{}
 
-// multiWrap mirrors the shape fmt.Errorf("%w: %w", a, b) produces: an error
-// carrying several wrapped operands. It is spelled out because the pinned SDK
-// keeps ErrWithStatusCode's embedded error field unexported, so an external
-// package cannot build a populated instance, and formatting that zero value
-// through fmt would call its promoted Error method on a nil interface.
 type multiWrap struct {
 	first, second error
 }
@@ -37,10 +32,6 @@ type multiWrap struct {
 func (m multiWrap) Error() string   { return "synthetic dial failure" }
 func (m multiWrap) Unwrap() []error { return []error{m.first, m.second} }
 
-// TestIsRetryableStartupConnectError pins which dial failures a bounded
-// startup retry may repeat. The wrapped-status case is the load-bearing one:
-// the pinned frame socket wraps ErrWithStatusCode inside ErrDialFailed, so a
-// 403 would be retried if the status check ran after the sentinel check.
 func TestIsRetryableStartupConnectError(t *testing.T) {
 	status := func(code int) error {
 		return socket.ErrWithStatusCode{StatusCode: code}
@@ -86,8 +77,6 @@ func TestIsRetryableStartupConnectError(t *testing.T) {
 	}
 }
 
-// TestRetryBackoffDelayIsBoundedEqualJitter pins the delay shape and the
-// guards that keep it safe for absurd attempts and out-of-range randomness.
 func TestRetryBackoffDelayIsBoundedEqualJitter(t *testing.T) {
 	base, maxDelay := time.Second, 8*time.Second
 	cases := []struct {
@@ -122,7 +111,6 @@ func TestRetryBackoffDelayIsBoundedEqualJitter(t *testing.T) {
 	}
 }
 
-// sleepRecorder records each backoff the retry loop asked for.
 type sleepRecorder struct {
 	delays []time.Duration
 	err    error
@@ -135,7 +123,6 @@ func (s *sleepRecorder) sleep(ctx context.Context, d time.Duration) error {
 	return s.err
 }
 
-// TestConnectWithRetrySucceedsImmediately pins the no-retry fast path.
 func TestConnectWithRetrySucceedsImmediately(t *testing.T) {
 	var calls atomic.Int64
 	recorder := &sleepRecorder{}
@@ -151,8 +138,6 @@ func TestConnectWithRetrySucceedsImmediately(t *testing.T) {
 	}
 }
 
-// TestConnectWithRetryRetriesTransientUntilSuccess pins attempt counting, the
-// jittered backoff sequence and the retry event contents.
 func TestConnectWithRetryRetriesTransientUntilSuccess(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -197,8 +182,6 @@ func TestConnectWithRetryRetriesTransientUntilSuccess(t *testing.T) {
 	}
 }
 
-// TestConnectWithRetryStopsAtMaxAttempts pins the bound: no fifth dial, and
-// the caller keeps the last error.
 func TestConnectWithRetryStopsAtMaxAttempts(t *testing.T) {
 	var calls atomic.Int64
 	recorder := &sleepRecorder{}
@@ -216,8 +199,6 @@ func TestConnectWithRetryStopsAtMaxAttempts(t *testing.T) {
 	}
 }
 
-// TestConnectWithRetryDoesNotRetryTerminalErrors covers the status-code
-// regression: a 403 wrapped in ErrDialFailed must fail after one dial.
 func TestConnectWithRetryDoesNotRetryTerminalErrors(t *testing.T) {
 	forbidden := multiWrap{socket.ErrDialFailed, socket.ErrWithStatusCode{StatusCode: 403}}
 	for _, tc := range []struct {
@@ -244,8 +225,6 @@ func TestConnectWithRetryDoesNotRetryTerminalErrors(t *testing.T) {
 	}
 }
 
-// TestConnectWithRetryStopsWhenCanceledDuringBackoff pins cancellation
-// mid-backoff: the loop returns the context error and never dials again.
 func TestConnectWithRetryStopsWhenCanceledDuringBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -265,8 +244,6 @@ func TestConnectWithRetryStopsWhenCanceledDuringBackoff(t *testing.T) {
 	}
 }
 
-// TestConnectWithRetryRefusesCanceledContext pins the preflight check: a
-// canceled context must not dial at all.
 func TestConnectWithRetryRefusesCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -281,7 +258,6 @@ func TestConnectWithRetryRefusesCanceledContext(t *testing.T) {
 	}
 }
 
-// TestWaitBackoffHonorsCancellation keeps the real sleep helper honest.
 func TestWaitBackoffHonorsCancellation(t *testing.T) {
 	if err := waitBackoff(context.Background(), time.Millisecond); err != nil {
 		t.Fatalf("waitBackoff: %v", err)

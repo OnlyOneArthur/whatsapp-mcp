@@ -34,7 +34,6 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
-// Message represents a chat message for our client
 type Message struct {
 	Time      time.Time
 	Sender    string
@@ -44,16 +43,12 @@ type Message struct {
 	Filename  string
 }
 
-// Database handler for storing message history
 type MessageStore struct {
 	db *sql.DB
 }
 
-// maxStoreTimestampUnix bounds stored timestamps to the RFC3339/Python-safe
-// UTC range 1970-01-01T00:00:01Z..9999-12-31T23:59:59Z.
 const maxStoreTimestampUnix int64 = 253402300799
 
-// storeDSN creates new stores privately without changing existing permissions.
 func storeDSN(name string) (string, error) {
 	dir := os.Getenv("WHATSAPP_MCP_DATA_DIR")
 	if dir == "" {
@@ -81,7 +76,6 @@ func storeDSN(name string) (string, error) {
 	} else if !errors.Is(err, os.ErrExist) {
 		return "", err
 	}
-	// Use a relative-style file URI for platform drive letters (SQLite accepts file:C:/...).
 	uri := url.URL{Path: filepath.ToSlash(path), RawQuery: "mode=rw&_foreign_keys=on&_busy_timeout=5000"}
 	return "file:" + uri.EscapedPath() + "?" + uri.RawQuery, nil
 }
@@ -152,7 +146,6 @@ func migrateMessages(ctx context.Context, db *sql.DB) error {
 			}
 		}
 	case 0:
-		// Adopt the existing schema without rewriting its rows.
 		if _, err := tx.ExecContext(ctx, `
 			CREATE TABLE IF NOT EXISTS chats (
 				jid TEXT PRIMARY KEY,
@@ -199,26 +192,20 @@ func migrateMessages(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
-// Close the database connection
 func (store *MessageStore) Close() error {
 	return store.db.Close()
 }
 
-// StoreMessage inserts a new message and advances its chat summary atomically.
 func (store *MessageStore) StoreMessage(ctx context.Context, id, chatJID, chatName, sender, content string, timestamp time.Time, isFromMe bool,
 	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
 	return store.StoreMessageWithDirectPath(ctx, id, chatJID, chatName, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, "")
 }
 
-// StoreMessageWithDirectPath inserts one message row including its evidential
-// media direct path, which is required for safe opt-in media downloads.
 func (store *MessageStore) StoreMessageWithDirectPath(ctx context.Context, id, chatJID, chatName, sender, content string, timestamp time.Time, isFromMe bool,
 	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64, directPath string) error {
 	if id == "" || chatJID == "" || timestamp.IsZero() || (content == "" && mediaType == "") {
 		return nil
 	}
-	// Store one canonical instant: callers pass host-local times (history sync
-	// uses time.Unix), and the server both renders and filters on this text.
 	timestamp = timestamp.UTC()
 	if unix := timestamp.Unix(); unix < 1 || unix > maxStoreTimestampUnix {
 		return errors.New("message timestamp is outside the supported UTC range")
@@ -241,9 +228,8 @@ func (store *MessageStore) StoreMessageWithDirectPath(ctx context.Context, id, c
 		return err
 	}
 	if inserted, err := result.RowsAffected(); err != nil || inserted == 0 {
-		return err // Duplicate replay cannot change the summary or original row.
+		return err
 	}
-	// Compare instants, not text: legacy messages use the bridge's local offset.
 	if _, err := tx.ExecContext(ctx, `UPDATE chats SET
 		name = COALESCE(NULLIF(name, ''), ?),
 		last_message_time = CASE WHEN julianday(last_message_time) IS NULL OR julianday(last_message_time) < julianday(?)
@@ -254,10 +240,6 @@ func (store *MessageStore) StoreMessageWithDirectPath(ctx context.Context, id, c
 	return tx.Commit()
 }
 
-// unwrapDocumentWithCaption follows the one wrapper WhatsApp uses when a
-// document carries a caption. View-once and ephemeral wrappers are deliberately
-// left wrapped: unwrapping them would move private or disappearing content into
-// the local store.
 func unwrapDocumentWithCaption(msg *waProto.Message) *waProto.Message {
 	if msg == nil {
 		return nil
@@ -268,21 +250,18 @@ func unwrapDocumentWithCaption(msg *waProto.Message) *waProto.Message {
 	return msg
 }
 
-// Extract text content from a message
 func extractTextContent(msg *waProto.Message) string {
 	msg = unwrapDocumentWithCaption(msg)
 	if msg == nil {
 		return ""
 	}
 
-	// Try to get text content
 	if text := msg.GetConversation(); text != "" {
 		return text
 	} else if extendedText := msg.GetExtendedTextMessage(); extendedText != nil {
 		return extendedText.GetText()
 	}
 
-	// Media captions are user text too; WhatsApp stores them beside the media.
 	if img := msg.GetImageMessage(); img != nil && img.GetCaption() != "" {
 		return img.GetCaption()
 	}
@@ -296,18 +275,12 @@ func extractTextContent(msg *waProto.Message) string {
 	return ""
 }
 
-// SendMessageResponse represents the response for the send message API.
-// MessageID is the SDK message id of a confirmed send; it is omitted on
-// failure and when the SDK returns no id.
 type SendMessageResponse struct {
 	Success   bool   `json:"success"`
 	Message   string `json:"message"`
 	MessageID string `json:"message_id,omitempty"`
 }
 
-// SendMessageRequest represents the request body for the send message API
-// ReplyToMessageID asks for a quoted reply to one row already stored in this
-// chat; quoting text or an author supplied by the caller is never accepted.
 type SendMessageRequest struct {
 	Recipient        string `json:"recipient"`
 	Message          string `json:"message"`
@@ -317,25 +290,16 @@ type SendMessageRequest struct {
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 }
 
-// ReactionRequest names one persisted message target by exact chat and id.
 type ReactionRequest struct {
 	ChatJID   string `json:"chat_jid"`
 	MessageID string `json:"message_id"`
 	Emoji     string `json:"emoji"`
 }
 
-// sendTextFunc is the text transport the REST layer depends on. A confirmed
-// send returns the SDK message id so the caller can address the message later.
-// replyToMessageID is empty for a plain message; a non-nil error carries the
-// reason a send was refused before delivery.
 type sendTextFunc func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error)
 
-// sendMessageFunc is the SDK send call, narrowed to what this process uses so
-// the success path can be exercised without a socket.
 type sendMessageFunc func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 
-// Function to send a WhatsApp message. A nil reply sends plain text; a
-// resolved reply target quotes stored content, never caller-supplied text.
 func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, recipientJID types.JID, message string, reply *replyTarget, lifecycle *slog.Logger) (bool, string, string) {
 	if !client.IsConnected() {
 		emitSendFailure(lifecycle, whatsmeow.ErrNotConnected)
@@ -346,9 +310,6 @@ func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageS
 	return deliverTextMessage(ctx, client.SendMessage, messageStore, own, recipientJID, message, msg, lifecycle)
 }
 
-// deliverTextMessage confirms one text send and mirrors the result locally.
-// The SDK is the source of truth for both the id and the send time; a local
-// write failure is recorded but never turns a delivered message into an error.
 func deliverTextMessage(ctx context.Context, send sendMessageFunc, messageStore *MessageStore, own *accountIdentity, recipientJID types.JID, text string, msg *waProto.Message, lifecycle *slog.Logger) (bool, string, string) {
 	resp, err := send(ctx, recipientJID, msg)
 	if err != nil {
@@ -360,7 +321,6 @@ func deliverTextMessage(ctx context.Context, send sendMessageFunc, messageStore 
 	if messageID == "" {
 		return true, "Message sent", ""
 	}
-	// No store means nothing to mirror; the confirmed id still belongs to the caller.
 	if messageStore == nil {
 		return true, "Message sent", messageID
 	}
@@ -368,14 +328,10 @@ func deliverTextMessage(ctx context.Context, send sendMessageFunc, messageStore 
 	if sentAt.IsZero() {
 		sentAt = time.Now().UTC()
 	}
-	// Own-sender resolution mirrors authorFromLiveMessage: the echoed message
-	// must land on the same (id, chat_jid) row with the same sender.
 	sender := authorJID(types.JID{})
 	if own != nil {
 		sender = authorJID(own.Own(recipientJID))
 	}
-	// A confirmed delivery must still be mirrored when the request context is
-	// canceled or expires right after the SDK returns.
 	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), mirrorStoreTimeout)
 	defer cancelPersist()
 	if err := messageStore.StoreMessage(persistCtx, messageID, recipientJID.ToNonAD().String(), "", sender, text, sentAt, true,
@@ -385,39 +341,32 @@ func deliverTextMessage(ctx context.Context, send sendMessageFunc, messageStore 
 	return true, "Message sent", messageID
 }
 
-// Extract media info from a message
 func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, url string, mediaKey []byte, fileSHA256 []byte, fileEncSHA256 []byte, fileLength uint64, directPath string) {
 	msg = unwrapDocumentWithCaption(msg)
 	if msg == nil {
 		return "", "", "", nil, nil, nil, 0, ""
 	}
 
-	// Check for image message
 	if img := msg.GetImageMessage(); img != nil {
 		return "image", "image_" + time.Now().Format("20060102_150405") + ".jpg",
 			img.GetURL(), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength(), img.GetDirectPath()
 	}
 
-	// Check for video message
 	if vid := msg.GetVideoMessage(); vid != nil {
 		return "video", "video_" + time.Now().Format("20060102_150405") + ".mp4",
 			vid.GetURL(), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength(), vid.GetDirectPath()
 	}
 
-	// Check for audio message
 	if aud := msg.GetAudioMessage(); aud != nil {
 		return "audio", "audio_" + time.Now().Format("20060102_150405") + ".ogg",
 			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength(), aud.GetDirectPath()
 	}
 
-	// Stickers use the image key namespace at the SDK layer, but keep their own
-	// stored media type so search and download policy can address them.
 	if sticker := msg.GetStickerMessage(); sticker != nil {
 		return "sticker", "sticker.webp",
 			sticker.GetURL(), sticker.GetMediaKey(), sticker.GetFileSHA256(), sticker.GetFileEncSHA256(), sticker.GetFileLength(), sticker.GetDirectPath()
 	}
 
-	// Check for document message
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		filename := doc.GetFileName()
 		if filename == "" {
@@ -430,14 +379,10 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 	return "", "", "", nil, nil, nil, 0, ""
 }
 
-// Handle regular incoming messages with media support
 func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, msg *events.Message, logger waLog.Logger) {
-	// Save message to database
 	chatJID := msg.Info.Chat.String()
 	sender := authorFromLiveMessage(&msg.Info, own.Own(msg.Info.Chat))
 
-	// Edits and revokes mutate one existing row in place; they never insert.
-	// Bounded, non-destructive and chat/author scoped inside applyProtocolMessage.
 	if protocolPayload(msg) != nil {
 		if _, err := applyProtocolMessage(ctx, messageStore, own, msg); err != nil {
 			logger.Warnf("Failed to apply message edit or revoke")
@@ -445,23 +390,16 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 		return
 	}
 
-	// Extract text content
 	content := extractTextContent(msg.Message)
 
-	// Extract media info
 	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, directPath := extractMediaInfo(msg.Message)
 
-	// Skip if there's no content and no media before resolving chat names, so
-	// unsupported events never trigger a GetGroupInfo lookup.
 	if content == "" && mediaType == "" {
 		return
 	}
 
-	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages).
-	// The fallback name stays the sender's user part, as before this change.
 	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
 
-	// Store message in database
 	err := messageStore.StoreMessageWithDirectPath(
 		ctx,
 		msg.Info.ID,
@@ -486,7 +424,6 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 	}
 }
 
-// Allow only exact phone-number and group JIDs until alias resolution is verified.
 var textRecipientJID = regexp.MustCompile(`^(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)$`)
 
 func newRESTServer(port int, mux *http.ServeMux) *http.Server {
@@ -506,7 +443,6 @@ func newRESTServer(port int, mux *http.ServeMux) *http.Server {
 	}
 }
 
-// decodeBoundedJSON applies the same body bounds as the text send path.
 func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	decoder.DisallowUnknownFields()
@@ -522,8 +458,6 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return err
 }
 
-// registerRESTRoutesWithReactions registers the loopback surface for every
-// optional service. A nil service leaves its routes closed.
 func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, services ...any) {
 	var media *mediaService
 	var groupInfo *groupInfoService
@@ -765,8 +699,6 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 	registerActionRoutes(mux, protect, actions)
 }
 
-// registerRESTRoutesWithActions keeps the message-action-only entry point used
-// by focused tests; production wires every service through main().
 func registerRESTRoutesWithActions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, actions *actionService) {
 	registerRESTRoutesWithReactions(mux, sendText, reactions, actions)
 }
@@ -777,16 +709,12 @@ func main() {
 	ctx, cancelBridge := context.WithCancel(ctx)
 	defer cancelBridge()
 
-	// Lifecycle records go to stderr as one JSON object per line; stdout keeps
-	// the interactive QR output and status lines.
 	lifecycle := newLifecycleLogger(os.Stderr)
 	lifecycle.Info(eventBridgeStart)
 
-	// Set up logger
 	logger := waLog.Stdout("Client", "INFO", true)
 	logger.Infof("Starting WhatsApp client...")
 
-	// Serve only process liveness until the existing socket startup check.
 	work := newBridgeWork()
 	workCtx, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
@@ -802,7 +730,7 @@ func main() {
 		return
 	}
 	defer listener.Close()
-	defer server.Close() // Also covers failures before the app drain is installed.
+	defer server.Close()
 	if ctx.Err() != nil {
 		return
 	}
@@ -818,7 +746,6 @@ func main() {
 		logger.Errorf("Failed to prepare session store; check WHATSAPP_MCP_DATA_DIR and filesystem permissions")
 		return
 	}
-	// SDK logs are not a redaction boundary.
 	container, err := sqlstore.New(ctx, "sqlite3", dsn, waLog.Noop)
 	if err != nil {
 		logger.Errorf("Failed to open session store")
@@ -832,30 +759,22 @@ func main() {
 		return err
 	}
 	defer func() {
-		// Fallback for early returns before the drain cleanup is installed.
-		// If a dialed owner is still active (drain timed out), leave the
-		// session container alone rather than closing it underneath that owner.
 		if !dialed {
 			_ = closeSession()
 		}
 	}()
 
-	// GetFirstDevice supplies an unsaved device for a fresh store.
 	deviceStore, err := container.GetFirstDevice(ctx)
 	if err != nil {
 		logger.Errorf("Failed to get device")
 		return
 	}
 
-	// Create client instance
 	client := whatsmeow.NewClient(deviceStore, waLog.Noop)
 	if client == nil {
 		logger.Errorf("Failed to create WhatsApp client")
 		return
 	}
-	// Retries are owned by connectWithRetry below: the SDK's own initial
-	// reconnect would otherwise run in the background while startup also
-	// retries, and its terminal-event handling is ours to emit (R08).
 	client.InitialAutoReconnect = false
 	configureMediaHTTPClient(client)
 
@@ -886,8 +805,6 @@ func main() {
 		}
 	}()
 
-	// Own account identity is snapshotted from the persisted device before
-	// Connect so ingestion never reads the SDK's mutable Store fields.
 	own := &accountIdentity{}
 	own.Set(snapshotOwnIDs(deviceStore))
 
@@ -904,9 +821,6 @@ func main() {
 			handleHistorySync(workCtx, client, messageStore, own, v, logger)
 
 		case *events.PairSuccess:
-			// Pairing completes on the SDK's goroutine; the event payload is
-			// immutable, so it is the only authenticated source the bridge
-			// copies into its own snapshot.
 			own.Set(v.ID)
 
 		case *events.Connected:
@@ -914,14 +828,10 @@ func main() {
 
 		case *events.LoggedOut:
 			logger.Warnf("Device logged out, please scan QR code to log in again")
-			// Reported, not stopped: the SDK deletes the session store on its
-			// own goroutine with the socket context this process installed.
 			handleTerminalDisconnect(lifecycle, v, cancelBridge)
 
 		case *events.StreamReplaced:
 			logger.Warnf("Another process connected with the same keys; shutting down")
-			// Nothing is left to serve: the SDK suppressed reconnect and this
-			// process no longer owns the session, so drain and exit.
 			handleTerminalDisconnect(lifecycle, v, cancelBridge)
 		}
 	})
@@ -951,14 +861,11 @@ func main() {
 			retryNotice(lifecycle)); err != nil {
 			return err
 		}
-		// Preserve the startup socket check; it is not authenticated readiness.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(2 * time.Second):
 		}
-		// IsConnected takes the SDK's socket lock; a reconnect can hold it
-		// during a dial. Keep startup cancellation linked until this returns.
 		connected = client.IsConnected()
 		return nil
 	}); err != nil {
@@ -1000,54 +907,41 @@ func main() {
 
 const groupInfoNameTimeout = 5 * time.Second
 
-// lookupGroupInfo is a test seam around the SDK's unbounded group-info call.
 var lookupGroupInfo = func(ctx context.Context, client *whatsmeow.Client, jid types.JID) (*types.GroupInfo, error) {
 	return client.GetGroupInfo(ctx, jid)
 }
 
-// GetChatName determines the appropriate name for a chat based on JID and other info
 func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, jid types.JID, chatJID string, conversation interface{}, sender string, logger waLog.Logger) string {
-	// First, check if chat already exists in database with a name
 	var existingName string
 	err := messageStore.db.QueryRowContext(ctx, "SELECT name FROM chats WHERE jid = ?", chatJID).Scan(&existingName)
 	if ctx.Err() != nil {
 		return ""
 	}
 	if err == nil && existingName != "" {
-		// Chat exists with a name, use that
 		return existingName
 	}
 
-	// Need to determine chat name
 	var name string
 
 	if jid.Server == "g.us" {
-		// This is a group chat
 
-		// Use conversation data if provided (from history sync)
 		if conversation != nil {
-			// Extract name from conversation if available
-			// This uses type assertions to handle different possible types
 			var displayName, convName *string
-			// Try to extract the fields we care about regardless of the exact type
 			v := reflect.ValueOf(conversation)
 			if v.Kind() == reflect.Pointer && !v.IsNil() {
 				v = v.Elem()
 
-				// Try to find DisplayName field
 				if displayNameField := v.FieldByName("DisplayName"); displayNameField.IsValid() && displayNameField.Kind() == reflect.Pointer && !displayNameField.IsNil() {
 					dn := displayNameField.Elem().String()
 					displayName = &dn
 				}
 
-				// Try to find Name field
 				if nameField := v.FieldByName("Name"); nameField.IsValid() && nameField.Kind() == reflect.Pointer && !nameField.IsNil() {
 					n := nameField.Elem().String()
 					convName = &n
 				}
 			}
 
-			// Use the name we found
 			if displayName != nil && *displayName != "" {
 				name = *displayName
 			} else if convName != nil && *convName != "" {
@@ -1055,10 +949,6 @@ func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *Me
 			}
 		}
 
-		// If we didn't get a name, try group info under a short bound so a
-		// stalled SDK call cannot block ingestion or shutdown. A failed lookup
-		// leaves the name empty so a later message retries instead of caching
-		// a placeholder.
 		if name == "" && ctx.Err() == nil {
 			infoCtx, cancel := context.WithTimeout(ctx, groupInfoNameTimeout)
 			groupInfo, err := lookupGroupInfo(infoCtx, client, jid)
@@ -1069,17 +959,13 @@ func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *Me
 		}
 
 	} else {
-		// This is an individual contact
 
-		// Just use contact info (full name)
 		contact, err := client.Store.Contacts.GetContact(ctx, jid)
 		if err == nil && contact.FullName != "" {
 			name = contact.FullName
 		} else if sender != "" {
-			// Fallback to sender
 			name = sender
 		} else {
-			// Last fallback to JID
 			name = jid.User
 		}
 
@@ -1088,7 +974,6 @@ func GetChatName(ctx context.Context, client *whatsmeow.Client, messageStore *Me
 	return name
 }
 
-// Handle history sync events
 func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, historySync *events.HistorySync, logger waLog.Logger) {
 	conversations := historySync.Data.GetConversations()
 	fmt.Printf("Received history sync event with %d conversations\n", len(conversations))
@@ -1103,8 +988,6 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 			continue
 		}
 
-		// Try to parse the JID and normalize it to the same device-free identity
-		// live ingestion uses for chats and messages.
 		jid, err := types.ParseJID(chatJID)
 		if err != nil {
 			logger.Warnf("Skipped history conversation with invalid JID")
@@ -1113,8 +996,6 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 		jid = jid.ToNonAD()
 		chatJID = jid.String()
 
-		// Resolve the chat name lazily: an empty or all-skipped conversation must
-		// not trigger a name lookup.
 		var name string
 		nameResolved := false
 		for _, entry := range conversation.GetMessages() {

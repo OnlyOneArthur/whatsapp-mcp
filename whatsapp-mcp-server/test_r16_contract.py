@@ -289,7 +289,6 @@ class ContextBatchContractTests(StoreTestCase):
             with self.store_env():
                 conn = whatsapp.open_message_db()
             cursor = conn.cursor()
-            # pi-lens-ignore: python-sql-injection -- fixed test SQL fragments
             cursor.execute(
                 whatsapp._MESSAGE_SELECT
                 + " WHERE messages.chat_jid = ?"

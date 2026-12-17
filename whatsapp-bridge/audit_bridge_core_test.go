@@ -18,8 +18,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// H1: a send that succeeded must still be mirrored locally when the request
-// context is canceled right after delivery.
 func TestAuditH1CanceledSendContextStillMirrorsRow(t *testing.T) {
 	store := newFixtureStore(t)
 	peer, err := types.ParseJID(fixturePeerPN + "@s.whatsapp.net")
@@ -46,7 +44,6 @@ func TestAuditH1CanceledSendContextStillMirrorsRow(t *testing.T) {
 	}
 }
 
-// H2: only PN namespaces are accepted as the account's own identity.
 func TestAuditH2OwnIdentityRejectsNonPNServers(t *testing.T) {
 	own := &accountIdentity{}
 	own.Set(types.NewJID("555", types.HiddenUserServer))
@@ -81,8 +78,6 @@ func TestAuditH2OwnIdentityRejectsNonPNServers(t *testing.T) {
 		})
 	}
 
-	// An invalid identity replaces a valid snapshot with the zero JID instead
-	// of leaking across namespaces.
 	cleared := &accountIdentity{}
 	cleared.Set(types.NewJID("123", types.DefaultUserServer))
 	cleared.Set(types.NewJID("555", types.HiddenUserServer))
@@ -91,8 +86,6 @@ func TestAuditH2OwnIdentityRejectsNonPNServers(t *testing.T) {
 	}
 }
 
-// M1: unsupported events (no text, no media) must be dropped before any chat
-// name lookup. A nil client would panic in the direct-chat contact lookup.
 func TestAuditM1DroppedEventSkipsChatNameLookup(t *testing.T) {
 	store := newFixtureStore(t)
 	chat := types.NewJID("100", types.DefaultUserServer)
@@ -113,8 +106,6 @@ func TestAuditM1DroppedEventSkipsChatNameLookup(t *testing.T) {
 	}
 }
 
-// M1: a failed group-name lookup must not poison chats.name with the
-// "Group <user>" placeholder; the empty name lets a later message fill it.
 func TestAuditM1FailedGroupLookupDoesNotPersistPlaceholder(t *testing.T) {
 	store := newFixtureStore(t)
 	group := types.NewJID("120363000000000001", types.GroupServer)
@@ -145,8 +136,6 @@ func TestAuditM1FailedGroupLookupDoesNotPersistPlaceholder(t *testing.T) {
 	}
 }
 
-// M1: empty and all-skipped history conversations must not trigger a chat
-// name lookup (nil client on a direct chat would panic if it did).
 func TestAuditM1EmptyHistoryConversationSkipsChatNameLookup(t *testing.T) {
 	store := newFixtureStore(t)
 	chat := types.NewJID("100", types.DefaultUserServer)
@@ -173,7 +162,6 @@ func TestAuditM1EmptyHistoryConversationSkipsChatNameLookup(t *testing.T) {
 	}
 }
 
-// L1: nullable legacy columns must produce eligibility errors, not scan errors.
 func TestAuditL1NullColumnsDoNotBreakLookups(t *testing.T) {
 	store := replyFixtureStore(t)
 	seedReplyTarget(t, store, "NULLLOOKUP", replyChat, replyAuthor, "placeholder", false)
@@ -198,7 +186,6 @@ func TestAuditL1NullColumnsDoNotBreakLookups(t *testing.T) {
 	}
 }
 
-// L2: history must normalise device-qualified conversation IDs before storage.
 func TestAuditL2HistoryNormalizesDeviceQualifiedJID(t *testing.T) {
 	canonical := types.NewJID("123", types.DefaultUserServer)
 	raw := "123:5@s.whatsapp.net"
@@ -223,7 +210,6 @@ func TestAuditL2HistoryNormalizesDeviceQualifiedJID(t *testing.T) {
 	}
 }
 
-// L5: GetChatName bounds the SDK group-info lookup even on a background context.
 func TestAuditL5GetChatNameBoundsGroupInfoLookup(t *testing.T) {
 	store := newFixtureStore(t)
 	original := lookupGroupInfo
@@ -246,7 +232,6 @@ func TestAuditL5GetChatNameBoundsGroupInfoLookup(t *testing.T) {
 	}
 }
 
-// L5: GetChatName skips the group-info lookup for canceled contexts and nil results.
 func TestAuditL5GetChatNameSkipsNilAndCanceledLookups(t *testing.T) {
 	store := newFixtureStore(t)
 	original := lookupGroupInfo
@@ -276,7 +261,6 @@ func TestAuditL5GetChatNameSkipsNilAndCanceledLookups(t *testing.T) {
 	}
 }
 
-// M3: StoreMessage rejects timestamps outside the RFC3339/Python-safe range.
 func TestAuditM3StoreMessageRejectsOutOfRangeTimestamps(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -313,7 +297,6 @@ func TestAuditM3StoreMessageRejectsOutOfRangeTimestamps(t *testing.T) {
 	}
 }
 
-// M3: history sync skips out-of-range timestamps instead of storing them.
 func TestAuditM3HistorySkipsOutOfRangeTimestamps(t *testing.T) {
 	chat := types.NewJID("100", types.DefaultUserServer)
 	store := newIngestFixture(t, chat.String())
@@ -333,9 +316,6 @@ func TestAuditM3HistorySkipsOutOfRangeTimestamps(t *testing.T) {
 	}
 }
 
-// M5: the unset default data directory resolves inside whatsapp-bridge/store
-// when launched from the repository root, and stays "store" inside the bridge
-// or any unrelated directory.
 func TestAuditM5DefaultDataDirResolution(t *testing.T) {
 	orig, err := os.Getwd()
 	if err != nil {
@@ -387,7 +367,6 @@ func TestAuditM5DefaultDataDirResolution(t *testing.T) {
 	}
 }
 
-// M6: the shutdown budget covers a full in-flight send plus its local mirror.
 func TestAuditM6ShutdownBudgetCoversInFlightSend(t *testing.T) {
 	if sendRequestTimeout != 20*time.Second || mirrorStoreTimeout != 5*time.Second || shutdownTimeout != 30*time.Second {
 		t.Fatalf("timeouts = send %s / mirror %s / shutdown %s, want 20s/5s/30s",
@@ -399,8 +378,6 @@ func TestAuditM6ShutdownBudgetCoversInFlightSend(t *testing.T) {
 	}
 }
 
-// L3: closeBridge closes the session container after Disconnect and before the
-// app store, regardless of whether a dial occurred.
 func TestAuditL3CloseBridgeClosesSessionBeforeAppStore(t *testing.T) {
 	budget, cancelBudget := context.WithTimeout(t.Context(), time.Second)
 	defer cancelBudget()
@@ -433,7 +410,6 @@ func TestAuditL3CloseBridgeClosesSessionBeforeAppStore(t *testing.T) {
 	}
 }
 
-// L5: the REST server bounds response writes and idle keep-alive connections.
 func TestAuditL5RESTServerTimeouts(t *testing.T) {
 	server := newRESTServer(0, http.NewServeMux())
 	if server.ReadHeaderTimeout != 5*time.Second || server.ReadTimeout != 10*time.Second {
@@ -444,7 +420,6 @@ func TestAuditL5RESTServerTimeouts(t *testing.T) {
 	}
 }
 
-// L1: lookupReplyTarget refuses a revoked row.
 func TestAuditL1RevokedReplyTargetIsIneligible(t *testing.T) {
 	store := replyFixtureStore(t)
 	seedReplyTarget(t, store, "REVOKEDLOOKUP", replyChat, replyAuthor, revokedMessageContent, false)

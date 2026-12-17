@@ -12,7 +12,6 @@ import (
 )
 
 func TestSessionStoreUpgradeOnCopy(t *testing.T) {
-	// Synthetic v6 fixture: only the legacy tables used by v7–v16 or read below.
 	origin := t.TempDir()
 	t.Setenv("WHATSAPP_MCP_DATA_DIR", origin)
 	dsn, err := storeDSN("whatsapp.db")

@@ -12,8 +12,6 @@ import (
 	"go.mau.fi/whatsmeow"
 )
 
-// awaitPairing runs pairWithQR in the background so a hang fails the test
-// instead of stalling the whole package run.
 func awaitPairing(t *testing.T, ctx context.Context, ch <-chan whatsmeow.QRChannelItem) ([]string, error) {
 	t.Helper()
 	var rendered []string
@@ -66,8 +64,6 @@ func TestPairWithQRFailsWhenChannelClosesFirst(t *testing.T) {
 	}
 }
 
-// A QR event error can carry server-provided detail, so the pairing failure
-// must not retain it: the returned error is logged by the caller.
 func TestPairWithQRReportsPairErrorWithoutLeakingCause(t *testing.T) {
 	secret := "pairing-" + "detail-" + "should-not-be-logged"
 	cause := errors.New(secret)
@@ -174,8 +170,6 @@ func TestPairWithQRIgnoresNonTerminalEvents(t *testing.T) {
 	}
 }
 
-// runPairNewClient runs pairNewClient with a watchdog so a stalled wiring
-// regression fails the test instead of hanging the package run.
 func runPairNewClient(t *testing.T, openQR func(context.Context) (<-chan whatsmeow.QRChannelItem, error), connect func() error, timeout time.Duration, render func(string)) error {
 	t.Helper()
 	result := make(chan error, 1)
@@ -189,19 +183,13 @@ func runPairNewClient(t *testing.T, openQR func(context.Context) (<-chan whatsme
 	}
 }
 
-// The dial must not consume the scan window. On the old ordering the scan
-// context was already expired when the dial returned, so pairWithQR stopped
-// before any item existed. The sender only starts after the dial signal, and
-// the channel is unbuffered, so the failure never races a ready item against
-// ctx.Done: old ordering fails deterministically, new ordering succeeds with
-// the item arriving inside the post-dial window.
 func TestPairNewClientStartsScanDeadlineAfterDial(t *testing.T) {
 	const (
 		dialDelay   = 150 * time.Millisecond
 		scanTimeout = 100 * time.Millisecond
 		sendDelay   = 50 * time.Millisecond
 	)
-	ch := make(chan whatsmeow.QRChannelItem) // unbuffered: no early ready item
+	ch := make(chan whatsmeow.QRChannelItem)
 	dialDone := make(chan struct{})
 	stopSending := make(chan struct{})
 	defer close(stopSending)

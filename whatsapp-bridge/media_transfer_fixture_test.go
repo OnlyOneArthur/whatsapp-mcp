@@ -1,9 +1,5 @@
 package main
 
-// R09 feasibility fixture: pin the SDK's transfer/verification behavior with
-// synthetic bytes and a transport that cannot dial. No bridge handler uses
-// this staging code, and this does not validate the live CDN or cache policy.
-
 import (
 	"bytes"
 	"context"
@@ -69,7 +65,6 @@ func (b *fixtureWireBody) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	if *b.remaining == 0 {
-		// Distinguish exactly at the limit from overflow. Never write the probe byte.
 		n, err := b.ReadCloser.Read(p[:1])
 		if n > 0 {
 			b.refused = true
@@ -85,8 +80,6 @@ func (b *fixtureWireBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// stageFixtureMedia uses the SDK's exact decrypt-to-file path without acquiring
-// a device session or issuing the media-connection IQ used by DownloadToFile.
 func stageFixtureMedia(ctx context.Context, root string, transport fixtureRoundTrip, limit int64, key, encHash, plainHash []byte) (data []byte, err error) {
 	file, err := os.CreateTemp(root, "transfer-*")
 	if err != nil {
@@ -104,8 +97,6 @@ func stageFixtureMedia(ctx context.Context, root string, transport fixtureRoundT
 		if err != nil {
 			return nil, err
 		}
-		// Refuse on body read, not as a retryable HTTP transport error. Ignore
-		// Content-Length for allocation; cap the stream even if it was understated.
 		resp.Body = &fixtureWireBody{ReadCloser: resp.Body, remaining: &remaining, refused: resp.ContentLength > remaining}
 		resp.ContentLength = -1
 		return resp, nil

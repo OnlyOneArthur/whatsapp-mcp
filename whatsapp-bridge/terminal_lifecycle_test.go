@@ -14,7 +14,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// decodeRecord returns the single JSON record a handler emitted and its keys.
 func decodeRecord(t *testing.T, buf *bytes.Buffer) (map[string]any, map[string]bool) {
 	t.Helper()
 	line := strings.TrimSuffix(buf.String(), "\n")
@@ -49,9 +48,6 @@ func assertKeys(t *testing.T, got, want map[string]bool) {
 	}
 }
 
-// TestLoggedOutReasonIsAllowlisted pins the exact mapping from the SDK's
-// connect-failure codes to our fixed vocabulary. Anything unmapped, including
-// future codes, must collapse to unknown rather than echo SDK text.
 func TestLoggedOutReasonIsAllowlisted(t *testing.T) {
 	cases := []struct {
 		reason events.ConnectFailureReason
@@ -82,8 +78,6 @@ func TestLoggedOutReasonIsAllowlisted(t *testing.T) {
 	}
 }
 
-// TestTerminalDisconnectStreamReplacedStopsBridge proves a replaced stream
-// shuts the bridge down: one WARN record, and stop called exactly once.
 func TestTerminalDisconnectStreamReplacedStopsBridge(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -106,10 +100,6 @@ func TestTerminalDisconnectStreamReplacedStopsBridge(t *testing.T) {
 	assertKeys(t, keys, map[string]bool{"time": true, "level": true, "msg": true})
 }
 
-// TestTerminalDisconnectLoggedOutDoesNotStopBridge proves a logged-out device
-// is reported but not drained here: the pinned SDK dispatches the event on its
-// own goroutine while deleting the session store with the socket context, so
-// stopping would cancel that delete.
 func TestTerminalDisconnectLoggedOutDoesNotStopBridge(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -139,10 +129,6 @@ func TestTerminalDisconnectLoggedOutDoesNotStopBridge(t *testing.T) {
 	assertKeys(t, keys, map[string]bool{"time": true, "level": true, "msg": true, "on_connect": true, "reason": true})
 }
 
-// TestTerminalDisconnectStreamReplacedDrainsFromCallback reproduces the real
-// ordering: the handler runs inside an admitted callback slot, calls stop, and
-// main's drain waits for that same slot. The callback must release it so the
-// drain completes instead of deadlocking. Run under -race.
 func TestTerminalDisconnectStreamReplacedDrainsFromCallback(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -192,8 +178,6 @@ func TestTerminalDisconnectStreamReplacedDrainsFromCallback(t *testing.T) {
 	}
 }
 
-// TestTerminalDisconnectNilSafety keeps the handler panic-free on the zero
-// values: no logger, no stop, no event, and a typed-nil LoggedOut.
 func TestTerminalDisconnectNilSafety(t *testing.T) {
 	var nilLoggedOut *events.LoggedOut
 	cases := []struct {

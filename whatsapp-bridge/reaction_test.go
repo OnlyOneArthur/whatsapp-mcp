@@ -89,7 +89,6 @@ func TestBuildReactionMessageFromMeGroupOmitsParticipant(t *testing.T) {
 	if !key.GetFromMe() {
 		t.Error("FromMe = false, want true")
 	}
-	// Mirrors pinned send.go:511-527, which sets Participant only for incoming keys.
 	if key.Participant != nil {
 		t.Errorf("own group message key must not carry Participant, got %q", key.GetParticipant())
 	}
@@ -272,8 +271,6 @@ func enableReactions(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "123@s.whatsapp.net,120363000000000001@g.us")
 }
 
-// newReactionTestMux registers the REST surface with a fake reaction transport
-// so handlers can be driven directly, as main_test.go does for text sending.
 func newReactionTestMux(t *testing.T, stub *reactionServiceStub) *http.ServeMux {
 	t.Helper()
 	if stub != nil {
@@ -459,9 +456,6 @@ func TestRESTReactionSendFailureIsBadGateway(t *testing.T) {
 	}
 }
 
-// TestRESTReactionRefusedWhileDraining pins the R08 drain contract onto the
-// reaction route: once drain starts the gate answers 503 and the transport is
-// never reached.
 func TestRESTReactionRefusedWhileDraining(t *testing.T) {
 	enableReactions(t)
 	lookedUp := false
@@ -484,8 +478,6 @@ func TestRESTReactionRefusedWhileDraining(t *testing.T) {
 	}
 }
 
-// TestRESTReactionAdmittedWhileRunning pins the non-draining admission path:
-// a configured service answers through the same work gate that guards text.
 func TestRESTReactionAdmittedWhileRunning(t *testing.T) {
 	enableReactions(t)
 	var lookedUp bool
@@ -510,9 +502,6 @@ func TestRESTReactionAdmittedWhileRunning(t *testing.T) {
 	}
 }
 
-// TestReactionServiceFromStoreIsWired covers the composition main() uses. The
-// service is built from a real store, so an unresolved target would answer 404
-// instead of reaching the transport; a nil client keeps the send network-free.
 func TestReactionServiceFromStoreIsWired(t *testing.T) {
 	enableReactions(t)
 	store, err := NewMessageStore(t.Context())

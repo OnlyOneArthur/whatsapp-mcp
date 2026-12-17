@@ -15,9 +15,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-// Profile picture is a live metadata read. It never downloads the returned
-// image URL; it validates the returned direct path and WhatsApp CDN URL, then
-// returns bounded identifiers only.
 const (
 	maxProfilePictureJIDBytes    = 128
 	maxProfilePictureIDBytes     = 256
@@ -83,8 +80,6 @@ func (p profilePicturePolicy) authorize(jid string) error {
 	return nil
 }
 
-// profilePictureServiceFor wires the route to the pinned SDK. A nil client is
-// valid for tests that never reach the transport.
 func profilePictureServiceFor(client *whatsmeow.Client, logger *slog.Logger) *profilePictureService {
 	service := &profilePictureService{logger: logger}
 	if client != nil {

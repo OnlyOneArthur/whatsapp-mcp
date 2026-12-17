@@ -176,7 +176,6 @@ func TestR08LivenessDuringStartupAndStop(t *testing.T) {
 		res.Body.Close()
 		t.Fatal("liveness still reachable after shutdown")
 	}
-	// The port must be released, not merely unreachable through this client.
 	rebound, err := net.Listen("tcp4", ln.Addr().String())
 	if err != nil {
 		t.Fatalf("loopback address not released after shutdown: %v", err)
@@ -230,7 +229,6 @@ func TestR08HTTPDrain(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("request never reached the loopback handler")
 			}
-			// Occupy the app gate independently of the HTTP handler.
 			if !work.begin() {
 				t.Fatal("callback was not admitted before shutdown")
 			}
@@ -321,7 +319,6 @@ func TestR08CancelsReconnectBeforeDisconnect(t *testing.T) {
 		storeClosed := make(chan struct{})
 		err := drainBridge(budget, nil, newBridgeWork(), func() {}, func() error {
 			return closeBridge(budget, cancelSocket, func() {
-				// Like the pin's socketLock, Disconnect waits on the active dial.
 				<-reconnectDone
 			}, func() error {
 				close(sessionClosed)

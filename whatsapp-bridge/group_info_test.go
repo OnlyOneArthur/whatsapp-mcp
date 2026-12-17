@@ -449,7 +449,6 @@ func TestGroupInfoNilLookupResultIsFailure(t *testing.T) {
 	}
 }
 
-// itoa avoids importing strconv in a test that only needs small positive ints.
 func itoa(value int) string {
 	if value == 0 {
 		return "0"

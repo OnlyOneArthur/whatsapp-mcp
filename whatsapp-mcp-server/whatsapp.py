@@ -82,10 +82,6 @@ def _validate_search_query(query: object) -> None:
 
 _LID_SERVER = "lid"
 _NUMERIC_JID = re.compile(r"([0-9]+)(?:@([A-Za-z0-9.-]+))?\Z")
-# Match the date and clock boundary before capturing decimal digits. In
-# particular, a date/time separator can itself be '.' or ','; extra clock
-# digits without a decimal separator are not a fraction. Fractions require
-# seconds: datetime.fromisoformat would otherwise treat .5 hours as .5 seconds.
 _ISO_DATE_TIME = re.compile(
     r"[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|[0-9]{4}|-W[0-9]{2}(?:-[0-9])?|W[0-9]{2}[0-9]?)"
     r"(?:[^0-9][0-9]{2}(?::?[0-9]{2}(?::?[0-9]{2}(?:[.,]([0-9]+))?)?)?"
@@ -130,7 +126,7 @@ def _whatsapp_utc_key(value: object) -> str | None:
         return None
     digits = match[1] or ""
     if digits[9:].rstrip("0"):
-        return None  # Do not round a bound that cannot be represented exactly.
+        return None
     try:
         utc = _normalize_utc(datetime.fromisoformat(value))
     except (ValueError, OverflowError):
@@ -141,10 +137,7 @@ def _whatsapp_utc_key(value: object) -> str | None:
 def _parse_date_bound(value: str, field: str) -> str:
     sort_key = _whatsapp_utc_key(value)
     if sort_key is None:
-        # Do not echo the raw value: callers (including the MCP SDK) may log it.
         raise ValueError(f"Invalid ISO-8601 date for '{field}'")
-    # Naive values, including date-only values, are UTC. Date-only means
-    # midnight at the start of that UTC day; filters remain strict.
     return sort_key
 
 
@@ -230,7 +223,6 @@ def _phone_from_jid(jid: str) -> str:
     return ""
 
 
-# Pydantic's structured JSON gets an explicit zone; legacy text keeps its raw datetime format.
 StoreTimestamp = Annotated[
     datetime, PlainSerializer(_normalize_utc, return_type=datetime, when_used="json")
 ]
@@ -243,7 +235,7 @@ class Message:
     content: str
     is_from_me: (
         bool | int | None
-    )  # SQLite and the legacy wire format use integer flags.
+    )
     chat_jid: str
     id: str
     chat_name: str | None = None
@@ -281,7 +273,6 @@ class MessageContext:
 
 _NAME_LOOKUP_BATCH_SIZE = 500
 _CONTEXT_CHAT_BATCH_SIZE = 50
-# Bound temp-store rows as well as chats; public pages are capped at 50.
 _CONTEXT_MAX_RANKED_ROWS = 100_000
 
 
@@ -382,7 +373,6 @@ def _prefetch_sender_names(
             placeholders,
             ")",
         ]
-        # pi-lens-ignore: python-sql-injection -- fixed placeholder count; JIDs are bound
         cursor.execute(" ".join(query_parts), batch)
         names = {jid: name for jid, name in cursor.fetchall() if name}
         for jid in batch:
@@ -399,9 +389,6 @@ def _format_message(
     cursor: sqlite3.Cursor,
     name_cache: dict[tuple[str, str | None, bool], str],
 ) -> str:
-    # Render the instant, not the stored text: naive and offset-bearing rows
-    # from older stores must agree with the after/before bounds, which compare
-    # instants. The explicit Z keeps the output unambiguous for callers.
     utc_ts = _normalize_utc(message.timestamp)
     id_tag = f"[id: {message.id}] " if message.id else ""
     output = ""
@@ -550,9 +537,6 @@ _LATEST_MESSAGE_JOIN = """
         ORDER BY whatsapp_utc_key(m2.timestamp) DESC, m2.id DESC LIMIT 1
     )
 """
-# Cost note: the correlated lookup re-evaluates the UTC-key UDF for each
-# chat's candidate rows.  Results are bounded by the caller's limit, but there
-# is no expression index; R16 owns query-plan, benchmark and index work.
 
 
 def list_messages(
@@ -636,7 +620,6 @@ def list_messages(
         query_parts.append("LIMIT ? OFFSET ?")
         params.extend([limit, offset])
 
-        # pi-lens-ignore: python-sql-injection -- fixed clauses with bound parameters
         cursor.execute(" ".join(query_parts), tuple(params))
         result = [_message_from_row(row) for row in cursor.fetchall()]
 
@@ -700,7 +683,6 @@ def _load_message_context(
     target_params: list[str] = [message_id]
     if chat_jid:
         target_params.append(chat_jid)
-        # pi-lens-ignore: python-sql-injection -- fixed SQL with bound parameters
         cursor.execute(
             """
             SELECT messages.timestamp, messages.sender, chats.name, messages.content,
@@ -712,7 +694,6 @@ def _load_message_context(
             tuple(target_params),
         )
     else:
-        # pi-lens-ignore: python-sql-injection -- fixed SQL with bound parameters
         cursor.execute(
             """
             SELECT messages.timestamp, messages.sender, chats.name, messages.content,
@@ -838,8 +819,6 @@ def _load_message_contexts(
         """,
         (_CONTEXT_MAX_RANKED_ROWS + 1,),
     )
-    # Recheck after ranking so a concurrent insert between the preflight count
-    # and this statement cannot silently truncate a page or exceed the cap.
     if cursor.rowcount > _CONTEXT_MAX_RANKED_ROWS:
         return None
     cursor.execute(
@@ -889,8 +868,6 @@ def _load_message_contexts(
     for order, message in enumerate(messages):
         rows = rows_by_target.get(order)
         if not rows:
-            # A target with an invalid timestamp is absent from the ranked
-            # table; let the original path raise the same error as before.
             contexts.append(
                 _load_message_context(
                     conn, message.id, before, after, chat_jid=message.chat_jid
@@ -919,8 +896,6 @@ def _load_message_contexts(
             )
             continue
 
-        # Positions increase toward older messages.  ``before`` is already in
-        # nearest-first order; ``after`` was collected far-to-near.
         after_messages.reverse()
         contexts.append(
             MessageContext(message=target, before=before_messages, after=after_messages)
@@ -1021,7 +996,6 @@ def list_chats(
         query_parts.append("LIMIT ? OFFSET ?")
         params.extend([limit, page * limit])
 
-        # pi-lens-ignore: python-sql-injection -- static fragments only; request values are bound
         cursor.execute(" ".join(query_parts), tuple(params))
         return [_chat_from_row(row) for row in cursor.fetchall()]
 
@@ -1094,8 +1068,6 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[Chat]:
 
         conn = open_message_db()
         cursor = conn.cursor()
-        # Cost note: same bounded, unindexed UDF cost as list_chats; R16 owns
-        # the benchmark and any index/query-plan change.
         query = """
             SELECT c.jid, c.name,
                    COALESCE(m.timestamp, c.last_message_time) AS last_message_time,
@@ -1117,7 +1089,6 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[Chat]:
                      c.jid ASC
             LIMIT ? OFFSET ?
         """
-        # pi-lens-ignore: python-sql-injection -- fixed SQL with bound parameters
         cursor.execute(
             query,
             (direct_jid, direct_jid, legacy_user, legacy_chat, limit, page * limit),
@@ -1301,7 +1272,7 @@ def send_message(
     try:
         with requests.Session() as session:
             session.trust_env = (
-                False  # The loopback credential must not go through a proxy.
+                False
             )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/send",
@@ -1339,8 +1310,6 @@ _REACTION_TARGET_INELIGIBLE_MARKER = "Message target is not eligible"
 
 
 def _valid_reaction_emoji(emoji: str) -> bool:
-    # Removal semantics are unproven against a live account, so blank input is
-    # refused rather than guessed. Bounded bytes keep the request frame small.
     if not isinstance(emoji, str) or not emoji.strip():
         return False
     try:
@@ -1382,7 +1351,7 @@ def send_reaction(chat_jid: str, message_id: str, emoji: str) -> tuple[bool, str
     try:
         with requests.Session() as session:
             session.trust_env = (
-                False  # The loopback credential must not go through a proxy.
+                False
             )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/react",
@@ -1512,7 +1481,7 @@ def _send_media(
     try:
         with requests.Session() as session:
             session.trust_env = (
-                False  # The loopback credential must not go through a proxy.
+                False
             )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/send",
@@ -1579,7 +1548,7 @@ def _post_action(
     try:
         with requests.Session() as session:
             session.trust_env = (
-                False  # The loopback credential must not go through a proxy.
+                False
             )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}{path}",
@@ -1805,7 +1774,7 @@ def get_group_info(chat_jid: str) -> GroupInfoResult:
     try:
         with requests.Session() as session:
             session.trust_env = (
-                False  # The loopback credential must not go through a proxy.
+                False
             )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/group-info",
@@ -2000,7 +1969,7 @@ def download_media(message_id: str, chat_jid: str) -> tuple[bool, str, str | Non
     try:
         with requests.Session() as session:
             session.trust_env = (
-                False  # The loopback credential must not go through a proxy.
+                False
             )
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/download",

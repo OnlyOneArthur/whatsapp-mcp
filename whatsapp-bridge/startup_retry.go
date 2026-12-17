@@ -13,11 +13,6 @@ import (
 	"go.mau.fi/whatsmeow/store"
 )
 
-// Startup dial policy. Four attempts with equal-jitter backoff from 1s up to a
-// 8s ceiling cover a transient handshake wobble without turning a real
-// misconfiguration into a long hang. The pairing path is deliberately
-// single-shot: a failed pairing already has QR expiry semantics and retrying
-// would re-request codes the operator is looking at.
 const (
 	startupConnectMaxAttempts = 4
 	startupConnectBaseDelay   = 1 * time.Second
@@ -26,22 +21,12 @@ const (
 
 const eventConnectRetry = "connect_retry"
 
-// retryNotice reports a pending retry with the attempt that is about to run.
-// It carries no error text: dial errors can embed URLs, JIDs and handshake
-// status payloads, and a lifecycle record must stay redaction-safe.
 func retryNotice(lifecycle *slog.Logger) func(attempt, maxAttempts int) {
 	return func(attempt, maxAttempts int) {
 		lifecycle.Warn(eventConnectRetry, "attempt", attempt, "max_attempts", maxAttempts)
 	}
 }
 
-// isRetryableStartupConnectError reports whether a failed initial dial is
-// plausibly transient.
-//
-// The handshake status check must run before the sentinel checks: the frame
-// socket wraps ErrWithStatusCode inside ErrDialFailed, so checking the
-// sentinels first would treat a terminal 403 as a transient dial failure and
-// retry it.
 func isRetryableStartupConnectError(err error) bool {
 	if err == nil {
 		return false
@@ -68,15 +53,11 @@ func isRetryableStartupConnectError(err error) bool {
 		errors.Is(err, socket.ErrSocketClosed)
 }
 
-// hasHandshakeStatus distinguishes "the server answered with a status" from
-// "no status was involved" so that the retryable-status decision is final.
 func hasHandshakeStatus(err error) bool {
 	var statusErr socket.ErrWithStatusCode
 	return errors.As(err, &statusErr)
 }
 
-// isRetryableHandshakeStatus retries only the status codes the pinned SDK
-// itself classifies as transient (whatsmeow client.go isRetryableConnectError).
 func isRetryableHandshakeStatus(err error) bool {
 	var statusErr socket.ErrWithStatusCode
 	if !errors.As(err, &statusErr) {
@@ -90,19 +71,11 @@ func isRetryableHandshakeStatus(err error) bool {
 	}
 }
 
-// isTimeoutError narrows net.Error to genuine timeouts: a refused or malformed
-// connection is a configuration signal, not something a retry fixes.
 func isTimeoutError(err error) bool {
 	var netErr net.Error
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-// retryBackoffDelay returns the equal-jitter delay before a retry: the ceiling
-// doubles per attempt from base up to maxDelay, and the delay lands uniformly
-// within [ceiling/2, ceiling]. Out-of-range or NaN randomness is clamped so a
-// bad source cannot produce a negative or unbounded sleep. The doubling loop
-// saturates at maxDelay, so absurd attempt counts stay O(1) and cannot
-// overflow the shift.
 func retryBackoffDelay(attempt int, base, maxDelay time.Duration, randFloat64 func() float64) time.Duration {
 	if base <= 0 {
 		return 0
@@ -136,11 +109,6 @@ func retryBackoffDelay(attempt int, base, maxDelay time.Duration, randFloat64 fu
 	return half + time.Duration(r*float64(span))
 }
 
-// connectWithRetry runs the initial dial at most maxAttempts times, retrying
-// only transient failures. It stops immediately on cancellation, on a terminal
-// error, and once the attempt budget is spent, returning the last error so the
-// caller reports what actually happened. onRetry receives the number of the
-// attempt that is about to run.
 func connectWithRetry(
 	ctx context.Context,
 	connect func() error,
@@ -183,7 +151,6 @@ func connectWithRetry(
 	return err
 }
 
-// waitBackoff sleeps for d or returns early when ctx is canceled.
 func waitBackoff(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return ctx.Err()

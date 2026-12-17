@@ -61,9 +61,6 @@ func fixtureOwn(pn string) *accountIdentity {
 	return own
 }
 
-// TestSuccessfulSendReturnsMessageIDAndPersistsRow covers the whole point of
-// the change: the SDK response is now observable to callers and the sent text
-// is readable locally without waiting for the echo.
 func TestSuccessfulSendReturnsMessageIDAndPersistsRow(t *testing.T) {
 	store := newFixtureStore(t)
 	peer, _ := types.ParseJID(fixturePeerPN + "@s.whatsapp.net")
@@ -93,7 +90,6 @@ func TestSuccessfulSendReturnsMessageIDAndPersistsRow(t *testing.T) {
 		t.Fatalf("timestamp location = %s, want UTC", timestamp.Location())
 	}
 
-	// The live echo of the same send must not duplicate or re-time the row.
 	if err := store.StoreMessage(t.Context(), fixtureSentID, peer.ToNonAD().String(), "", fixtureOwnerPN+"@s.whatsapp.net",
 		"hello", time.Date(2026, 12, 14, 9, 22, 41, 0, time.UTC), true, "", "", "", nil, nil, nil, 0); err != nil {
 		t.Fatalf("echo StoreMessage: %v", err)
@@ -104,8 +100,6 @@ func TestSuccessfulSendReturnsMessageIDAndPersistsRow(t *testing.T) {
 	}
 }
 
-// TestSendEchoAfterPersistenceKeepsRowIdentity proves the stored sender and id
-// are exactly what the echo path writes, so the ON CONFLICT insert is a no-op.
 func TestSendSenderMatchesOwnIdentityForGroupsAndDirectChats(t *testing.T) {
 	for _, tc := range []struct {
 		name, recipient, want string
@@ -131,8 +125,6 @@ func TestSendSenderMatchesOwnIdentityForGroupsAndDirectChats(t *testing.T) {
 	}
 }
 
-// TestSendWithoutOwnIdentityKeepsTheUnknownSentinel guards the LID case where
-// identity.go deliberately declines to guess an own PN.
 func TestSendWithoutOwnIdentityKeepsTheUnknownSentinel(t *testing.T) {
 	store := newFixtureStore(t)
 	lid, _ := types.ParseJID("123456789012345@lid")
@@ -149,8 +141,6 @@ func TestSendWithoutOwnIdentityKeepsTheUnknownSentinel(t *testing.T) {
 	}
 }
 
-// TestSendFallsBackToUTCNowWhenTimestampIsZero keeps the row insertable when
-// the SDK omits Timestamp.
 func TestSendFallsBackToUTCNowWhenTimestampIsZero(t *testing.T) {
 	store := newFixtureStore(t)
 	peer, _ := types.ParseJID(fixturePeerPN + "@s.whatsapp.net")
@@ -168,8 +158,6 @@ func TestSendFallsBackToUTCNowWhenTimestampIsZero(t *testing.T) {
 	}
 }
 
-// TestSendWithoutResponseIDOmitsIDAndSkipsStore refuses to invent an id: an
-// empty SDK id must not create a row that no later echo can address.
 func TestSendWithoutResponseIDOmitsIDAndSkipsStore(t *testing.T) {
 	store := newFixtureStore(t)
 	peer, _ := types.ParseJID(fixturePeerPN + "@s.whatsapp.net")
@@ -190,8 +178,6 @@ func TestSendWithoutResponseIDOmitsIDAndSkipsStore(t *testing.T) {
 	}
 }
 
-// TestSendStoreFailureStillReportsDelivery keeps the promise that a confirmed
-// SDK send is never reported as failed, and that the diagnostic stays bounded.
 func TestSendStoreFailureStillReportsDelivery(t *testing.T) {
 	store := newFixtureStore(t)
 	peer, _ := types.ParseJID(fixturePeerPN + "@s.whatsapp.net")
@@ -225,7 +211,6 @@ func TestSendStoreFailureStillReportsDelivery(t *testing.T) {
 	}
 }
 
-// TestFailedSendOmitsIDAndStoresNothing preserves the existing failure surface.
 func TestFailedSendOmitsIDAndStoresNothing(t *testing.T) {
 	store := newFixtureStore(t)
 	peer, _ := types.ParseJID(fixturePeerPN + "@s.whatsapp.net")
@@ -250,8 +235,6 @@ func TestFailedSendOmitsIDAndStoresNothing(t *testing.T) {
 	}
 }
 
-// TestSendRouteReturnsMessageIDOnSuccessAndOmitsItOnFailure pins the wire
-// contract the Python server parses.
 func TestSendRouteReturnsMessageIDOnSuccessAndOmitsItOnFailure(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_BRIDGE_TOKEN", fixtureToken)
 	t.Setenv("WHATSAPP_MCP_ENABLE_TEXT_SEND", "1")
@@ -292,8 +275,6 @@ func TestSendRouteReturnsMessageIDOnSuccessAndOmitsItOnFailure(t *testing.T) {
 	}
 }
 
-// TestSendWithoutStoreStillReturnsTheID keeps a confirmed id usable when the
-// bridge has no store to mirror into.
 func TestSendWithoutStoreStillReturnsTheID(t *testing.T) {
 	peer, _ := types.ParseJID(fixturePeerPN + "@s.whatsapp.net")
 	send := func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {

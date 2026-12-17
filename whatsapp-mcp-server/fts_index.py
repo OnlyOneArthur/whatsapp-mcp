@@ -359,8 +359,6 @@ def sync_fts_index() -> int:
                 continue
             timestamp_key = whatsapp._whatsapp_utc_key(row[4])
             if timestamp_key is None:
-                # Match the reader's fail-closed treatment of unusable timestamps
-                # without making one bad legacy row break every search.
                 continue
             content = row[3] if isinstance(row[3], str) else ""
             sender = row[2] if isinstance(row[2], str) else ""
@@ -479,8 +477,6 @@ def _validate_query(query: object) -> list[str]:
 
 
 def _match_expression(terms: list[str]) -> str:
-    # Quoting each term makes FTS5 operators, column filters, prefixes, and
-    # punctuation literal.  Doubling embedded quotes is FTS5's escape.
     return " AND ".join('"' + term.replace('"', '""') + '"' for term in terms)
 
 

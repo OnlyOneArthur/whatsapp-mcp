@@ -274,7 +274,6 @@ func TestMediaSendPolicy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sendDir, "photo.png"), pngFixture, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// The send path never uses the download callback.
 	if downloadCalls != 0 {
 		t.Fatal("download callback ran during send")
 	}

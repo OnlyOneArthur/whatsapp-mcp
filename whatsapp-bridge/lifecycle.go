@@ -10,10 +10,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// Lifecycle events are a fixed vocabulary: name, level and attributes are
-// constants, so an operator can alert on them and tests can prove their shape.
-// They describe what this process did, not whether WhatsApp is healthy: a
-// socket can connect and still be unusable, so no event claims readiness.
 const (
 	eventBridgeStart          = "bridge_start"
 	eventPairingStart         = "pairing_start"
@@ -35,8 +31,6 @@ const (
 	eventLoggedOut            = "logged_out"
 )
 
-// Failure reasons are fixed codes derived from our own sentinels and context
-// outcomes. SDK or HTTP error text, identifiers and paths never reach a record.
 const (
 	reasonQRSetup            = "qr_setup"
 	reasonDial               = "dial"
@@ -51,8 +45,6 @@ const (
 	reasonUnknown            = "unknown"
 )
 
-// Send failure reasons come from exported whatsmeow sentinels plus context
-// outcomes. A 502 is otherwise indistinguishable to an operator.
 const (
 	reasonNotConnected           = "not_connected"
 	reasonNotLoggedIn            = "not_logged_in"
@@ -61,22 +53,14 @@ const (
 	reasonIQTimeout              = "iq_timeout"
 )
 
-// newLifecycleLogger writes one JSON object per line to w. main passes stderr:
-// protocol and QR output keep stdout, and piped stdout stays clean.
 func newLifecycleLogger(w io.Writer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}))
 }
 
-// emitPairingFailure writes the single pairing_failed record. The wrapped
-// cause is used only to classify it; the record carries the fixed code.
 func emitPairingFailure(logger *slog.Logger, err error) {
 	logger.Error(eventPairingFailed, "reason", pairingFailureReason(err))
 }
 
-// pairingFailureReason classifies a pairing failure into an allowlisted code.
-// It deliberately discards the wrapped cause, which can carry SDK text, JIDs,
-// identifiers or filesystem paths. Context outcomes are checked before the
-// SDK-event sentinel because the shared-failure path wraps both.
 func pairingFailureReason(err error) string {
 	switch {
 	case err == nil:
@@ -100,8 +84,6 @@ func pairingFailureReason(err error) string {
 	}
 }
 
-// emitSendFailure writes the single send_failed record. A nil logger is a
-// no-op: send paths can run before lifecycle logging is wired.
 func emitSendFailure(logger *slog.Logger, err error) {
 	if logger == nil {
 		return
@@ -109,9 +91,6 @@ func emitSendFailure(logger *slog.Logger, err error) {
 	logger.Error(eventSendFailed, "reason", sendFailureReason(err))
 }
 
-// emitReactionFailure writes the single reaction_failed record. It reuses the
-// send_failed vocabulary so one alert covers both write paths, and a nil
-// logger is a no-op for routes built without lifecycle logging.
 func emitReactionFailure(logger *slog.Logger, err error) {
 	if logger == nil {
 		return
@@ -119,8 +98,6 @@ func emitReactionFailure(logger *slog.Logger, err error) {
 	logger.Error(eventReactionFailed, "reason", sendFailureReason(err))
 }
 
-// emitGroupInfoFailure records a failed live group lookup. It reuses the send
-// vocabulary and deliberately omits the JID, subject and participant names.
 func emitGroupInfoFailure(logger *slog.Logger, err error) {
 	if logger == nil {
 		return
@@ -128,9 +105,6 @@ func emitGroupInfoFailure(logger *slog.Logger, err error) {
 	logger.Warn(eventGroupInfoFailed, "reason", sendFailureReason(err))
 }
 
-// emitStoreFailure records that a delivered message could not be written to
-// the local store. The send itself already succeeded, so this event never
-// changes the HTTP result; it carries no body, JID or driver text.
 func emitMessageEditFailure(logger *slog.Logger, err error) {
 	if logger == nil {
 		return
@@ -152,8 +126,6 @@ func emitMarkReadFailure(logger *slog.Logger, err error) {
 	logger.Error(eventMarkReadFailed, "reason", sendFailureReason(err))
 }
 
-// emitProfilePictureFailure records a failed live metadata lookup without the
-// JID, URL, image id or SDK error text.
 func emitProfilePictureFailure(logger *slog.Logger, err error) {
 	if logger == nil {
 		return
@@ -168,9 +140,6 @@ func emitStoreFailure(logger *slog.Logger) {
 	logger.Warn(eventStoreFailed, "reason", reasonStoreError)
 }
 
-// sendFailureReason classifies a send failure into an allowlisted code. It
-// discards the wrapped cause, which can carry SDK text, JIDs, message bodies
-// or paths; only the fixed vocabulary leaves this function.
 func sendFailureReason(err error) string {
 	switch {
 	case err == nil:
@@ -194,9 +163,6 @@ func sendFailureReason(err error) string {
 	}
 }
 
-// Logged-out reasons are the SDK's connect-failure codes reduced to fixed
-// strings. The numeric code and the SDK's message text stay out of the record,
-// and an unrecognized code must not widen the vocabulary.
 const (
 	reasonLoggedOutFromDevice = "logged_out"
 	reasonMainDeviceGone      = "main_device_gone"
@@ -204,9 +170,6 @@ const (
 	reasonTempBanned          = "temp_banned"
 )
 
-// loggedOutReason maps a connect failure to an allowlisted reason. Pinned SDK
-// values: 401 logged out elsewhere, 403 primary device gone, 406 unknown
-// logout, 402 temporarily banned.
 func loggedOutReason(reason events.ConnectFailureReason) string {
 	switch reason {
 	case events.ConnectFailureLoggedOut:
@@ -222,19 +185,6 @@ func loggedOutReason(reason events.ConnectFailureReason) string {
 	}
 }
 
-// handleTerminalDisconnect reports the two terminal socket events and decides
-// whether this process should stop serving. It returns true only when stop was
-// invoked, so callers and tests can tell "reported" from "stopped".
-//
-// The pinned SDK handles both events in handleStreamError/handleConnectFailure:
-// it calls expectDisconnect (no auto-reconnect) and dispatches the event with
-// "go cli.dispatchEvent". A replaced stream deletes nothing, so the session is
-// gone from this process's point of view and only a clean shutdown is left.
-// A logged-out device is different: in the same function the SDK immediately
-// runs cli.Store.Delete(ctx) with the socket context, which is the context this
-// process installs as BackgroundEventCtx. Canceling it here would abort that
-// delete and leave a session the server already revoked, so this path reports
-// the outcome and lets the SDK finish; the next start pairs again.
 func handleTerminalDisconnect(lifecycle *slog.Logger, evt interface{}, stop func()) bool {
 	switch v := evt.(type) {
 	case *events.StreamReplaced:

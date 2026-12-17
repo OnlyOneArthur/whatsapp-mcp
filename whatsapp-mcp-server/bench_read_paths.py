@@ -77,7 +77,6 @@ def create_fixture(path: Path) -> dict:
         total = N_CHATS * PER_CHAT
         for i in range(total):
             chat = chat_jids[i % N_CHATS]
-            # Blocks of four share an instant; id remains the deterministic tie-break.
             tick = i // 4
             dt = BASE + timedelta(seconds=tick)
             mode = 1 if i % 7 == 0 else (2 if i % 11 == 0 else 0)
@@ -100,7 +99,6 @@ def create_fixture(path: Path) -> dict:
             )
             if chat not in last_by_chat or dt > last_by_chat[chat]:
                 last_by_chat[chat] = dt
-        # pi-lens-ignore: python-sql-injection -- fixed synthetic fixture statements
         db.executemany(
             "INSERT INTO messages "
             "(id, chat_jid, sender, content, timestamp, is_from_me, media_type) "
@@ -130,7 +128,6 @@ def connect_readonly(path: Path) -> sqlite3.Connection:
 
 
 def plan(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[str]:
-    # pi-lens-ignore: python-sql-injection -- benchmark-only fixed SQL constants
     return [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, params)]
 
 
@@ -344,7 +341,6 @@ def main() -> None:
             _, selects, names = query_counts(funcs[name])
             print(f"{name}: selects={len(selects)} name_lookup={len(names)}")
 
-        # Candidate indexes are created only in the temp fixture, then measured.
         candidates = {
             "messages_chat_jid": "CREATE INDEX messages_chat_jid ON messages(chat_jid)",
             "messages_sender": "CREATE INDEX messages_sender ON messages(sender)",
@@ -352,7 +348,6 @@ def main() -> None:
         }
         for index_name, ddl in candidates.items():
             with closing(sqlite3.connect(path)) as writer, writer:
-                # pi-lens-ignore: python-sql-injection -- fixed candidate index DDL
                 writer.execute(ddl)
             conn.close()
             conn = connect_readonly(path)

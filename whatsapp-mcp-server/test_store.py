@@ -75,7 +75,6 @@ class StoreTestCase(unittest.TestCase):
 class DateTimeAndOrderingTests(StoreTestCase):
     def test_filters_compare_instants_not_text(self):
         self.chat("offset@g.us", "Offset", "2025-01-01 00:00:00")
-        # 2025-01-01 00:00 at +02:00 is 2024-12-31 22:00 UTC.
         self.message("offset", "offset@g.us", "1", "Offset before UTC midnight", "2025-01-01T00:00:00+02:00")
         self.message("utc", "offset@g.us", "1", "UTC after midnight", "2025-01-01T00:00:01+00:00")
 
@@ -137,8 +136,6 @@ class DateTimeAndOrderingTests(StoreTestCase):
         self.message("early", "tie@g.us", "1", "Early", "2025-01-01T00:15:00+00:00")
 
         text = self.list_text(chat_jid="tie@g.us", limit=10)
-        # The first two messages are the same instant.  The id breaks the tie
-        # deterministically, regardless of database insertion order.
         self.assertLess(text.index("Tie Z"), text.index("Tie A"))
         self.assertLess(text.index("Tie A"), text.index("Early"))
 
@@ -219,8 +216,6 @@ class ExtremeTimestampAndOffsetTests(StoreTestCase):
         self.assertLess(text.index("Future"), text.index("Modern"))
         self.assertLess(text.index("Modern"), text.index("Ancient"))
 
-        # Date-only and explicit bounds at the representable ISO limits must
-        # become SQL parameters without narrowing through a signed 64-bit int.
         text = self.list_text(chat_jid="extreme@g.us", after="0001-01-01", limit=10)
         self.assertIn("Future", text)
         self.assertIn("Modern", text)
@@ -246,8 +241,6 @@ class ExtremeTimestampAndOffsetTests(StoreTestCase):
 
     def test_offset_fraction_orders_by_utc_instant(self):
         self.chat("fraction@g.us", "Fraction", "2024-12-31T22:30:00Z")
-        # Local wall time is +02:00; the fraction belongs to the UTC instant,
-        # not to the local wall-clock second alone.
         self.message(
             "offset",
             "fraction@g.us",
@@ -295,7 +288,6 @@ class ExtremeTimestampAndOffsetTests(StoreTestCase):
             "not-a-date-7f3a",
             "2025-01-01T00:00:00+05:30.5",
             "2025-01-01T00:00:00.0000000001Z",
-            # No decimal separator before the extra clock digits.
             "2025-01-01.12345678",
             "20250101,123456000000001Z",
             "2025-W01-3T1234560000000001+0200",
@@ -458,7 +450,6 @@ class IdentityTests(StoreTestCase):
         self.assertIn("From: 222: Group bare", group_text)
         self.assertNotIn("Direct Contact", group_text)
         self.assertIn("From: Direct Contact: Direct bare inbound", direct_text)
-        # LID recovery was not authorized by the PN-specific legacy rule.
         self.assertIn("From: 333: LID bare inbound", lid_text)
         self.assertNotIn("From: Direct LID", lid_text)
 
@@ -681,8 +672,6 @@ class NameBatchingTests(StoreTestCase):
         self.assertIn("Chat: Group From: Direct Contact: group full", text)
 
     def test_name_batching_splits_at_500_bound_values(self):
-        # A public page caps limit at 50; context expands 50 one-target chats
-        # into 550 messages so the 500-name prefetch boundary stays reachable.
         chats = []
         messages = []
         for target_index in range(50):
@@ -705,12 +694,10 @@ class NameBatchingTests(StoreTestCase):
                     )
                 )
         with closing(sqlite3.connect(self.db_path)) as db, db:
-            # pi-lens-ignore: python-sql-injection -- fixed SQL with bound parameters
             db.executemany(
                 "INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)",
                 chats,
             )
-            # pi-lens-ignore: python-sql-injection -- fixed SQL with bound parameters
             db.executemany(
                 "INSERT INTO messages "
                 "(id, chat_jid, sender, content, timestamp, is_from_me, media_type) "
@@ -845,8 +832,6 @@ class LikePatternEscapingTests(StoreTestCase):
 class MalformedStoredTimestampTests(StoreTestCase):
     """Malformed stored timestamps fail closed without leaking raw values."""
 
-    # All four values are legal under the bridge DDL: the column has no NOT
-    # NULL constraint and SQLite does not type-check TIMESTAMP text.
     BAD_TIMESTAMPS = (
         None,
         "not-a-date-secret",
@@ -917,7 +902,6 @@ class UtcTimestampAndMessageIdTests(StoreTestCase):
     def setUp(self):
         super().setUp()
         self.chat("100@s.whatsapp.net", "Direct Contact", "2026-12-14 17:22:40")
-        # 2026-12-15 01:22:40 at +08:00 is 2026-12-14 17:22:40Z.
         self.message("msg-local", "100@s.whatsapp.net", "100", "offset hello", "2026-12-15 01:22:40+08:00", is_from_me=1)
 
     def test_local_offset_timestamp_renders_as_utc(self):

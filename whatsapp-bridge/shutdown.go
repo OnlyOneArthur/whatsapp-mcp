@@ -13,10 +13,6 @@ const (
 	shutdownTimeout    = 30 * time.Second
 )
 
-// withStartupCancellation links signals to the SDK's cancel-only socket
-// context while starting. Removing the link on handoff lets a running socket
-// serve admitted work during normal drain. Never attach an attempt deadline to
-// this context: the pinned SDK retains it on the live socket and its reconnects.
 func withStartupCancellation(ctx context.Context, cancelSocket context.CancelFunc, start func() error) error {
 	if err := ctx.Err(); err != nil {
 		cancelSocket()
@@ -32,8 +28,6 @@ func withStartupCancellation(ctx context.Context, cancelSocket context.CancelFun
 	return err
 }
 
-// bridgeWork admits HTTP handlers and bridge callbacks until drain starts. The
-// gate never calls into the SDK and holds no lock while running admitted work.
 type bridgeWork struct {
 	mu       sync.Mutex
 	active   int
@@ -84,9 +78,6 @@ func (w *bridgeWork) admitHTTP(next http.Handler) http.Handler {
 	})
 }
 
-// drainBridge uses a fresh budget, not the already-canceled signal context.
-// Keep admitted work alive on normal stop. On expiry cancel it and close HTTP
-// connections, but never start store cleanup while an owner might still run.
 func drainBridge(ctx context.Context, server *http.Server, work *bridgeWork, cancelWork context.CancelFunc, cleanup func() error) error {
 	defer cancelWork()
 	work.stop()
@@ -106,8 +97,6 @@ func drainBridge(ctx context.Context, server *http.Server, work *bridgeWork, can
 		return err
 	}
 
-	// The SDK's Disconnect and database/sql's Close have no context. Limit
-	// how long main waits; an unfinished step is left to process exit.
 	done := make(chan error, 1)
 	go func() {
 		if err := ctx.Err(); err != nil {
@@ -128,8 +117,6 @@ func drainBridge(ctx context.Context, server *http.Server, work *bridgeWork, can
 }
 
 func closeBridge(ctx context.Context, cancelSocket context.CancelFunc, disconnect func(), closeSession func() error, closeAppStore func() error) error {
-	// A reconnect holds the SDK's socket lock across its dial. Cancel the
-	// socket context before Disconnect waits for that lock.
 	cancelSocket()
 	disconnect()
 	if err := ctx.Err(); err != nil {

@@ -58,8 +58,6 @@ func documentWithCaption(inner *waProto.Message) *waProto.Message {
 	return &waProto.Message{DocumentWithCaptionMessage: &waProto.FutureProofMessage{Message: inner}}
 }
 
-// TestExtractTextContentKeepsPlainText pins the two shapes that already worked:
-// plain conversation text and the extended text wrapper used for links/quotes.
 func TestExtractTextContentKeepsPlainText(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -79,8 +77,6 @@ func TestExtractTextContentKeepsPlainText(t *testing.T) {
 	}
 }
 
-// TestExtractTextContentReadsCaptions covers the media caption fields that
-// handleMessage and handleHistorySync previously dropped on the floor.
 func TestExtractTextContentReadsCaptions(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -100,9 +96,6 @@ func TestExtractTextContentReadsCaptions(t *testing.T) {
 	}
 }
 
-// TestExtractTextContentUnwrapsDocumentWithCaption covers the wrapper WhatsApp
-// uses when a document carries a caption; without the unwrap the whole message
-// is dropped because it has neither text nor media metadata.
 func TestExtractTextContentUnwrapsDocumentWithCaption(t *testing.T) {
 	msg := documentWithCaption(captionedDocument("wrapped caption", "invoice.pdf"))
 	if got := extractTextContent(msg); got != "wrapped caption" {
@@ -113,8 +106,6 @@ func TestExtractTextContentUnwrapsDocumentWithCaption(t *testing.T) {
 	}
 }
 
-// TestExtractMediaInfoReportsMediaAndDocuments pins the metadata contract:
-// media type, URL and key material survive for image, video and document.
 func TestExtractMediaInfoReportsMediaAndDocuments(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -154,8 +145,6 @@ func TestExtractMediaInfoReportsSticker(t *testing.T) {
 	}
 }
 
-// TestExtractMediaInfoUnwrapsDocumentWithCaption covers the wrapped document
-// metadata that was previously invisible to extractMediaInfo.
 func TestExtractMediaInfoUnwrapsDocumentWithCaption(t *testing.T) {
 	msg := documentWithCaption(captionedDocument("wrapped caption", "invoice.pdf"))
 	mediaType, filename, url, mediaKey, sha, _, length, directPath := extractMediaInfo(msg)
@@ -167,9 +156,6 @@ func TestExtractMediaInfoUnwrapsDocumentWithCaption(t *testing.T) {
 	}
 }
 
-// TestExtractLeavesPrivateWrappersOpaque pins the retention boundary: view-once
-// and disappearing payloads are never unwrapped, so their text and media stay
-// out of the store.
 func TestExtractLeavesPrivateWrappersOpaque(t *testing.T) {
 	inner := func() []struct {
 		name string
@@ -216,9 +202,6 @@ func TestExtractLeavesPrivateWrappersOpaque(t *testing.T) {
 	}
 }
 
-// TestExtractDoesNotFollowNestedDocumentWithCaption pins the unwrap as a single
-// level; WhatsApp does not nest this wrapper, and following it further would
-// widen the surface the boundary tests protect.
 func TestExtractDoesNotFollowNestedDocumentWithCaption(t *testing.T) {
 	msg := documentWithCaption(documentWithCaption(captionedDocument("nested", "nested.pdf")))
 	if got := extractTextContent(msg); got != "" {
@@ -229,8 +212,6 @@ func TestExtractDoesNotFollowNestedDocumentWithCaption(t *testing.T) {
 	}
 }
 
-// TestExtractHandlesNilMessages pins panic safety for nil messages and for
-// wrappers whose inner message is missing.
 func TestExtractHandlesNilMessages(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -253,9 +234,6 @@ func TestExtractHandlesNilMessages(t *testing.T) {
 	}
 }
 
-// TestHistorySyncStoresCaptionedDocumentAndSkipsPrivate is the end-to-end
-// guard: history ingestion must persist the wrapped document (caption plus
-// document metadata) and must keep skipping view-once and ephemeral payloads.
 func TestHistorySyncStoresCaptionedDocumentAndSkipsPrivate(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_DATA_DIR", t.TempDir())
 	store, err := NewMessageStore(t.Context())

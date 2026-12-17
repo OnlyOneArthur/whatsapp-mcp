@@ -17,9 +17,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-// Group info is a live read, not a cache lookup: the pinned SDK sends a group
-// IQ in namespace w:g2 and may persist LID mappings and redacted phone names.
-// It therefore needs an independent opt-in plus the shared recipient allowlist.
 const (
 	maxGroupParticipants = 100
 	maxGroupNameRunes    = 256
@@ -28,8 +25,6 @@ const (
 
 var errGroupInfoDisabled = errors.New("group info is disabled")
 
-// groupInfoFunc is the only SDK surface the route needs, so tests can supply a
-// fake transport and prove that a disabled bridge makes zero network calls.
 type groupInfoFunc func(context.Context, types.JID) (*types.GroupInfo, error)
 
 type groupInfoService struct {
@@ -65,8 +60,6 @@ func (p groupInfoPolicy) authorize(chatJID string) error {
 	return nil
 }
 
-// groupInfoServiceFor wires the route to the SDK. A nil client is valid for
-// tests that never reach the transport; production passes a connected client.
 func groupInfoServiceFor(client *whatsmeow.Client, logger *slog.Logger) *groupInfoService {
 	service := &groupInfoService{logger: logger}
 	if client != nil {
@@ -123,8 +116,6 @@ func canonicalContactJID(primary, fallback types.JID) string {
 	return ""
 }
 
-// capGroupText bounds metadata by runes so a hostile or corrupt group node
-// cannot inflate the response. Invalid UTF-8 is replaced before counting.
 func capGroupText(value string, limit int) string {
 	value = strings.ToValidUTF8(value, "\uFFFD")
 	if utf8.RuneCountInString(value) <= limit {
@@ -195,8 +186,6 @@ func writeGroupInfoJSON(w http.ResponseWriter, status int, response GroupInfoRes
 	_ = jsonEncode(w, response)
 }
 
-// jsonEncode is a tiny seam so the handler stays testable without repeating the
-// encoder and its ignored-error policy at every call site.
 func jsonEncode(w http.ResponseWriter, value any) error {
 	return json.NewEncoder(w).Encode(value)
 }

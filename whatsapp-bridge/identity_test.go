@@ -244,9 +244,6 @@ func TestAuthorFromHistoryMessage(t *testing.T) {
 	}
 }
 
-// The author string must not change when the same protocol identity is
-// ingested twice, and it must never depend on numeric user equality across
-// namespaces.
 func TestAuthorNamespaceSeparation(t *testing.T) {
 	sameUserPN := authorFromHistoryMessage(
 		jid("123", types.DefaultUserServer),
@@ -268,9 +265,6 @@ func TestAuthorNamespaceSeparation(t *testing.T) {
 
 func boolPtr(v bool) *bool { return &v }
 
-// The author helper takes the own JID it is given; accountIdentity is what
-// selects the namespace, so these tests pin that selection. Only PN-addressed
-// chats have a trustworthy own author.
 func TestAccountIdentityOwnMatchesChatNamespace(t *testing.T) {
 	tests := []struct {
 		name string
@@ -296,10 +290,6 @@ func TestAccountIdentityOwnMatchesChatNamespace(t *testing.T) {
 	}
 }
 
-// The own LID is never served: the SDK clears or replaces Store.LID on every
-// connect success, so no bridge-side copy of it is authoritative. LID,
-// hosted-LID and malformed namespaces resolve to zero, which ingestion records
-// as unknown rather than as a stale LID or the account PN.
 func TestAccountIdentityOwnNeverServesLID(t *testing.T) {
 	own := &accountIdentity{}
 	own.Set(jid("555", types.DefaultUserServer))
@@ -323,8 +313,6 @@ func TestAccountIdentityOwnNeverServesLID(t *testing.T) {
 	}
 }
 
-// A nil identity serves nothing, so a handler wired without one stores unknown
-// rather than panicking.
 func TestAccountIdentityNilOwnIsEmpty(t *testing.T) {
 	var own *accountIdentity
 	if got := own.Own(jid("123", types.DefaultUserServer)); got != (types.JID{}) {
@@ -333,9 +321,6 @@ func TestAccountIdentityNilOwnIsEmpty(t *testing.T) {
 	own.Set(jid("123", types.DefaultUserServer))
 }
 
-// Startup reads the persisted PN once; nothing is read from the SDK store
-// afterwards. The device LID is ignored on purpose, and nil or empty devices
-// report no identity rather than a guessed one.
 func TestSnapshotOwnIDs(t *testing.T) {
 	pn := jidDevice("555", types.DefaultUserServer, 3)
 	if got := snapshotOwnIDs(&store.Device{ID: &pn, LID: jid("555", types.HiddenUserServer)}); got.String() != "555@s.whatsapp.net" {
@@ -349,8 +334,6 @@ func TestSnapshotOwnIDs(t *testing.T) {
 	}
 }
 
-// Event and ingestion goroutines read the snapshot concurrently; run under
-// -race to prove the lock keeps it coherent.
 func TestAccountIdentityConcurrentSetAndOwn(t *testing.T) {
 	own := &accountIdentity{}
 	pn := jid("555", types.DefaultUserServer)
