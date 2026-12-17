@@ -785,11 +785,45 @@ func parseBridgeArgs(args []string) (bridgeOptions, error) {
 	return bridgeOptions{pairOnly: *pairOnly}, nil
 }
 
+const postLoginWaitTimeout = 45 * time.Second
+
+var errLoginTimeout = errors.New("timed out waiting for WhatsApp login to complete")
+
 func pairOnlyExitStatus(connected, loggedIn, canceled bool) int {
 	if canceled || !connected || !loggedIn {
 		return 1
 	}
 	return 0
+}
+
+func waitForSessionLogin(
+	ctx context.Context,
+	connectedCh <-chan struct{},
+	loginErrCh <-chan error,
+	isReady func() bool,
+	timeout time.Duration,
+) error {
+	if isReady() {
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-loginErrCh:
+		return err
+	case <-connectedCh:
+		if isReady() {
+			return nil
+		}
+		return errors.New("WhatsApp connected event arrived without an active logged-in session")
+	case <-timer.C:
+		if isReady() {
+			return nil
+		}
+		return errLoginTimeout
+	}
 }
 
 func main() {
@@ -956,6 +990,16 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 	own := &accountIdentity{}
 	own.Set(snapshotOwnIDs(deviceStore))
 
+	connectedCh := make(chan struct{})
+	var markConnectedOnce sync.Once
+	loginErrCh := make(chan error, 1)
+	reportLoginErr := func(err error) {
+		select {
+		case loginErrCh <- err:
+		default:
+		}
+	}
+
 	client.AddEventHandler(func(evt interface{}) {
 		if !work.begin() {
 			return
@@ -973,6 +1017,16 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 
 		case *events.Connected:
 			logger.Infof("Connected to WhatsApp")
+			markConnectedOnce.Do(func() { close(connectedCh) })
+
+		case *events.ConnectFailure:
+			reportLoginErr(fmt.Errorf("WhatsApp connect failure (reason %d)", int(v.Reason)))
+
+		case *events.TemporaryBan:
+			reportLoginErr(fmt.Errorf("WhatsApp temporary ban (code %d)", int(v.Code)))
+
+		case *events.ClientOutdated:
+			reportLoginErr(errors.New("WhatsApp client version outdated"))
 
 		case *events.LoggedOut:
 			readiness.markLoggedOut()
@@ -997,7 +1051,7 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		fmt.Fprintln(os.Stderr, "stdout is not an interactive terminal; --pair-only requires a TTY to display the QR code")
 		return 1
 	}
-	var connected bool
+	var connected, paired bool
 	if err := withStartupCancellation(ctx, cancelSocket, func() error {
 		if pairing {
 			if !isInteractive() {
@@ -1007,17 +1061,18 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 			if err := pairNewClient(ctx, client.GetQRChannel, connect, qrPairingTimeout, renderQRCode); err != nil {
 				return err
 			}
+			paired = true
 			lifecycle.Info(eventPairingSucceeded)
-			fmt.Println("\nQR scan accepted; checking the socket.")
+			fmt.Println("\nQR scan accepted; waiting for WhatsApp login...")
 		} else if err := connectWithRetry(ctx, connect, startupConnectMaxAttempts,
 			startupConnectBaseDelay, startupConnectMaxDelay, rand.Float64, waitBackoff,
 			retryNotice(lifecycle)); err != nil {
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
+		if err := waitForSessionLogin(ctx, connectedCh, loginErrCh, func() bool {
+			return client.IsConnected() && client.IsLoggedIn()
+		}, postLoginWaitTimeout); err != nil {
+			return err
 		}
 		connected = client.IsConnected()
 		return nil
@@ -1025,12 +1080,16 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		if ctx.Err() != nil {
 			return statusAfterCancel()
 		}
-		if pairing {
+		if pairing && !paired {
 			emitPairingFailure(lifecycle, err)
 			logger.Errorf("QR pairing did not complete")
 		} else {
 			lifecycle.Error(eventConnectFailed, "reason", reasonConnectError)
-			logger.Errorf("Failed to connect to WhatsApp")
+			if errors.Is(err, errLoginTimeout) {
+				logger.Errorf("Timed out waiting for WhatsApp login to complete")
+			} else {
+				logger.Errorf("Failed to connect to WhatsApp")
+			}
 		}
 		return 1
 	}

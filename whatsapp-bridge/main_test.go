@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -361,5 +363,68 @@ func TestPairOnlyOutcomeStatus(t *testing.T) {
 		if got := pairOnlyExitStatus(tc.connected, tc.loggedIn, tc.canceled); got != tc.want {
 			t.Fatalf("pairOnlyExitStatus(%v, %v, %v) = %d, want %d", tc.connected, tc.loggedIn, tc.canceled, got, tc.want)
 		}
+	}
+}
+
+func TestWaitForSessionLoginWaitsAcrossReconnectUntilConnected(t *testing.T) {
+	connectedCh := make(chan struct{})
+	loginErrCh := make(chan error, 1)
+	var ready atomic.Bool
+
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		ready.Store(true)
+		close(connectedCh)
+	}()
+
+	err := waitForSessionLogin(context.Background(), connectedCh, loginErrCh, ready.Load, time.Second)
+	if err != nil {
+		t.Fatalf("waitForSessionLogin() = %v, want nil", err)
+	}
+}
+
+func TestWaitForSessionLoginImmediateWhenAlreadyReady(t *testing.T) {
+	err := waitForSessionLogin(context.Background(), make(chan struct{}), make(chan error, 1), func() bool { return true }, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("waitForSessionLogin(ready) = %v, want nil", err)
+	}
+}
+
+func TestWaitForSessionLoginFailsFastOnLoginError(t *testing.T) {
+	want := errors.New("connect failure")
+	loginErrCh := make(chan error, 1)
+	loginErrCh <- want
+
+	err := waitForSessionLogin(context.Background(), make(chan struct{}), loginErrCh, func() bool { return false }, 5*time.Second)
+	if !errors.Is(err, want) {
+		t.Fatalf("waitForSessionLogin(error) = %v, want %v", err, want)
+	}
+}
+
+func TestWaitForSessionLoginTimesOutWhenNotLoggedIn(t *testing.T) {
+	err := waitForSessionLogin(context.Background(), make(chan struct{}), make(chan error, 1), func() bool { return false }, 20*time.Millisecond)
+	if !errors.Is(err, errLoginTimeout) {
+		t.Fatalf("waitForSessionLogin(timeout) = %v, want %v", err, errLoginTimeout)
+	}
+}
+
+func TestWaitForSessionLoginRespectsContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+	err := waitForSessionLogin(ctx, make(chan struct{}), make(chan error, 1), func() bool { return false }, 5*time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waitForSessionLogin(cancel) = %v, want context.Canceled", err)
+	}
+}
+
+func TestWaitForSessionLoginRejectsConnectedWithoutLoggedInSession(t *testing.T) {
+	connectedCh := make(chan struct{})
+	close(connectedCh)
+	err := waitForSessionLogin(context.Background(), connectedCh, make(chan error, 1), func() bool { return false }, time.Second)
+	if err == nil {
+		t.Fatal("waitForSessionLogin(connected but not ready) = nil, want error")
 	}
 }
