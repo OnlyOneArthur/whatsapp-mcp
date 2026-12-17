@@ -180,9 +180,12 @@ docker compose stop -t 35 whatsapp-bridge
 ```
 
 The container exits with status 0 after `SIGTERM` in the tested fresh-volume
-case. The Compose-wide `stop_grace_period` is 35 seconds, longer than the Go
-drain timeout. If the drain exceeds it, Docker may still send `SIGKILL`; inspect
-logs and do not treat a forced exit as clean.
+case. Fatal startup errors, including invalid storage configuration, session
+store failures, exhausted connection retries and an unstable initial
+connection, exit nonzero so the restart policy can act. The Compose-wide
+`stop_grace_period` is 35 seconds, longer than the Go drain timeout. If the drain
+exceeds it, Docker may still send `SIGKILL`; inspect logs and do not treat a
+forced exit as clean.
 
 The bridge image uses `/usr/local/bin/healthcheck`, a small Go helper built with
 `CGO_ENABLED=0`. With no flags it calls the fixed

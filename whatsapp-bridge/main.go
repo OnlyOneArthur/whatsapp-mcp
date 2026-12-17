@@ -768,7 +768,12 @@ func registerRESTRoutesWithActions(mux *http.ServeMux, sendText sendTextFunc, re
 
 func main() {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSignals()
+	status := run(ctx)
+	stopSignals()
+	os.Exit(status)
+}
+
+func run(ctx context.Context) int {
 	ctx, cancelBridge := context.WithCancel(ctx)
 	defer cancelBridge()
 
@@ -781,6 +786,17 @@ func main() {
 	work := newBridgeWork()
 	workCtx, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
+	if ctx.Err() != nil {
+		return 0
+	}
+	dsn, err := storeDSN("whatsapp.db")
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0
+		}
+		logger.Errorf("Failed to prepare session store; check WHATSAPP_MCP_DATA_DIR and filesystem permissions")
+		return 1
+	}
 	mux := http.NewServeMux()
 	readiness := newBridgeReadiness()
 	server := newRESTServer(8080, mux, readiness)
@@ -788,32 +804,41 @@ func main() {
 	server.BaseContext = func(net.Listener) context.Context { return workCtx }
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", server.Addr)
 	if err != nil {
-		if ctx.Err() == nil {
-			logger.Errorf("Failed to listen on loopback for bridge HTTP")
+		if ctx.Err() != nil {
+			return 0
 		}
-		return
+		logger.Errorf("Failed to listen on loopback for bridge HTTP")
+		return 1
 	}
 	defer listener.Close()
 	defer server.Close()
 	if ctx.Err() != nil {
-		return
+		return 0
+	}
+	serverFailed := make(chan struct{})
+	statusAfterCancel := func() int {
+		select {
+		case <-serverFailed:
+			return 1
+		default:
+			return 0
+		}
 	}
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Errorf("Bridge HTTP server stopped unexpectedly")
+			close(serverFailed)
 			cancelBridge()
 		}
 	}()
 
-	dsn, err := storeDSN("whatsapp.db")
-	if err != nil {
-		logger.Errorf("Failed to prepare session store; check WHATSAPP_MCP_DATA_DIR and filesystem permissions")
-		return
-	}
 	container, err := sqlstore.New(ctx, "sqlite3", dsn, waLog.Noop)
 	if err != nil {
+		if ctx.Err() != nil {
+			return statusAfterCancel()
+		}
 		logger.Errorf("Failed to open session store")
-		return
+		return 1
 	}
 	dialed := false
 	var closeContainerOnce sync.Once
@@ -830,14 +855,20 @@ func main() {
 
 	deviceStore, err := container.GetFirstDevice(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return statusAfterCancel()
+		}
 		logger.Errorf("Failed to get device")
-		return
+		return 1
 	}
 
 	client := whatsmeow.NewClient(deviceStore, waLog.Noop)
 	if client == nil {
+		if ctx.Err() != nil {
+			return statusAfterCancel()
+		}
 		logger.Errorf("Failed to create WhatsApp client")
-		return
+		return 1
 	}
 	client.InitialAutoReconnect = false
 	configureMediaHTTPClient(client)
@@ -845,8 +876,11 @@ func main() {
 
 	messageStore, err := NewMessageStore(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return statusAfterCancel()
+		}
 		logger.Errorf("Failed to initialize message store")
-		return
+		return 1
 	}
 
 	socketCtx, cancelSocket := context.WithCancel(context.Background())
@@ -936,7 +970,7 @@ func main() {
 		return nil
 	}); err != nil {
 		if ctx.Err() != nil {
-			return
+			return statusAfterCancel()
 		}
 		if pairing {
 			emitPairingFailure(lifecycle, err)
@@ -945,14 +979,14 @@ func main() {
 			lifecycle.Error(eventConnectFailed, "reason", reasonConnectError)
 			logger.Errorf("Failed to connect to WhatsApp")
 		}
-		return
+		return 1
 	}
 	if !connected {
 		logger.Errorf("Failed to establish stable connection")
-		return
+		return 1
 	}
 	if ctx.Err() != nil {
-		return
+		return statusAfterCancel()
 	}
 
 	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
@@ -970,6 +1004,7 @@ func main() {
 	readiness.markRoutesRegistered()
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
+	return statusAfterCancel()
 }
 
 const groupInfoNameTimeout = 5 * time.Second

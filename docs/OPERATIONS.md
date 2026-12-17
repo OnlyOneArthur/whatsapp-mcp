@@ -190,8 +190,12 @@ journalctl --user -u whatsapp-bridge.service -f
 ```
 
 The unit sends `SIGTERM` and allows 35 seconds to stop, exceeding the bridge's
-30-second graceful shutdown timeout. `systemctl --user` follows the login
-session; on a headless host that must keep the bridge running without an active
-login, review the host policy and enable user lingering separately with
-`loginctl enable-linger "$USER"`. Live session recovery and Docker Compose QR
-pairing remain unverified.
+30-second graceful shutdown timeout. Intentional signal shutdown exits 0;
+fatal startup errors such as invalid storage configuration, session-store
+failures, exhausted connection retries or an unstable initial connection exit
+nonzero so `Restart=on-failure` can retry. `LoggedOut` preserves the running
+process and reports `/readyz` 503, while `StreamReplaced` requests shutdown.
+`systemctl --user` follows the login session; on a headless host that must keep
+the bridge running without an active login, review the host policy and enable
+user lingering separately with `loginctl enable-linger "$USER"`. Live session
+recovery and Docker Compose QR pairing remain unverified.

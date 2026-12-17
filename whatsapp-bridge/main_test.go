@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -255,6 +256,47 @@ func TestIngestionDoesNotLogContent(t *testing.T) {
 	}
 	if strings.Contains(string(logs), text) || strings.Contains(string(logs), jid.String()) || strings.Contains(string(logs), "private-fixture-name") {
 		t.Fatal("ingestion logged private fixture data")
+	}
+}
+
+func TestRunCanceledContextReturnsCleanStatus(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dataDir := filepath.Join(t.TempDir(), "unused")
+	t.Setenv("WHATSAPP_MCP_DATA_DIR", dataDir)
+	if status := run(ctx); status != 0 {
+		t.Fatalf("run(canceled) = %d, want 0", status)
+	}
+	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
+		t.Fatalf("run(canceled) created data directory: %v", err)
+	}
+}
+
+func TestFatalStartupErrorReturnsNonzero(t *testing.T) {
+	if os.Getenv("WHATSAPP_MCP_TEST_RUN_MAIN") == "1" {
+		main()
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFatalStartupErrorReturnsNonzero$")
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "WHATSAPP_MCP_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "WHATSAPP_MCP_TEST_RUN_MAIN=1", "WHATSAPP_MCP_DATA_DIR=relative-invalid-store")
+	cmd.Env = env
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("bridge fatal startup exited zero; output: %s", output)
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() == 0 {
+		t.Fatalf("bridge fatal startup error = %v, want nonzero exit; output: %s", err, output)
+	}
+	if !strings.Contains(string(output), "Failed to prepare session store") {
+		t.Fatalf("bridge fatal startup did not reach the synthetic data-dir failure; output: %s", output)
 	}
 }
 
