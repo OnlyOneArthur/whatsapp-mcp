@@ -1,9 +1,12 @@
 # Docker and Compose packaging
 
-Status: source packaging for Linux amd64, verified with Docker 29.10.2 and
-Compose 5.8.1 in this checkout. No container image is published. Live WhatsApp
-pairing, message delivery, and GUI-client behavior remain unverified in a
-container. Read [SECURITY.md](../SECURITY.md) before exposing any data path.
+Status: source packaging for Linux amd64. The container runtime results recorded
+below were verified on an earlier baseline with Docker 29.10.2 and Compose
+5.8.1; the current HEAD changes were validated by rendered Compose config
+checks, Go builds and synthetic tests only, not a container build or runtime
+run. No container image is published. Live WhatsApp pairing, message delivery,
+and GUI-client behavior remain unverified in a container. Read
+[SECURITY.md](../SECURITY.md) before exposing any data path.
 
 ## What this topology does
 
@@ -167,6 +170,29 @@ container waits for JSON-RPC on stdin, reaches the bridge through the shared
 namespace, and exits when stdin closes. Do not add a published port: the MCP
 server is not an HTTP service.
 
+### Downloaded media files
+
+`download_media` returns an absolute path under `/data/media/...` inside the
+bridge container's mounted volume. That path is container-internal: the tool
+result does not carry the media bytes and does not imply the file is readable on
+the host. Do not mount `/data` into an unrelated container or copy the volume to
+reach it. Extract only the selected file from the running bridge container into
+an explicit private host directory, keeping shell quoting around both paths:
+
+```bash
+umask 077
+install -d -m 0700 "$HOME/whatsapp-media"
+docker compose cp \
+  "whatsapp-bridge:/data/media/<chat-hash>/<message-hash>/<sanitized-filename>" \
+  "$HOME/whatsapp-media/selected-file"
+chmod 600 "$HOME/whatsapp-media/selected-file"
+```
+
+Replace the quoted source placeholders with the exact returned path; never copy
+the whole volume or session database. This extracts one selected file only,
+leaves the API response shape unchanged, and requires a running bridge container
+and its existing `/data` volume.
+
 ## Volume permissions, backup, and restore
 
 The image creates `/data` with mode `0700`, owner `10001:10001`; the named volume
@@ -269,17 +295,22 @@ Two intentional design choices are worth calling out:
   `restart: unless-stopped` recovers crash journals on the writable bridge
   container.
 
-## Verified in this checkout
+## Verification history
+
+The Docker runtime results below are historical evidence from an earlier
+baseline with Docker 29.10.2 and Compose 5.8.1, not a runtime verification of
+the current HEAD. On the current HEAD, validation is limited to rendered
+Compose config checks and Go build/test checks; no image build or container run
+was performed.
+
+Earlier baseline runtime verification:
 
 - `docker compose config -q`: pass.
 - `docker compose build` for both images: pass.
 - Image runtime users: `10001:10001`; no exposed/published ports.
 - Fresh named volume: bridge `/livez` returned 204, `/data` mode
   `700:10001:10001`, `messages.db` and `whatsapp.db` created, root filesystem
-  read-only, stop exit status 0. Compose now uses `healthcheck -ready`, so an
-  unpaired fresh volume is expected to remain at 503 until a session connects;
-  the readiness transitions are covered by synthetic Go tests, while live
-  pairing remains unverified.
+  read-only, stop exit status 0.
 - MCP: UID `10001`, read-only volume, loopback reachability to `/livez` returned
   204, MCP `initialize` and `tools/list` succeeded over stdio with all 17 tools
   (baseline 13 plus `get_group_info`, `edit_message`, `revoke_message`,
@@ -287,8 +318,14 @@ Two intentional design choices are worth calling out:
 - Restored-volume copy: bridge started with the real healthcheck and stopped
   with exit status 0; this used synthetic volume data only.
 
+Current HEAD checks are limited to `docker compose --env-file /dev/null ...
+config --no-env-resolution` rendering for the base and opt-in FTS models, plus
+the repo's Go build and synthetic test suite. These do not verify image build,
+container startup, volume ownership at runtime or network behavior.
+
 Not verified: live QR scanning or session linking, live message/reaction/quote/
-edit/revoke/read-receipt delivery, media, GUI clients, ARM64 or non-Linux hosts,
-container image signing, and published-image supply chain. The host had an
-unrelated process already listening on `127.0.0.1:8080`; the container was
-verified to have no published ports and to keep its own loopback listener.
+edit/revoke/read-receipt delivery, media execution, GUI clients, ARM64 or
+non-Linux hosts, container image signing, and published-image supply chain. The
+earlier baseline host had an unrelated process already listening on
+`127.0.0.1:8080`; the container was verified then to have no published ports and
+to keep its own loopback listener.
