@@ -173,6 +173,34 @@ A restore cannot reactivate a session revoked by WhatsApp. Keep the original
 volume until the restored copy has been checked. Never merge or delete live
 database files; use a copy.
 
+### One-shot application database backup
+
+The bridge image also contains `whatsapp-ops`, which can create a one-shot
+backup of only the application `messages.db`. This excludes the session
+`whatsapp.db`; it is separate from the full-volume backup and restore drill
+above, not a replacement for it. Use an explicit private host directory outside
+`/data`, owned or writable by the container UID/GID `10001:10001`, with mode
+`0700` (for example, `sudo chown 10001:10001 "$BACKUP_DIR"` on a host where that
+UID is not your login user):
+
+```bash
+BACKUP_DIR="$HOME/whatsapp-backups"
+install -d -m 0700 "$BACKUP_DIR"
+sudo chown 10001:10001 "$BACKUP_DIR"
+docker compose run --rm --no-deps \
+  --entrypoint /usr/local/bin/whatsapp-ops \
+  -v "$BACKUP_DIR:/backup" \
+  whatsapp-bridge backup --data-dir /data \
+  --output "/backup/messages-$(date -u +%Y%m%dT%H%M%SZ).db"
+```
+
+The tool opens the source read-only, writes a consistent `VACUUM INTO` copy with
+mode `0600`, refuses to overwrite an existing output, and never includes the
+session database. Keep the host directory private and do not mount `/data` into
+an unrelated container or expose the session database for this operation. The
+full-volume commands above remain the path for saving both databases and
+sidecars.
+
 ## Graceful stop and health
 
 ```bash

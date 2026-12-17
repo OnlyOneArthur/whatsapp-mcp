@@ -7,6 +7,8 @@ RUN go mod download
 COPY whatsapp-bridge/ ./
 RUN CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-s -w" \
         -o /out/whatsapp-bridge . \
+    && CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-s -w" \
+        -o /out/whatsapp-ops ./cmd/whatsapp-ops \
     && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" \
         -o /out/healthcheck ./cmd/healthcheck
 
@@ -20,6 +22,7 @@ RUN apt-get update \
     && install -d -m 0700 -o 10001 -g 10001 /data
 
 COPY --from=builder /out/whatsapp-bridge /usr/local/bin/whatsapp-bridge
+COPY --from=builder /out/whatsapp-ops /usr/local/bin/whatsapp-ops
 COPY --from=builder /out/healthcheck /usr/local/bin/healthcheck
 ENV WHATSAPP_MCP_DATA_DIR=/data
 USER 10001:10001
