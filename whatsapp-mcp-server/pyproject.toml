@@ -16,6 +16,9 @@ dependencies = [
     "requests>=2.34.2",
 ]
 
+[project.scripts]
+whatsapp-mcp-server = "whatsapp_mcp_server.main:main"
+
 [tool.setuptools]
 py-modules = ["whatsapp_mcp_server.main", "whatsapp_mcp_server.whatsapp", "whatsapp_mcp_server.fts_index"]
 package-dir = {whatsapp_mcp_server = "."}

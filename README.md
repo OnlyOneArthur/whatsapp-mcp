@@ -96,6 +96,31 @@ Here's an example of what you can do when it's connected to Claude.
 
 The source checkout is the default install. `v0.1.0` targets Linux amd64 only, verified through local checkout, wheel and sdist synthetic checks and hosted GitHub Actions `ubuntu-latest` CI. macOS and Windows are out of scope for `v0.1.0` and remain unverified. Local Python wheel and source distribution builds were also verified on Linux amd64. Neither includes the Go bridge. No binary, container image, or Python package is published. The source-only [Docker packaging](docs/DOCKER.md) is not a published image and does not establish live pairing, delivery, or GUI-client compatibility.
 
+### Local standalone install (optional)
+
+To install `whatsapp-bridge`, `whatsapp-ops`, and `whatsapp-mcp-server` into `~/.local/` so they keep working even if this repository checkout is later deleted, run from the repository root:
+
+```bash
+./install.sh
+```
+
+This builds the Go binaries into `~/.local/bin/`, builds and installs the locked Python wheel into `~/.local/lib/whatsapp-mcp/venv`, symlinks `~/.local/bin/whatsapp-mcp-server`, and creates a private `0700` data directory at `~/.local/share/whatsapp-mcp` if absent (existing data is never overwritten). Point your MCP client at the installed command:
+
+```json
+{
+  "mcpServers": {
+    "whatsapp": {
+      "command": "/home/YOU/.local/bin/whatsapp-mcp-server",
+      "env": {
+        "WHATSAPP_MCP_DATA_DIR": "/home/YOU/.local/share/whatsapp-mcp"
+      }
+    }
+  }
+}
+```
+
+Override install locations with absolute paths via `WHATSAPP_MCP_BIN_DIR`, `WHATSAPP_MCP_VENV_DIR`, and `WHATSAPP_MCP_DATA_DIR` (see `./install.sh --help`).
+
 ### Optional local Python wheel
 
 From `whatsapp-mcp-server/`, build the package, sync its locked dependencies
@@ -110,8 +135,9 @@ uv run --locked --no-build --python 3.11 python smoke_test.py \
   --installed-python "$out/venv/bin/python"
 ```
 
-For stdio, use that environment’s absolute Python path as the client command
-and `["-I", "-m", "whatsapp_mcp_server.main"]` as its arguments. Set
+For stdio, use either `$out/venv/bin/whatsapp-mcp-server` directly or that
+environment’s absolute Python path as the client command with
+`["-I", "-m", "whatsapp_mcp_server.main"]` as its arguments. Set
 `WHATSAPP_MCP_DATA_DIR` to the bridge’s absolute data directory in the client’s
 server environment. The installed server refuses missing or relative roots;
 launching `main.py` from a checkout retains its existing fallback. Switching

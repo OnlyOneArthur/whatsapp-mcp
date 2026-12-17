@@ -600,10 +600,14 @@ def search_messages_fts(
 
 
 
-if __name__ == "__main__":
+def main() -> None:
     if (
         __package__
         and not Path(os.environ.get("WHATSAPP_MCP_DATA_DIR", "")).is_absolute()
     ):
         raise SystemExit("WHATSAPP_MCP_DATA_DIR must be absolute")
     mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

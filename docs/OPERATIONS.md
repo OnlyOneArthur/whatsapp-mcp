@@ -148,7 +148,9 @@ The unit template at `docs/systemd/whatsapp-bridge.service` runs the bridge
 headless from `%h/.local/bin/whatsapp-bridge`, reads
 `%h/.config/whatsapp-mcp/bridge.env`, and works in
 `%h/.local/share/whatsapp-mcp`. It contains no credentials, JIDs or
-machine-specific paths. Install it and prepare the private environment file:
+machine-specific paths. You can install the binaries and data directory with
+`./install.sh` from the repository root, or install them manually and prepare
+the private environment file:
 
 ```sh
 install -d -m 0700 \

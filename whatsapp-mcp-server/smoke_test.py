@@ -104,16 +104,38 @@ def create_fixture(root: Path) -> Path:
 async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
     data_dir = app.parent / "whatsapp-bridge" / "store"
     if installed_python:
-        for environment in ({}, {"WHATSAPP_MCP_DATA_DIR": "relative"}):
-            result = await asyncio.to_thread(
-                subprocess.run,
-                [str(installed_python), "-I", "-m", "whatsapp_mcp_server.main"],
-                cwd=app.parent,
-                env=environment,
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False,
-            )
-            assert result.returncode == 1 and not result.stdout, result
-            assert result.stderr.strip() == "WHATSAPP_MCP_DATA_DIR must be absolute", result
+        entrypoint = installed_python.with_name("whatsapp-mcp-server")
+        assert entrypoint.is_file(), f"Missing console entrypoint: {entrypoint}"
+        for command in (
+            [str(installed_python), "-I", "-m", "whatsapp_mcp_server.main"],
+            [str(entrypoint)],
+        ):
+            for environment in ({}, {"WHATSAPP_MCP_DATA_DIR": "relative"}):
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    command,
+                    cwd=app.parent,
+                    env=environment,
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False,
+                )
+                assert result.returncode == 1 and not result.stdout, result
+                assert result.stderr.strip() == "WHATSAPP_MCP_DATA_DIR must be absolute", result
+        async with (
+            asyncio.timeout(20),
+            stdio_client(
+                StdioServerParameters(
+                    command=str(entrypoint),
+                    args=[],
+                    cwd=app.parent,
+                    env={"WHATSAPP_MCP_DATA_DIR": str(data_dir)},
+                )
+            ) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            initialized = await session.initialize()
+            assert initialized.protocolVersion == "2025-11-25", initialized.protocolVersion
+            script_tools = {tool.name for tool in (await session.list_tools()).tools}
+            assert len(script_tools) == 19 and "list_chats" in script_tools, script_tools
     entry = (
         "runpy.run_module('whatsapp_mcp_server.main', run_name='__main__')"
         if installed_python else "runpy.run_path('main.py', run_name='__main__')"

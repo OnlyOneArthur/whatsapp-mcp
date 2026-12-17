@@ -2085,3 +2085,36 @@ class ActionSendTests(unittest.TestCase):
             main.mark_read(self.CHAT, ["MSG1", "MSG1"]),
             {"success": True, "message": "Messages marked read"},
         )
+
+
+class MainEntrypointTests(unittest.TestCase):
+    def test_packaged_main_requires_absolute_data_dir(self):
+        import main
+
+        for env in ({}, {"WHATSAPP_MCP_DATA_DIR": "relative/store"}):
+            with (
+                self.subTest(env=env),
+                patch.object(main, "__package__", "whatsapp_mcp_server"),
+                patch.dict(os.environ, env, clear=True),
+                patch.object(main.mcp, "run") as run_mock,
+            ):
+                with self.assertRaises(SystemExit) as ctx:
+                    main.main()
+                self.assertEqual(str(ctx.exception), "WHATSAPP_MCP_DATA_DIR must be absolute")
+                run_mock.assert_not_called()
+
+    def test_main_runs_stdio_when_packaged_with_absolute_data_dir_or_unpacked(self):
+        import main
+
+        for package, env in (
+            ("whatsapp_mcp_server", {"WHATSAPP_MCP_DATA_DIR": "/tmp/whatsapp-fixture"}),
+            ("", {}),
+        ):
+            with (
+                self.subTest(package=package),
+                patch.object(main, "__package__", package),
+                patch.dict(os.environ, env, clear=True),
+                patch.object(main.mcp, "run") as run_mock,
+            ):
+                main.main()
+                run_mock.assert_called_once_with(transport="stdio")
