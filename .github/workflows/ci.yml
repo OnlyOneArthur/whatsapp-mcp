@@ -49,7 +49,8 @@ jobs:
           uv python install 3.11
           uv lock --check --offline
           uv run --locked --no-build --python 3.11 \
-            python -m unittest -q test_store test_r16_contract
+            python -m unittest -q \
+              test_store test_r16_contract test_r22_fts_and_resources
           uv run --locked --no-build --python 3.11 python smoke_test.py
       - name: Run real Go/Python cross-language E2E
         working-directory: whatsapp-bridge
