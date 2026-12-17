@@ -168,16 +168,17 @@ install -m 0644 docs/systemd/whatsapp-bridge.service \
 ```
 
 First-time QR pairing must be done interactively in a private terminal, not by
-this headless unit. Start the bridge once in the foreground with the same
-environment file, scan the QR with the dedicated test account, wait for the
-linked-device confirmation, then stop it with Ctrl-C before starting the
-service. Never capture or share the QR, and do not print `bridge.env`:
+this headless unit. Either answer `y` when prompted by `./install.sh`, or run
+`whatsapp-bridge --pair-only` once in the foreground with the same environment
+file, scan the QR with the dedicated account, and wait for the one-shot pairing
+exit (or stop a normal foreground run with Ctrl-C) before starting the service.
+Never capture or share the QR, and do not print `bridge.env`:
 
 ```sh
 set -a
 . "$HOME/.config/whatsapp-mcp/bridge.env"
 set +a
-( cd "$HOME/.local/share/whatsapp-mcp" && "$HOME/.local/bin/whatsapp-bridge" )
+( cd "$HOME/.local/share/whatsapp-mcp" && "$HOME/.local/bin/whatsapp-bridge" --pair-only )
 ```
 
 After pairing, reload and control the user service:

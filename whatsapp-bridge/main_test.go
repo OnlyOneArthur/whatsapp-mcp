@@ -274,6 +274,7 @@ func TestRunCanceledContextReturnsCleanStatus(t *testing.T) {
 
 func TestFatalStartupErrorReturnsNonzero(t *testing.T) {
 	if os.Getenv("WHATSAPP_MCP_TEST_RUN_MAIN") == "1" {
+		os.Args = []string{os.Args[0]}
 		main()
 		return
 	}
@@ -304,5 +305,61 @@ func TestRESTServerBindsIPv4Loopback(t *testing.T) {
 	server := newRESTServer(8080, http.NewServeMux())
 	if server.Addr != "127.0.0.1:8080" {
 		t.Fatalf("REST server bind address = %q, want 127.0.0.1:8080", server.Addr)
+	}
+}
+
+func TestParseBridgeArgs(t *testing.T) {
+	opts, err := parseBridgeArgs(nil)
+	if err != nil || opts.pairOnly {
+		t.Fatalf("parseBridgeArgs(nil) = (%+v, %v), want ({pairOnly:false}, nil)", opts, err)
+	}
+	opts, err = parseBridgeArgs([]string{"--pair-only"})
+	if err != nil || !opts.pairOnly {
+		t.Fatalf("parseBridgeArgs(--pair-only) = (%+v, %v), want ({pairOnly:true}, nil)", opts, err)
+	}
+	for _, bad := range [][]string{{"--unknown"}, {"extra"}, {"--pair-only", "extra"}} {
+		if _, err := parseBridgeArgs(bad); err == nil {
+			t.Fatalf("parseBridgeArgs(%v) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestPairOnlyCanceledContextReturnsNonzero(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dataDir := filepath.Join(t.TempDir(), "unused")
+	t.Setenv("WHATSAPP_MCP_DATA_DIR", dataDir)
+	if status := runWithOptions(ctx, bridgeOptions{pairOnly: true}); status == 0 {
+		t.Fatalf("runWithOptions(canceled, pairOnly) = 0, want nonzero")
+	}
+}
+
+func TestPairOnlyRequiresInteractiveTerminalOnFreshStore(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "fresh")
+	t.Setenv("WHATSAPP_MCP_DATA_DIR", dataDir)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	status := runWithOptions(ctx, bridgeOptions{pairOnly: true, isInteractive: func() bool { return false }})
+	if status == 0 {
+		t.Fatalf("runWithOptions(fresh, non-interactive pairOnly) = 0, want nonzero")
+	}
+}
+
+func TestPairOnlyOutcomeStatus(t *testing.T) {
+	cases := []struct {
+		connected bool
+		loggedIn  bool
+		canceled  bool
+		want      int
+	}{
+		{true, true, false, 0},
+		{true, false, false, 1},
+		{false, true, false, 1},
+		{true, true, true, 1},
+	}
+	for _, tc := range cases {
+		if got := pairOnlyExitStatus(tc.connected, tc.loggedIn, tc.canceled); got != tc.want {
+			t.Fatalf("pairOnlyExitStatus(%v, %v, %v) = %d, want %d", tc.connected, tc.loggedIn, tc.canceled, got, tc.want)
+		}
 	}
 }

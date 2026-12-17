@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -766,16 +767,68 @@ func registerRESTRoutesWithActions(mux *http.ServeMux, sendText sendTextFunc, re
 	registerRESTRoutesWithReactions(mux, sendText, reactions, actions)
 }
 
+type bridgeOptions struct {
+	pairOnly      bool
+	isInteractive func() bool
+}
+
+func parseBridgeArgs(args []string) (bridgeOptions, error) {
+	flags := flag.NewFlagSet("whatsapp-bridge", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	pairOnly := flags.Bool("pair-only", false, "pair or verify WhatsApp session, then exit")
+	if err := flags.Parse(args); err != nil {
+		return bridgeOptions{}, err
+	}
+	if flags.NArg() != 0 {
+		return bridgeOptions{}, fmt.Errorf("unexpected arguments")
+	}
+	return bridgeOptions{pairOnly: *pairOnly}, nil
+}
+
+func pairOnlyExitStatus(connected, loggedIn, canceled bool) int {
+	if canceled || !connected || !loggedIn {
+		return 1
+	}
+	return 0
+}
+
 func main() {
+	opts, err := parseBridgeArgs(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "whatsapp-bridge: %v\n", err)
+		os.Exit(2)
+	}
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	status := run(ctx)
+	status := runWithOptions(ctx, opts)
 	stopSignals()
 	os.Exit(status)
 }
 
 func run(ctx context.Context) int {
+	return runWithOptions(ctx, bridgeOptions{})
+}
+
+func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 	ctx, cancelBridge := context.WithCancel(ctx)
 	defer cancelBridge()
+
+	isInteractive := opts.isInteractive
+	if isInteractive == nil {
+		isInteractive = stdoutIsInteractive
+	}
+
+	serverFailed := make(chan struct{})
+	statusAfterCancel := func() int {
+		if opts.pairOnly {
+			return 1
+		}
+		select {
+		case <-serverFailed:
+			return 1
+		default:
+			return 0
+		}
+	}
 
 	lifecycle := newLifecycleLogger(os.Stderr)
 	lifecycle.Info(eventBridgeStart)
@@ -787,50 +840,46 @@ func run(ctx context.Context) int {
 	workCtx, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
 	if ctx.Err() != nil {
-		return 0
+		return statusAfterCancel()
 	}
 	dsn, err := storeDSN("whatsapp.db")
 	if err != nil {
 		if ctx.Err() != nil {
-			return 0
+			return statusAfterCancel()
 		}
 		logger.Errorf("Failed to prepare session store; check WHATSAPP_MCP_DATA_DIR and filesystem permissions")
 		return 1
 	}
-	mux := http.NewServeMux()
-	readiness := newBridgeReadiness()
-	server := newRESTServer(8080, mux, readiness)
-	server.Handler = work.admitHTTP(server.Handler)
-	server.BaseContext = func(net.Listener) context.Context { return workCtx }
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", server.Addr)
-	if err != nil {
-		if ctx.Err() != nil {
-			return 0
-		}
-		logger.Errorf("Failed to listen on loopback for bridge HTTP")
-		return 1
-	}
-	defer listener.Close()
-	defer server.Close()
-	if ctx.Err() != nil {
-		return 0
-	}
-	serverFailed := make(chan struct{})
-	statusAfterCancel := func() int {
-		select {
-		case <-serverFailed:
+	var mux *http.ServeMux
+	var readiness *bridgeReadiness
+	var server *http.Server
+	if !opts.pairOnly {
+		mux = http.NewServeMux()
+		readiness = newBridgeReadiness()
+		server = newRESTServer(8080, mux, readiness)
+		server.Handler = work.admitHTTP(server.Handler)
+		server.BaseContext = func(net.Listener) context.Context { return workCtx }
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", server.Addr)
+		if err != nil {
+			if ctx.Err() != nil {
+				return statusAfterCancel()
+			}
+			logger.Errorf("Failed to listen on loopback for bridge HTTP")
 			return 1
-		default:
-			return 0
 		}
+		defer listener.Close()
+		defer server.Close()
+		if ctx.Err() != nil {
+			return statusAfterCancel()
+		}
+		go func() {
+			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Errorf("Bridge HTTP server stopped unexpectedly")
+				close(serverFailed)
+				cancelBridge()
+			}
+		}()
 	}
-	go func() {
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Errorf("Bridge HTTP server stopped unexpectedly")
-			close(serverFailed)
-			cancelBridge()
-		}
-	}()
 
 	container, err := sqlstore.New(ctx, "sqlite3", dsn, waLog.Noop)
 	if err != nil {
@@ -944,10 +993,14 @@ func run(ctx context.Context) int {
 		return client.Connect()
 	}
 	pairing := deviceStore.ID == nil
+	if opts.pairOnly && pairing && !isInteractive() {
+		fmt.Fprintln(os.Stderr, "stdout is not an interactive terminal; --pair-only requires a TTY to display the QR code")
+		return 1
+	}
 	var connected bool
 	if err := withStartupCancellation(ctx, cancelSocket, func() error {
 		if pairing {
-			if !stdoutIsInteractive() {
+			if !isInteractive() {
 				fmt.Fprintln(os.Stderr, "stdout is not an interactive terminal; QR codes will not be displayed")
 			}
 			lifecycle.Info(eventPairingStart)
@@ -987,6 +1040,15 @@ func run(ctx context.Context) int {
 	}
 	if ctx.Err() != nil {
 		return statusAfterCancel()
+	}
+	if opts.pairOnly {
+		status := pairOnlyExitStatus(connected, client.IsLoggedIn(), ctx.Err() != nil)
+		if status != 0 {
+			logger.Errorf("WhatsApp session is not logged in")
+			return status
+		}
+		fmt.Println("\nWhatsApp session paired and verified; exiting.")
+		return 0
 	}
 
 	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {

@@ -104,7 +104,11 @@ To install `whatsapp-bridge`, `whatsapp-ops`, and `whatsapp-mcp-server` into `~/
 ./install.sh
 ```
 
-This builds the Go binaries into `~/.local/bin/`, builds and installs the locked Python wheel into `~/.local/lib/whatsapp-mcp/venv`, symlinks `~/.local/bin/whatsapp-mcp-server`, and creates a private `0700` data directory at `~/.local/share/whatsapp-mcp` if absent (existing data is never overwritten). Point your MCP client at the installed command:
+This builds the Go binaries into `~/.local/bin/`, builds and installs the locked Python wheel into `~/.local/lib/whatsapp-mcp/venv`, symlinks `~/.local/bin/whatsapp-mcp-server`, and creates a private `0700` data directory at `~/.local/share/whatsapp-mcp` if absent (existing data is never overwritten).
+
+In an interactive terminal, `./install.sh` then asks whether to pair a WhatsApp account now (`whatsapp-bridge --pair-only`). Answering `y` renders the QR code, waits for pairing to complete, exits pairing automatically, writes a private `0600` `~/.config/whatsapp-mcp/bridge.env` (if absent), enables and starts the background `systemd --user` `whatsapp-bridge.service`, and prints the MCP client JSON config snippet before returning your shell prompt. Pass `./install.sh --no-pair` (or answer `n`) to skip pairing and service setup.
+
+Point your MCP client at the installed command:
 
 ```json
 {
@@ -119,7 +123,7 @@ This builds the Go binaries into `~/.local/bin/`, builds and installs the locked
 }
 ```
 
-Override install locations with absolute paths via `WHATSAPP_MCP_BIN_DIR`, `WHATSAPP_MCP_VENV_DIR`, and `WHATSAPP_MCP_DATA_DIR` (see `./install.sh --help`).
+Override install locations with absolute paths via `WHATSAPP_MCP_BIN_DIR`, `WHATSAPP_MCP_VENV_DIR`, `WHATSAPP_MCP_DATA_DIR`, `WHATSAPP_MCP_CONFIG_DIR`, and `WHATSAPP_MCP_SYSTEMD_DIR` (see `./install.sh --help`).
 
 ### Optional local Python wheel
 
