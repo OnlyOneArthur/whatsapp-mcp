@@ -56,7 +56,7 @@ func TestApprovalQueueAllowlistedSendsImmediatelyAndUnlistedQueues(t *testing.T)
 		notifyEvents = append(notifyEvents, action+"|"+recipient+"|"+id)
 	})
 	mux := http.NewServeMux()
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyTo string) (bool, string, string, error) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyTo string, _ bool) (bool, string, string, error) {
 		sentCount.Add(1)
 		mu.Lock()
 		lastRecipient = recipient
@@ -173,7 +173,7 @@ func TestApprovalQueueRechecksLivePolicyOnApprove(t *testing.T) {
 	var sent atomic.Int32
 	queue := newApprovalQueue(func(string, string, string) {})
 	mux := http.NewServeMux()
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyTo string) (bool, string, string, error) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyTo string, _ bool) (bool, string, string, error) {
 		sent.Add(1)
 		return true, "Message sent", "M1", nil
 	}, nil, queue)
@@ -214,7 +214,7 @@ func TestApprovalQueueExpiryDenyCapAndValidation(t *testing.T) {
 
 	var sent atomic.Int32
 	mux := http.NewServeMux()
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyTo string) (bool, string, string, error) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyTo string, _ bool) (bool, string, string, error) {
 		sent.Add(1)
 		return true, "Message sent", "M1", nil
 	}, nil, queue)
@@ -328,7 +328,7 @@ func TestApprovalQueueCoversActionsAndReactions(t *testing.T) {
 
 	queue := newApprovalQueue(func(string, string, string) {})
 	mux := http.NewServeMux()
-	registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string) (bool, string, string, error) {
+	registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string, bool) (bool, string, string, error) {
 		return true, "ok", "m", nil
 	}, reactions, actions, queue)
 

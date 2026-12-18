@@ -11,6 +11,7 @@ from contextlib import closing, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any, cast
 from unittest.mock import patch
 
 import requests
@@ -234,6 +235,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             ("send_message", "reply_to_message_id", {"anyOf": [
                 {"type": "string", "minLength": 1, "maxLength": 128}, {"type": "null"},
             ]}),
+            ("send_message", "mention_all", {"type": "boolean"}),
             ("send_reaction", "message_id", {"type": "string", "minLength": 1, "maxLength": 128}),
             ("send_reaction", "emoji", {"type": "string", "minLength": 1, "maxLength": 64}),
             ("edit_message", "message", {"type": "string", "minLength": 1, "maxLength": 4096}),
@@ -252,6 +254,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
         ):
             prop = tools[name].inputSchema["properties"][field]
             assert {key: value for key, value in prop.items() if key not in {"title", "default"}} == schema
+        assert tools["send_message"].inputSchema["properties"]["mention_all"].get("default") is False
         message_type_schema = tools["list_messages"].inputSchema["properties"]["message_type"]
         assert set(message_type_schema["anyOf"][0]["enum"]) == {
             "text", "image", "video", "audio", "document", "sticker"
@@ -407,6 +410,7 @@ async def check_stdio(app: Path, installed_python: Path | None = None) -> None:
             assert invalid.isError, (name, invalid.content)
         for name, arguments, message in (
             ("send_message", {"recipient": "100@g.us", "message": "Fixture"}, "Text sending is disabled"),
+            ("send_message", {"recipient": "100@g.us", "message": "Fixture @all", "mention_all": True}, "Text sending is disabled"),
             ("send_reaction", {"chat_jid": "100@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"}, "Reactions are disabled"),
             ("edit_message", {"chat_jid": "100@g.us", "message_id": "fixture-message", "message": "edited"}, "Message editing is disabled"),
             ("revoke_message", {"chat_jid": "100@g.us", "message_id": "fixture-message"}, "Message revocation is disabled"),
@@ -487,11 +491,17 @@ def send(self, url, **kwargs):
         return Mock(status_code=200, iter_content=Mock(return_value=[_json.dumps(body).encode()]), close=Mock())
     if url == 'http://127.0.0.1:8080/api/send':
         payload = kwargs['json']
-        expected = {'recipient': '100@g.us', 'message': 'Fixture'}
-        if 'reply_to_message_id' in payload:
-            expected['reply_to_message_id'] = 'fixture-message'
-        assert payload == expected, payload
-        marker = Path('send-reply.fixture' if 'reply_to_message_id' in payload else 'send.fixture')
+        if payload.get('mention_all') is True:
+            assert payload == {
+                'recipient': '100@g.us', 'message': 'Fixture @all', 'mention_all': True,
+            }, payload
+            marker = Path('send-mention.fixture')
+        else:
+            expected = {'recipient': '100@g.us', 'message': 'Fixture'}
+            if 'reply_to_message_id' in payload:
+                expected['reply_to_message_id'] = 'fixture-message'
+            assert payload == expected, payload
+            marker = Path('send-reply.fixture' if 'reply_to_message_id' in payload else 'send.fixture')
     elif url == 'http://127.0.0.1:8080/api/react':
         assert kwargs['json'] == {
             'chat_jid': '100@g.us', 'message_id': 'fixture-message', 'emoji': '\U0001F44D',
@@ -558,6 +568,24 @@ with patch('requests.Session.post', send), patch(
             "success": True, "message": "Message sent", "message_id": "3EB0FIXTUREID",
         }
         assert (app / "send-reply.fixture").exists()
+        forbidden_mention = await session.call_tool(
+            "send_message",
+            {"recipient": "200@s.whatsapp.net", "message": "Fixture @all", "mention_all": True},
+        )
+        assert forbidden_mention.structuredContent == {
+            "success": False,
+            "message": "Mention-all requires a group recipient",
+            "message_id": None,
+        }
+        assert not (app / "send-mention.fixture").exists()
+        mentioned = await session.call_tool(
+            "send_message",
+            {"recipient": "100@g.us", "message": "Fixture @all", "mention_all": True},
+        )
+        assert not mentioned.isError and mentioned.structuredContent == {
+            "success": True, "message": "Message sent", "message_id": "3EB0FIXTUREID",
+        }
+        assert (app / "send-mention.fixture").exists()
         forbidden_reaction = await session.call_tool(
             "send_reaction", {"chat_jid": "200@g.us", "message_id": "fixture-message", "emoji": "\U0001F44D"},
         )
@@ -610,11 +638,23 @@ def check_text_send_policy() -> None:
     env = {
         "WHATSAPP_MCP_BRIDGE_TOKEN": fixture_token,
         "WHATSAPP_MCP_ENABLE_TEXT_SEND": "1",
-        "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 100 ",
+        "WHATSAPP_MCP_ALLOWED_RECIPIENTS": " 100@g.us , 100 , 300@s.whatsapp.net ",
     }
     with patch.dict(os.environ, env), patch("requests.Session", autospec=True) as session:
         assert send_message("100", "Fixture") == (False, "Recipient is not allowed", None)
         assert send_message("200@g.us", "Fixture") == (False, "Recipient is not allowed", None)
+        for recipient in ("300@s.whatsapp.net", "300@lid", "100"):
+            assert send_message(recipient, "Fixture @all", None, True) == (
+                False, "Mention-all requires a group recipient", None,
+            )
+        for invalid in (None, 1, 0, "true", []):
+            assert send_message("100@g.us", "Fixture", None, cast(Any, invalid)) == (
+                False, "Invalid mention-all flag", None,
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_APPROVAL_QUEUE": "1"}):
+            assert send_message("300@s.whatsapp.net", "Fixture @all", None, True) == (
+                False, "Mention-all requires a group recipient", None,
+            )
         with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
             assert send_message("100@g.us", "Fixture") == (False, "Bridge credential is not configured", None)
         session.assert_not_called()
@@ -661,6 +701,34 @@ def check_text_send_policy() -> None:
         assert send_message("100@g.us", "Fixture", "fixture-message") == (False, "Reply target not found", None)
         client.post.return_value.status_code = 409
         assert send_message("100@g.us", "Fixture", "fixture-message") == (False, "Reply target is not eligible", None)
+        client.post.return_value.status_code = 200
+        client.post.return_value.json.return_value = {"success": True, "message_id": "3EB0MENTIONID"}
+        assert send_message("100@g.us", "Fixture @all", None, True) == (
+            True, "Message sent", "3EB0MENTIONID",
+        )
+        assert client.post.call_args.kwargs["json"] == {
+            "recipient": "100@g.us", "message": "Fixture @all", "mention_all": True,
+        }
+        assert send_message("100@g.us", "Fixture", None, False) == (
+            True, "Message sent", "3EB0MENTIONID",
+        )
+        assert client.post.call_args.kwargs["json"] == {
+            "recipient": "100@g.us", "message": "Fixture",
+        }
+        assert send_message("100@g.us", "Fixture @all", "fixture-message", True) == (
+            True, "Message sent", "3EB0MENTIONID",
+        )
+        assert client.post.call_args.kwargs["json"] == {
+            "recipient": "100@g.us", "message": "Fixture @all",
+            "reply_to_message_id": "fixture-message", "mention_all": True,
+        }
+        client.post.return_value.status_code = 409
+        client.post.return_value.json.return_value = {
+            "success": False, "message": "Group mention target is not available",
+        }
+        assert send_message("100@g.us", "Fixture @all", None, True) == (
+            False, "Group mention target is not available", None,
+        )
 
 
 def check_reaction_send_policy() -> None:

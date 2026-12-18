@@ -295,6 +295,7 @@ type SendMessageRequest struct {
 	MediaType        string `json:"media_type,omitempty"`
 	Caption          string `json:"caption,omitempty"`
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
+	MentionAll       bool   `json:"mention_all,omitempty"`
 }
 
 type ReactionRequest struct {
@@ -303,17 +304,41 @@ type ReactionRequest struct {
 	Emoji     string `json:"emoji"`
 }
 
-type sendTextFunc func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error)
+type sendTextFunc func(ctx context.Context, recipient, text, replyToMessageID string, mentionAll bool) (bool, string, string, error)
 
 type sendMessageFunc func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 
-func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, recipientJID types.JID, message string, reply *replyTarget, lifecycle *slog.Logger) (bool, string, string) {
+func sendFailureResult(sendErr error, fallbackMessage string) (int, string) {
+	switch {
+	case errors.Is(sendErr, errReplyTargetNotFound):
+		return http.StatusNotFound, "Reply target not found"
+	case errors.Is(sendErr, errReplyTargetIneligible):
+		return http.StatusConflict, "Reply target is not eligible"
+	case errors.Is(sendErr, errMentionAllNotGroup):
+		return http.StatusBadRequest, "Mention-all requires a group recipient"
+	case errors.Is(sendErr, errMentionAllUnavailable):
+		return http.StatusConflict, "Group mention target is not available"
+	default:
+		return http.StatusBadGateway, fallbackMessage
+	}
+}
+
+func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, own *accountIdentity, recipientJID types.JID, message string, reply *replyTarget, mention *groupMentionTarget, lifecycle *slog.Logger) (bool, string, string) {
 	if !client.IsConnected() {
 		emitSendFailure(lifecycle, whatsmeow.ErrNotConnected)
 		return false, "Not connected to WhatsApp", ""
 	}
+	if mention != nil {
+		if err := validateGroupMentionTarget(recipientJID, mention); err != nil {
+			emitSendFailure(lifecycle, err)
+			if errors.Is(err, errMentionAllNotGroup) {
+				return false, "Mention-all requires a group recipient", ""
+			}
+			return false, "Group mention target is not available", ""
+		}
+	}
 
-	msg := buildTextMessage(message, reply)
+	msg := buildTextMessage(message, reply, mention)
 	return deliverTextMessage(ctx, client.SendMessage, messageStore, own, recipientJID, message, msg, lifecycle)
 }
 
@@ -589,6 +614,10 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			return
 		}
 		if req.MediaPath != "" {
+			if req.MentionAll {
+				http.Error(w, "Mention-all is only supported for text sends", http.StatusBadRequest)
+				return
+			}
 			if media == nil {
 				http.Error(w, "Media sending is disabled", http.StatusForbidden)
 				return
@@ -655,6 +684,12 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Caption requires media_path", http.StatusBadRequest)
 			return
 		}
+		if req.MentionAll {
+			if _, err := canonicalGroupJID(req.Recipient); err != nil {
+				http.Error(w, "Mention-all requires a group recipient", http.StatusBadRequest)
+				return
+			}
+		}
 		recipientAllowed := policy.recipientAllowed(req.Recipient)
 		if !recipientAllowed && (!policy.approvalQueueEnabled() || approvals == nil) {
 			http.Error(w, "Recipient is not allowed", http.StatusForbidden)
@@ -676,25 +711,21 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			recipient := req.Recipient
 			msgText := req.Message
 			replyTo := req.ReplyToMessageID
-			writePendingApproval(w, approvals, "send_text", recipient, msgText, func(execCtx context.Context) approvalExecResult {
+			mentionAll := req.MentionAll
+			preview := msgText
+			if mentionAll {
+				preview += " [mention-all]"
+			}
+			writePendingApproval(w, approvals, "send_text", recipient, preview, func(execCtx context.Context) approvalExecResult {
 				if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_TEXT_SEND") {
 					return approvalExecResult{Success: false, Message: "Text sending is disabled", Status: http.StatusForbidden}
 				}
 				ctx, cancel := context.WithTimeout(execCtx, sendRequestTimeout)
 				defer cancel()
-				success, message, messageID, sendErr := sendText(ctx, recipient, msgText, replyTo)
+				success, message, messageID, sendErr := sendText(ctx, recipient, msgText, replyTo, mentionAll)
 				status := http.StatusOK
 				if !success {
-					switch {
-					case errors.Is(sendErr, errReplyTargetNotFound):
-						message = "Reply target not found"
-						status = http.StatusNotFound
-					case errors.Is(sendErr, errReplyTargetIneligible):
-						message = "Reply target is not eligible"
-						status = http.StatusConflict
-					default:
-						status = http.StatusBadGateway
-					}
+					status, message = sendFailureResult(sendErr, message)
 				}
 				return approvalExecResult{Success: success, Message: message, MessageID: messageID, Status: status}
 			})
@@ -702,20 +733,13 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
 		defer cancel()
-		success, message, messageID, sendErr := sendText(ctx, req.Recipient, req.Message, req.ReplyToMessageID)
-		w.Header().Set("Content-Type", "application/json")
+		success, message, messageID, sendErr := sendText(ctx, req.Recipient, req.Message, req.ReplyToMessageID, req.MentionAll)
+		status := http.StatusOK
 		if !success {
-			switch {
-			case errors.Is(sendErr, errReplyTargetNotFound):
-				message = "Reply target not found"
-				w.WriteHeader(http.StatusNotFound)
-			case errors.Is(sendErr, errReplyTargetIneligible):
-				message = "Reply target is not eligible"
-				w.WriteHeader(http.StatusConflict)
-			default:
-				w.WriteHeader(http.StatusBadGateway)
-			}
+			status, message = sendFailureResult(sendErr, message)
 		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message, MessageID: messageID})
 	}))
 	mux.HandleFunc("/api/react", protect(func(w http.ResponseWriter, r *http.Request) {
@@ -1264,7 +1288,7 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		return 0
 	}
 
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, recipient, text, replyToMessageID string, mentionAll bool) (bool, string, string, error) {
 		jid, err := types.ParseJID(recipient)
 		if err != nil {
 			return false, "Invalid recipient JID", "", nil
@@ -1273,7 +1297,14 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		if err != nil {
 			return false, "Reply target rejected", "", err
 		}
-		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, lifecycle)
+		var mention *groupMentionTarget
+		if mentionAll {
+			mention, err = resolveGroupMention(ctx, client, jid)
+			if err != nil {
+				return false, "Group mention target is not available", "", err
+			}
+		}
+		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, mention, lifecycle)
 		return ok, message, messageID, nil
 	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle), approvals)
 	readiness.markRoutesRegistered()

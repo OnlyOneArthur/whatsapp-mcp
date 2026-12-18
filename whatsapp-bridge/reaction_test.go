@@ -288,7 +288,7 @@ func newReactionTestMux(t *testing.T, stub *reactionServiceStub) *http.ServeMux 
 		service = stub.service()
 	}
 	mux := http.NewServeMux()
-	registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string) (bool, string, string, error) {
+	registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string, bool) (bool, string, string, error) {
 		t.Error("text sender must not be called for reactions")
 		return false, "", "", nil
 	}, service)

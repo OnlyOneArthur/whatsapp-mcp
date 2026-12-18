@@ -246,3 +246,9 @@ whatsapp-ops deny apr_<id>
 Pending approvals live in bridge memory only and are discarded on bridge restart
 or expiry. `get_group_info` and `get_profile_picture` always require exact
 allowlist membership and never enter the approval queue.
+
+Text sends queued for approval preserve the optional `mention_all` flag, and
+approval previews stay bounded with no additional content leakage (a preview may
+append a `[mention-all]` marker). Mention-all remains group-only and is refused
+before HTTP for 1:1, LID, malformed, or alias recipients, even when the approval
+queue is enabled. No new policy variable is required.

@@ -1749,6 +1749,230 @@ class SendReplyTargetTests(unittest.TestCase):
         assert self.client.post.call_args.kwargs["json"]["reply_to_message_id"] == self.REPLY
 
 
+class MentionAllTests(unittest.TestCase):
+    """Optional group mention-all on whatsapp.send_message: group-only and bounded."""
+
+    TOKEN = "0123456789abcdef" * 4
+    GROUP = "100@g.us"
+    LEGACY_GROUP = "100-200@g.us"
+    REPLY = "3EB0MENTIONREPLY01"
+
+    def setUp(self):
+        self._env = patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_BRIDGE_TOKEN": self.TOKEN,
+                "WHATSAPP_MCP_ENABLE_TEXT_SEND": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": (
+                    "100@g.us,100-200@g.us,300@s.whatsapp.net,300@lid"
+                ),
+            },
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self._session_patch = patch("requests.Session", autospec=True)
+        self.session = self._session_patch.start()
+        self.addCleanup(self._session_patch.stop)
+        self.client = self.session.return_value.__enter__.return_value
+        self.client.post.return_value.status_code = 200
+        self.client.post.return_value.json.return_value = {"success": True}
+
+    def test_omitted_and_false_keep_the_exact_prior_payload(self):
+        self.assertEqual(
+            whatsapp.send_message(self.GROUP, "hello"),
+            (True, "Message sent", None),
+        )
+        assert self.client.post.call_args.kwargs["json"] == {
+            "recipient": self.GROUP,
+            "message": "hello",
+        }
+        self.assertEqual(
+            whatsapp.send_message(self.GROUP, "hello", None, False),
+            (True, "Message sent", None),
+        )
+        assert self.client.post.call_args.kwargs["json"] == {
+            "recipient": self.GROUP,
+            "message": "hello",
+        }
+        self.assertEqual(
+            whatsapp.send_message(self.GROUP, "hello", self.REPLY, False),
+            (True, "Message sent", None),
+        )
+        assert self.client.post.call_args.kwargs["json"] == {
+            "recipient": self.GROUP,
+            "message": "hello",
+            "reply_to_message_id": self.REPLY,
+        }
+
+    def test_true_group_adds_only_the_mention_flag(self):
+        for group in (self.GROUP, self.LEGACY_GROUP):
+            with self.subTest(group=group):
+                self.assertEqual(
+                    whatsapp.send_message(group, "hello @all", None, True),
+                    (True, "Message sent", None),
+                )
+                assert self.client.post.call_args.kwargs["json"] == {
+                    "recipient": group,
+                    "message": "hello @all",
+                    "mention_all": True,
+                }
+
+    def test_true_group_with_reply_has_both_keys(self):
+        self.assertEqual(
+            whatsapp.send_message(self.GROUP, "hello @all", self.REPLY, True),
+            (True, "Message sent", None),
+        )
+        assert self.client.post.call_args.kwargs["json"] == {
+            "recipient": self.GROUP,
+            "message": "hello @all",
+            "reply_to_message_id": self.REPLY,
+            "mention_all": True,
+        }
+
+    def test_non_group_mention_all_is_refused_before_http(self):
+        for recipient in (
+            "300@s.whatsapp.net",
+            "300@lid",
+            "100",
+            "100@c.us",
+            "100@g.us.evil",
+            " 100@g.us",
+        ):
+            with self.subTest(recipient=recipient):
+                self.assertEqual(
+                    whatsapp.send_message(recipient, "hello @all", None, True),
+                    (False, "Mention-all requires a group recipient", None),
+                )
+        with patch.dict(
+            os.environ,
+            {
+                "WHATSAPP_MCP_APPROVAL_QUEUE": "1",
+                "WHATSAPP_MCP_ALLOWED_RECIPIENTS": "",
+            },
+        ):
+            self.assertEqual(
+                whatsapp.send_message("300@s.whatsapp.net", "hello @all", None, True),
+                (False, "Mention-all requires a group recipient", None),
+            )
+            self.assertEqual(
+                mcp_main_send("300@lid", "hello @all", None, True),
+                {"success": False, "message": "Mention-all requires a group recipient"},
+            )
+        self.session.assert_not_called()
+
+    def test_non_bool_mention_all_is_refused_before_http(self):
+        for invalid in (None, 1, 0, "true", [], {}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(
+                    whatsapp.send_message(
+                        self.GROUP, "hello", None, cast(Any, invalid)
+                    ),
+                    (False, "Invalid mention-all flag", None),
+                )
+                self.assertEqual(
+                    mcp_main_send(self.GROUP, "hello", None, invalid),
+                    {"success": False, "message": "Invalid mention-all flag"},
+                )
+        self.session.assert_not_called()
+
+    def test_existing_text_gates_still_apply(self):
+        with patch.dict(os.environ, {"WHATSAPP_MCP_ENABLE_TEXT_SEND": ""}):
+            self.assertEqual(
+                whatsapp.send_message(self.GROUP, "hello", None, True),
+                (False, "Text sending is disabled", None),
+            )
+        with patch.dict(
+            os.environ, {"WHATSAPP_MCP_ALLOWED_RECIPIENTS": "300@s.whatsapp.net"}
+        ):
+            self.assertEqual(
+                whatsapp.send_message("999@g.us", "hello", None, True),
+                (False, "Recipient is not allowed", None),
+            )
+        with patch.dict(os.environ, {"WHATSAPP_MCP_BRIDGE_TOKEN": ""}):
+            self.assertEqual(
+                whatsapp.send_message(self.GROUP, "hello", None, True),
+                (False, "Bridge credential is not configured", None),
+            )
+        self.assertEqual(
+            whatsapp.send_message(self.GROUP, "hello", "bad id", True),
+            (False, "Invalid reply target", None),
+        )
+        self.session.assert_not_called()
+
+    def test_bridge_409_maps_mention_unavailable_and_reply_ineligible(self):
+        self.client.post.return_value.status_code = 409
+        self.client.post.return_value.json.return_value = {
+            "success": False,
+            "message": "Group mention target is not available",
+        }
+        self.assertEqual(
+            whatsapp.send_message(self.GROUP, "hello @all", None, True),
+            (False, "Group mention target is not available", None),
+        )
+        for payload in (
+            {"success": False, "message": "Reply target is not eligible"},
+            {"success": True, "message": "Group mention target is not available"},
+            {"message": "Group mention target is not available"},
+            {"success": False, "message": "unexpected"},
+            ["Group mention target is not available"],
+        ):
+            with self.subTest(payload=payload):
+                self.client.post.return_value.json.return_value = payload
+                self.assertEqual(
+                    whatsapp.send_message(self.GROUP, "hello", None, True),
+                    (False, "Reply target is not eligible", None),
+                )
+
+    def test_success_message_id_and_pending_approval_are_unchanged(self):
+        self.client.post.return_value.json.return_value = {
+            "success": True,
+            "message_id": "3EB0MENTIONID01",
+        }
+        self.assertEqual(
+            whatsapp.send_message(self.GROUP, "hello @all", None, True),
+            (True, "Message sent", "3EB0MENTIONID01"),
+        )
+        approval_id = "apr_0123456789abcdef"
+        self.client.post.return_value.status_code = 202
+        self.client.post.return_value.json.return_value = {
+            "success": False,
+            "status": "pending_approval",
+            "approval_id": approval_id,
+            "message": "untrusted bridge text",
+        }
+        with patch.dict(os.environ, {"WHATSAPP_MCP_APPROVAL_QUEUE": "1"}):
+            ok, msg, mid = whatsapp.send_message("999@g.us", "hello @all", None, True)
+        self.assertFalse(ok)
+        self.assertIsNone(mid)
+        self.assertTrue(msg.startswith(f"Pending approval ({approval_id})"))
+        self.assertNotIn("untrusted bridge text", msg)
+
+    def test_mcp_tool_passes_mention_all_with_unchanged_result_shape(self):
+        self.client.post.return_value.json.return_value = {
+            "success": True,
+            "message_id": "3EB0TOOLID01",
+        }
+        self.assertEqual(
+            mcp_main_send(self.GROUP, "hello @all", mention_all=True),
+            {
+                "success": True,
+                "message": "Message sent",
+                "message_id": "3EB0TOOLID01",
+            },
+        )
+        assert self.client.post.call_args.kwargs["json"] == {
+            "recipient": self.GROUP,
+            "message": "hello @all",
+            "mention_all": True,
+        }
+
+
+def mcp_main_send(*args, **kwargs):
+    import main
+
+    return main.send_message(*args, **kwargs)
+
+
 class MediaActionTests(unittest.TestCase):
     """Fail-closed opt-in gates and HTTP mappings for media send/download."""
 
@@ -2106,8 +2330,9 @@ class MainEntrypointTests(unittest.TestCase):
     def test_main_runs_stdio_when_packaged_with_absolute_data_dir_or_unpacked(self):
         import main
 
+        data_dir = self.enterContext(TemporaryDirectory())
         for package, env in (
-            ("whatsapp_mcp_server", {"WHATSAPP_MCP_DATA_DIR": "/tmp/whatsapp-fixture"}),
+            ("whatsapp_mcp_server", {"WHATSAPP_MCP_DATA_DIR": data_dir}),
             ("", {}),
         ):
             with (

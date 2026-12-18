@@ -1234,6 +1234,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Chat | None:
 
 _BRIDGE_MESSAGE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _REPLY_TARGET = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_GROUP_MENTION_UNAVAILABLE = "Group mention target is not available"
 
 
 _POLICY_MAX_BYTES = 64 * 1024
@@ -1347,11 +1348,18 @@ def _bridge_message_id(value: object) -> str | None:
 
 
 def send_message(
-    recipient: str, message: str, reply_to_message_id: str | None = None
+    recipient: str,
+    message: str,
+    reply_to_message_id: str | None = None,
+    mention_all: bool = False,
 ) -> tuple[bool, str, str | None]:
     policy = _load_runtime_policy()
     if _policy_get(policy, "WHATSAPP_MCP_ENABLE_TEXT_SEND") != "1":
         return False, "Text sending is disabled", None
+    if not isinstance(mention_all, bool):
+        return False, "Invalid mention-all flag", None
+    if mention_all and not _GROUP_JID.fullmatch(recipient):
+        return False, "Mention-all requires a group recipient", None
     if not _recipient_allowed_or_queueable(policy, recipient, _REACTION_CHAT_JID):
         return False, "Recipient is not allowed", None
     token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
@@ -1363,9 +1371,11 @@ def send_message(
         reply_to_message_id
     ):
         return False, "Invalid reply target", None
-    payload = {"recipient": recipient, "message": message}
+    payload: dict[str, str | bool] = {"recipient": recipient, "message": message}
     if reply_to_message_id is not None:
         payload["reply_to_message_id"] = reply_to_message_id
+    if mention_all:
+        payload["mention_all"] = True
 
     try:
         with requests.Session() as session:
@@ -1389,6 +1399,16 @@ def send_message(
     if response.status_code == 404 and reply_to_message_id is not None:
         return False, "Reply target not found", None
     if response.status_code == 409:
+        try:
+            result = response.json()
+        except ValueError:
+            result = None
+        if (
+            isinstance(result, dict)
+            and result.get("success") is False
+            and result.get("message") == _GROUP_MENTION_UNAVAILABLE
+        ):
+            return False, _GROUP_MENTION_UNAVAILABLE, None
         return False, "Reply target is not eligible", None
     if 400 <= response.status_code < 500:
         return False, f"Bridge rejected the send (HTTP {response.status_code})", None

@@ -64,7 +64,7 @@ func seedMediaOnlyTarget(t *testing.T, store *MessageStore, id, chatJID, sender 
 }
 
 func TestPlainSendStillEmitsConversation(t *testing.T) {
-	msg := buildTextMessage("hello", nil)
+	msg := buildTextMessage("hello", nil, nil)
 	if got := msg.GetConversation(); got != "hello" {
 		t.Fatalf("conversation = %q, want %q", got, "hello")
 	}
@@ -77,7 +77,7 @@ func TestQuotedReplyBuildsContextInfo(t *testing.T) {
 	for name, sender := range map[string]string{"pn": replyChat, "lid": replyLID} {
 		t.Run(name, func(t *testing.T) {
 			reply := &replyTarget{StanzaID: replyTargetID, Sender: sender, Content: replyQuotedText}
-			msg := buildTextMessage("answer", reply)
+			msg := buildTextMessage("answer", reply, nil)
 			if msg.GetConversation() != "" {
 				t.Fatal("quoted send must not be a plain conversation")
 			}
@@ -100,14 +100,14 @@ func TestQuotedReplyBuildsContextInfo(t *testing.T) {
 }
 
 func TestQuotedReplyAcceptsSelfAuthoredTarget(t *testing.T) {
-	msg := buildTextMessage("answer", &replyTarget{StanzaID: replyTargetID, Sender: replySelf, Content: replyQuotedText})
+	msg := buildTextMessage("answer", &replyTarget{StanzaID: replyTargetID, Sender: replySelf, Content: replyQuotedText}, nil)
 	if got := msg.GetExtendedTextMessage().GetContextInfo().GetParticipant(); got != replySelf {
 		t.Fatalf("participant = %q, want %q", got, replySelf)
 	}
 }
 
 func TestQuotedContentIsBounded(t *testing.T) {
-	msg := buildTextMessage("answer", &replyTarget{StanzaID: replyTargetID, Sender: replyChat, Content: strings.Repeat("é", maxQuotedTextBytes)})
+	msg := buildTextMessage("answer", &replyTarget{StanzaID: replyTargetID, Sender: replyChat, Content: strings.Repeat("é", maxQuotedTextBytes)}, nil)
 	quoted := msg.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage().GetConversation()
 	if len(quoted) > maxQuotedTextBytes {
 		t.Fatalf("quoted = %d bytes, want <= %d", len(quoted), maxQuotedTextBytes)
@@ -241,7 +241,7 @@ func TestSendRouteReplyStatuses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			seedReplyTarget(t, store, "OTHERCHATID", "200@s.whatsapp.net", "200@s.whatsapp.net", "elsewhere", false)
 			var gotReply string
-			mux := sendRoute(t, func(ctx context.Context, recipient, _, replyToMessageID string) (bool, string, string, error) {
+			mux := sendRoute(t, func(ctx context.Context, recipient, _, replyToMessageID string, _ bool) (bool, string, string, error) {
 				gotReply = replyToMessageID
 				if _, err := store.lookupReplyTarget(ctx, recipient, replyToMessageID); err != nil {
 					return false, "send rejected", "", err
@@ -260,7 +260,7 @@ func TestSendRouteReplyStatuses(t *testing.T) {
 }
 
 func TestSendRouteSDKErrorIs502(t *testing.T) {
-	mux := sendRoute(t, func(context.Context, string, string, string) (bool, string, string, error) {
+	mux := sendRoute(t, func(context.Context, string, string, string, bool) (bool, string, string, error) {
 		return false, "WhatsApp send failed; delivery may be unknown", "", nil
 	})
 	res := postJSON(t, mux, `{"recipient":"100@g.us","message":"Fixture"}`)
@@ -274,7 +274,7 @@ func TestSendRouteSDKErrorIs502(t *testing.T) {
 }
 
 func TestSendRouteUnavailableDuringDrain(t *testing.T) {
-	mux := sendRoute(t, func(context.Context, string, string, string) (bool, string, string, error) {
+	mux := sendRoute(t, func(context.Context, string, string, string, bool) (bool, string, string, error) {
 		return true, replyPlainStatus, "", nil
 	})
 	work := newBridgeWork()
@@ -292,7 +292,7 @@ func TestSendRouteUnavailableDuringDrain(t *testing.T) {
 func TestQuotedSendStillEmitsSendFailed(t *testing.T) {
 	var buf strings.Builder
 	ok, message, _ := sendWhatsAppMessage(context.Background(), nil, nil, nil, mustJID(t, replyChat), "answer",
-		&replyTarget{StanzaID: replyTargetID, Sender: replyChat, Content: replyQuotedText},
+		&replyTarget{StanzaID: replyTargetID, Sender: replyChat, Content: replyQuotedText}, nil,
 		slog.New(slog.NewJSONHandler(&buf, nil)))
 	if ok || message == "" {
 		t.Fatalf("send = (%v, %q), want a failure", ok, message)
@@ -316,7 +316,7 @@ func TestQuotedReplyMirrorsThenEditAndRevokeApply(t *testing.T) {
 		return fixtureSendResponse(sentID, "2026-12-14T17:22:40+08:00"), nil
 	}
 
-	mux := sendRoute(t, func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
+	mux := sendRoute(t, func(ctx context.Context, recipient, text, replyToMessageID string, _ bool) (bool, string, string, error) {
 		jid, err := types.ParseJID(recipient)
 		if err != nil {
 			return false, "Invalid recipient JID", "", nil
@@ -325,7 +325,7 @@ func TestQuotedReplyMirrorsThenEditAndRevokeApply(t *testing.T) {
 		if err != nil {
 			return false, "Reply target rejected", "", err
 		}
-		msg := buildTextMessage(text, reply)
+		msg := buildTextMessage(text, reply, nil)
 		ok, status, messageID := deliverTextMessage(ctx, fakeSend, store, own, jid, text, msg, nil)
 		return ok, status, messageID, nil
 	})

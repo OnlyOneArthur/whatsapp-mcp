@@ -214,7 +214,7 @@ func TestCrossLanguageE2E(t *testing.T) {
 	var sentReactions []capturedReactionSend
 	var groupLookups int
 	sendSequence := 0
-	sendText := func(ctx context.Context, recipient, text, replyToMessageID string) (bool, string, string, error) {
+	sendText := func(ctx context.Context, recipient, text, replyToMessageID string, _ bool) (bool, string, string, error) {
 		recipientJID, parseErr := types.ParseJID(recipient)
 		if parseErr != nil {
 			return false, "", "", parseErr
@@ -227,7 +227,7 @@ func TestCrossLanguageE2E(t *testing.T) {
 				return false, "", "", lookupErr
 			}
 		}
-		msg := buildTextMessage(text, reply)
+		msg := buildTextMessage(text, reply, nil)
 		fakeSend := func(_ context.Context, jid types.JID, message *waProto.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 			captureMu.Lock()
 			sentTexts = append(sentTexts, capturedTextSend{

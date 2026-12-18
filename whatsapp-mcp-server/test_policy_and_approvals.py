@@ -162,6 +162,80 @@ class PolicyAndApprovalTests(unittest.TestCase):
                 self.assertEqual(grp["message"], "Recipient is not allowed")
                 post.assert_not_called()
 
+    def test_mention_all_requires_group_and_keeps_policy_and_approval_behavior(self) -> None:
+        allowed_group = "120363000000000001@g.us"
+        unlisted_group = "120363000000000002@g.us"
+        self._write_policy(
+            f"WHATSAPP_MCP_BRIDGE_TOKEN={self.token}\n"
+            f"WHATSAPP_MCP_ENABLE_TEXT_SEND=0\n"
+            f"WHATSAPP_MCP_APPROVAL_QUEUE=1\n"
+            f"WHATSAPP_MCP_ALLOWED_RECIPIENTS={allowed_group}\n"
+        )
+        with mock.patch.dict(
+            os.environ, {"WHATSAPP_MCP_ENV_FILE": str(self.env_file)}, clear=False
+        ):
+            with mock.patch("requests.Session.post") as post:
+                ok, msg, mid = whatsapp.send_message(
+                    allowed_group, "@all hello", mention_all=True
+                )
+                self.assertEqual((ok, msg, mid), (False, "Text sending is disabled", None))
+                post.assert_not_called()
+
+            self._write_policy(
+                f"WHATSAPP_MCP_BRIDGE_TOKEN={self.token}\n"
+                f"WHATSAPP_MCP_ENABLE_TEXT_SEND=1\n"
+                f"WHATSAPP_MCP_APPROVAL_QUEUE=1\n"
+                f"WHATSAPP_MCP_ALLOWED_RECIPIENTS={allowed_group}\n"
+            )
+            approval_id = "apr_0123456789abcdef"
+            pending_resp = FakeResponse(
+                202,
+                {
+                    "success": False,
+                    "status": "pending_approval",
+                    "approval_id": approval_id,
+                },
+            )
+            with mock.patch("requests.Session.post", return_value=pending_resp) as post:
+                queued = mcp_main.send_message(
+                    unlisted_group, "@all hello", mention_all=True
+                )
+                self.assertFalse(queued["success"])
+                self.assertTrue(
+                    queued["message"].startswith(f"Pending approval ({approval_id})")
+                )
+                assert post.call_args.kwargs["json"] == {
+                    "recipient": unlisted_group,
+                    "message": "@all hello",
+                    "mention_all": True,
+                }
+
+            # A non-group mention-all is refused before the approval queue or HTTP.
+            with mock.patch("requests.Session.post") as post:
+                direct = mcp_main.send_message(
+                    self.unlisted_jid, "@all hello", mention_all=True
+                )
+                self.assertEqual(
+                    direct,
+                    {
+                        "success": False,
+                        "message": "Mention-all requires a group recipient",
+                    },
+                )
+                post.assert_not_called()
+
+            success_resp = FakeResponse(200, {"success": True, "message_id": "MSG-1"})
+            with mock.patch("requests.Session.post", return_value=success_resp) as post:
+                ok, msg, mid = whatsapp.send_message(
+                    allowed_group, "@all hello", mention_all=True
+                )
+                self.assertEqual((ok, msg, mid), (True, "Message sent", "MSG-1"))
+                assert post.call_args.kwargs["json"] == {
+                    "recipient": allowed_group,
+                    "message": "@all hello",
+                    "mention_all": True,
+                }
+
     def test_429_and_malformed_202_handled_safely(self) -> None:
         self._write_policy(
             f"WHATSAPP_MCP_BRIDGE_TOKEN={self.token}\n"

@@ -6,6 +6,18 @@ WhatsApp or Meta.
 
 ## Unreleased
 
+### Added
+
+- Opt-in group mention-all for text sends, offline-verified with synthetic
+  fixtures and a fake transport. `send_message` accepts an optional strict
+  boolean `mention_all` (default `false`) only for canonical `@g.us`
+  recipients; non-bool values and 1:1/LID/malformed/alias recipients are
+  refused before HTTP. The Go bridge resolves the group subject from trusted
+  group info, returns `409` `Group mention target is not available` when it is
+  unavailable, combines mention-all with quoted replies, preserves the existing
+  token/opt-in/allowlist/approval/reply safeguards, and keeps the visible
+  mirrored text unchanged. Live WhatsApp mention rendering remains unverified.
+
 ### Docs
 
 - Document the shipped v0.2.1 status and 2026-12-16 redacted live self-chat verification in `ROADMAP.md`, and add a hardened portable systemd `--user` unit template with installation, interactive pairing, and background-operation guidance in [docs/OPERATIONS.md](docs/OPERATIONS.md).

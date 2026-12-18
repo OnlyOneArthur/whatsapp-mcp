@@ -250,7 +250,7 @@ func TestSendRouteReturnsMessageIDOnSuccessAndOmitsItOnFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
-			registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string) (bool, string, string, error) {
+			registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string, bool) (bool, string, string, error) {
 				return tc.success, tc.statusMessage, tc.messageID, nil
 			}, nil)
 			req := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(`{"recipient":"100@g.us","message":"Fixture"}`))

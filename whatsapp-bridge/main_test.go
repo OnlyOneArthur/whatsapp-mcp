@@ -67,7 +67,7 @@ func TestRESTTextPolicy(t *testing.T) {
 			t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", " 100@g.us , 300@s.whatsapp.net, 100 ")
 			calls := 0
 			mux := http.NewServeMux()
-			registerRESTRoutesWithReactions(mux, func(_ context.Context, recipient, text, _ string) (bool, string, string, error) {
+			registerRESTRoutesWithReactions(mux, func(_ context.Context, recipient, text, _ string, _ bool) (bool, string, string, error) {
 				calls++
 				if recipient != "100@g.us" || text != "Fixture" {
 					t.Errorf("unexpected send: %q, %q", recipient, text)
@@ -103,7 +103,7 @@ func TestCaptionWithoutMediaRespectsTextSendGate(t *testing.T) {
 			t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "100@g.us")
 			calls := 0
 			mux := http.NewServeMux()
-			registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string) (bool, string, string, error) {
+			registerRESTRoutesWithReactions(mux, func(context.Context, string, string, string, bool) (bool, string, string, error) {
 				calls++
 				return true, "Sent", "", nil
 			}, nil)
@@ -124,7 +124,7 @@ func TestRESTSendCancellation(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_ALLOWED_RECIPIENTS", "100@g.us")
 	started, finished := make(chan struct{}), make(chan struct{})
 	mux := http.NewServeMux()
-	registerRESTRoutesWithReactions(mux, func(ctx context.Context, _, _, _ string) (bool, string, string, error) {
+	registerRESTRoutesWithReactions(mux, func(ctx context.Context, _, _, _ string, _ bool) (bool, string, string, error) {
 		defer close(finished)
 		defer close(started)
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
