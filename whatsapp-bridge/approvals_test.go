@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -357,6 +358,117 @@ func TestApprovalQueueCoversActionsAndReactions(t *testing.T) {
 	if reactCalls.Load() != 1 || editCalls.Load() != 1 || revokeCalls.Load() != 1 || readCalls.Load() != 1 {
 		t.Fatalf("expected 1 call each; got react=%d edit=%d revoke=%d read=%d", reactCalls.Load(), editCalls.Load(), revokeCalls.Load(), readCalls.Load())
 	}
+}
+
+func captureDesktopNotify(t *testing.T, action, recipient, id string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	out := filepath.Join(dir, "argv.txt")
+	script := "#!/bin/sh\n" +
+		"out=\"$FAKE_NOTIFY_OUT\"\n" +
+		"payload=\"\"\n" +
+		"for arg in \"$@\"; do\n" +
+		"  payload=\"${payload}${arg}\n__ARG_END__\n\"\n" +
+		"done\n" +
+		"printf '%s' \"$payload\" > \"$out\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "notify-send"), []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake notify-send: %v", err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("FAKE_NOTIFY_OUT", out)
+
+	defaultDesktopNotify(action, recipient, id)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		data, err := os.ReadFile(out)
+		if err == nil && strings.HasSuffix(string(data), "__ARG_END__\n") {
+			parts := strings.Split(string(data), "\n__ARG_END__\n")
+			if len(parts) < 2 || parts[len(parts)-1] != "" {
+				t.Fatalf("unexpected fake notify-send output %q", data)
+			}
+			return parts[:len(parts)-1]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fake notify-send did not run; last read error = %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func wantDesktopNotifyArgs(title, body string) []string {
+	return []string{
+		"--app-name=whatsapp-mcp",
+		"--icon=mail-message-new",
+		"--urgency=normal",
+		"--",
+		title,
+		body,
+	}
+}
+
+func TestDefaultDesktopNotifyUsesPrivacyPreservingApprovalLayout(t *testing.T) {
+	const recipient = "fixture-recipient@s.whatsapp.net"
+	const approvalID = "apr_0123456789abcdef"
+	args := captureDesktopNotify(t, "send_text", recipient, approvalID)
+	want := wantDesktopNotifyArgs(
+		"WhatsApp · Approval needed",
+		"Text message pending · Expires in 10 min\nReview: whatsapp-ops pending",
+	)
+	if !slices.Equal(args, want) {
+		t.Fatalf("notify-send args = %q, want %q", args, want)
+	}
+	for _, arg := range args {
+		if strings.Contains(arg, recipient) || strings.Contains(arg, approvalID) {
+			t.Fatalf("notify-send argv leaked recipient or approval ID: %q", args)
+		}
+		if strings.Contains(arg, "whatsapp-ops approve") || strings.Contains(arg, "--action") {
+			t.Fatalf("notify-send argv includes an approve action or command: %q", args)
+		}
+	}
+}
+
+func TestDefaultDesktopNotifyActionLabelsAndUnknownFallback(t *testing.T) {
+	const title = "WhatsApp · Approval needed"
+	cases := []struct {
+		action string
+		label  string
+	}{
+		{"send_text", "Text message pending"},
+		{"send_media", "Media message pending"},
+		{"react", "Reaction pending"},
+		{"edit", "Message edit pending"},
+		{"revoke", "Message revoke pending"},
+		{"mark_read", "Mark read pending"},
+		{"download", "Media download pending"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.action, func(t *testing.T) {
+			args := captureDesktopNotify(t, tc.action, "fixture-recipient@s.whatsapp.net", "apr_0123456789abcdef")
+			body := tc.label + " · Expires in 10 min\nReview: whatsapp-ops pending"
+			want := wantDesktopNotifyArgs(title, body)
+			if !slices.Equal(args, want) {
+				t.Fatalf("notify-send args = %q, want %q", args, want)
+			}
+		})
+	}
+	t.Run("unknown action fallback", func(t *testing.T) {
+		const unknown = "fixture_unknown_action_do_not_echo"
+		const recipient = "fixture-recipient@s.whatsapp.net"
+		const approvalID = "apr_0123456789abcdef"
+		args := captureDesktopNotify(t, unknown, recipient, approvalID)
+		want := wantDesktopNotifyArgs(title, "Approval request pending · Expires in 10 min\nReview: whatsapp-ops pending")
+		if !slices.Equal(args, want) {
+			t.Fatalf("notify-send args = %q, want %q", args, want)
+		}
+		for _, arg := range args {
+			switch {
+			case strings.Contains(arg, unknown):
+				t.Fatalf("notify-send argv echoed unknown action: %q", args)
+			case strings.Contains(arg, recipient), strings.Contains(arg, approvalID):
+				t.Fatalf("notify-send argv leaked recipient or approval ID: %q", args)
+			}
+		}
+	})
 }
 
 func TestOpsSocketPermissionsSymlinkRejectionAndRoundTrip(t *testing.T) {

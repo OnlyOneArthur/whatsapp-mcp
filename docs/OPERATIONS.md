@@ -230,8 +230,11 @@ When `WHATSAPP_MCP_APPROVAL_QUEUE=1`:
 - Unlisted recipients for outbound actions (`/api/send`, `/api/react`, `/api/edit`,
   `/api/revoke`, `/api/mark-read`, `/api/download`) do not execute immediately;
   the bridge queues a bounded in-memory draft (max 32 pending, 10-minute TTL),
-  fires a best-effort metadata-only `notify-send` alert (disable with
-  `WHATSAPP_MCP_NOTIFY=0`), and returns HTTP `202` with an opaque `apr_<hex>` ID.
+  fires a best-effort `notify-send` alert (disable with `WHATSAPP_MCP_NOTIFY=0`),
+  and returns HTTP `202` with an opaque `apr_<hex>` ID. The alert shows only a
+  fixed action label, the `whatsapp-ops pending` review command, and the expiry
+  window derived from the approval TTL; it never includes the recipient, message
+  content, preview, or approval ID, and has no desktop action buttons.
 - The operator approves or denies drafts strictly over the private `0600` Unix
   socket `<WHATSAPP_MCP_DATA_DIR>/ops.sock` (protected by `SO_PEERCRED` UID
   verification on Linux; never exposed on `127.0.0.1:8080`):

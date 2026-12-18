@@ -323,7 +323,28 @@ func writePendingApproval(w http.ResponseWriter, queue *approvalQueue, action, r
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func defaultDesktopNotify(action, recipient, id string) {
+var approvalNotificationLabels = map[string]string{
+	"send_text":  "Text message pending",
+	"send_media": "Media message pending",
+	"react":      "Reaction pending",
+	"edit":       "Message edit pending",
+	"revoke":     "Message revoke pending",
+	"mark_read":  "Mark read pending",
+	"download":   "Media download pending",
+}
+
+const approvalNotificationFallback = "Approval request pending"
+
+func approvalNotificationBody(action string) string {
+	label, ok := approvalNotificationLabels[action]
+	if !ok {
+		label = approvalNotificationFallback
+	}
+	minutes := int(approvalTTL / time.Minute)
+	return fmt.Sprintf("%s · Expires in %d min\nReview: whatsapp-ops pending", label, minutes)
+}
+
+func defaultDesktopNotify(action, _, _ string) {
 	bin, err := exec.LookPath("notify-send")
 	if err != nil {
 		return
@@ -333,13 +354,18 @@ func defaultDesktopNotify(action, recipient, id string) {
 	default:
 		return
 	}
-	title := "WhatsApp approval needed"
-	body := fmt.Sprintf("%s -> %s (%s)\nRun: whatsapp-ops approve %s", action, recipient, id, id)
+	title := "WhatsApp · Approval needed"
+	body := approvalNotificationBody(action)
 	go func() {
 		defer func() { <-notifySem }()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(ctx, bin, "--app-name=whatsapp-mcp", "--urgency=normal", "--", title, body).Run()
+		_ = exec.CommandContext(ctx, bin,
+			"--app-name=whatsapp-mcp",
+			"--icon=mail-message-new",
+			"--urgency=normal",
+			"--", title, body,
+		).Run()
 	}()
 }
 
