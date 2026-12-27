@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Run a command with private per-job scratch under <repo>/.worker-scratch."""
+import errno
+import fcntl
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+SCRATCH_NAME = ".worker-scratch"
+MARKER_NAME = ".worker-run-job"
+LOCK_NAME = ".worker-run.lock"
+JOB_PREFIX = "worker-job-"
+JOB_RE = re.compile(r"^worker-job-[0-9a-f]{16}$")
+MARKER_PREFIX = "worker-run-job-v1"
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FILE_FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
+PRESERVE = frozenset((LOCK_NAME, MARKER_NAME))
+UID = os.geteuid()
+class WorkerError(Exception): pass
+def require(condition, message):
+    if not condition: raise WorkerError(message)
+def close_fd(fd):
+    if fd is None: return
+    try: os.close(fd)
+    except OSError: pass
+def mount_id(fd):
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", "rb") as stream:
+            for line in stream:
+                if line.startswith(b"mnt_id:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+def regular_ok(st, mode=0o600):
+    return stat.S_ISREG(st.st_mode) and st.st_uid == UID and stat.S_IMODE(st.st_mode) == mode
+def entry_ok(parent, name, ident, mode, is_dir=False):
+    try: st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except OSError: return False
+    ok = stat.S_ISDIR(st.st_mode) if is_dir else stat.S_ISREG(st.st_mode)
+    return (ok and st.st_uid == UID and stat.S_IMODE(st.st_mode) == mode
+            and (st.st_dev, st.st_ino) == ident)
+def dir_ok(parent, name, ident):
+    return entry_ok(parent, name, ident, 0o700, True)
+def file_ok(parent, name, ident):
+    return entry_ok(parent, name, ident, 0o600)
+def open_dir(name, dir_fd, mnt, *, mode=None, expect=None):
+    fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid == UID
+                and (mode is None or stat.S_IMODE(st.st_mode) == mode)
+                and (expect is None or (st.st_dev, st.st_ino) == expect)
+                and mount_id(fd) == mnt,
+                "unsafe directory identity, owner, mode, or mount")
+        return fd
+    except BaseException:
+        close_fd(fd)
+        raise
+def open_regular(parent, name, flags):
+    fd = None
+    try:
+        fd = os.open(name, flags | FILE_FLAGS, dir_fd=parent)
+        require(regular_ok(os.fstat(fd)), "unsafe regular file")
+        return fd
+    except (OSError, WorkerError):
+        close_fd(fd)
+        return None
+def open_scratch(root):
+    root_fd = None
+    try:
+        try:
+            st = os.lstat(root)
+            root_fd = os.open(root, DIR_FLAGS)
+        except OSError as exc:
+            raise WorkerError(f"unsafe repository root: {exc.strerror}") from exc
+        rst = os.fstat(root_fd)
+        require(stat.S_ISDIR(rst.st_mode) and rst.st_uid == UID
+                and (rst.st_dev, rst.st_ino) == (st.st_dev, st.st_ino),
+                "unsafe repository root: not a real directory owned by caller")
+        mnt = mount_id(root_fd)
+        require(mnt is not None, "unsafe repository root: cannot verify mount")
+        try: sst = os.stat(SCRATCH_NAME, dir_fd=root_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            try: os.mkdir(SCRATCH_NAME, 0o700, dir_fd=root_fd)
+            except FileExistsError: pass
+            sst = os.stat(SCRATCH_NAME, dir_fd=root_fd, follow_symlinks=False)
+        require(stat.S_ISDIR(sst.st_mode) and sst.st_uid == UID
+                and stat.S_IMODE(sst.st_mode) == 0o700,
+                "unsafe scratch root: not a private 0700 real directory owned by caller")
+        try:
+            fd = open_dir(SCRATCH_NAME, root_fd, mnt, mode=0o700,
+                          expect=(sst.st_dev, sst.st_ino))
+        except (OSError, WorkerError) as exc:
+            raise WorkerError(f"unsafe scratch root: {exc}") from exc
+        return fd, os.path.join(root, SCRATCH_NAME), mnt
+    finally:
+        close_fd(root_fd)
+def walk_tree(dir_fd, mnt, remove=False, preserve=frozenset()):
+    try: names = os.listdir(dir_fd)
+    except OSError: return False
+    for name in names:
+        if remove and name in preserve: continue
+        try: st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if not remove: return False
+            continue
+        except OSError: return False
+        if st.st_uid != UID: return False
+        if stat.S_ISDIR(st.st_mode):
+            try: child = open_dir(name, dir_fd, mnt, expect=(st.st_dev, st.st_ino))
+            except (OSError, WorkerError): return False
+            try:
+                if not walk_tree(child, mnt, remove): return False
+            finally: close_fd(child)
+            if remove:
+                try: os.rmdir(name, dir_fd=dir_fd)
+                except OSError: return False
+        elif remove:
+            try: os.unlink(name, dir_fd=dir_fd)
+            except FileNotFoundError: pass
+            except OSError: return False
+    return True
+def marker_matches(job_fd, job_name):
+    fd = open_regular(job_fd, MARKER_NAME, os.O_RDONLY | os.O_NONBLOCK)
+    if fd is None: return False
+    try:
+        want = f"{MARKER_PREFIX} {job_name}\n".encode()
+        data = bytearray()
+        while len(data) <= len(want):
+            chunk = os.read(fd, len(want) + 1 - len(data))
+            if not chunk: break
+            data.extend(chunk)
+        return bytes(data) == want
+    except OSError: return False
+    finally: close_fd(fd)
+def open_lock_file(job_fd):
+    return open_regular(job_fd, LOCK_NAME, os.O_RDWR | os.O_NONBLOCK)
+def try_lock(fd):
+    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); return True
+    except OSError: return False
+def job_checks(scratch_fd, job_fd, mnt, name, ident, lock_ident):
+    return (dir_ok(scratch_fd, name, ident)
+            and file_ok(job_fd, LOCK_NAME, lock_ident)
+            and marker_matches(job_fd, name) and walk_tree(job_fd, mnt))
+def prune_one(scratch_fd, mnt, name, expected=None):
+    if not JOB_RE.fullmatch(name): return
+    try:
+        st = os.stat(name, dir_fd=scratch_fd, follow_symlinks=False)
+        ident = (st.st_dev, st.st_ino)
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid != UID
+                or stat.S_IMODE(st.st_mode) != 0o700
+                or (expected is not None and ident != expected)):
+            return
+        job_fd = open_dir(name, scratch_fd, mnt, mode=0o700, expect=ident)
+    except (OSError, WorkerError): return
+    try:
+        if not marker_matches(job_fd, name): return
+        lock_fd = open_lock_file(job_fd)
+        if lock_fd is None: return
+        try:
+            if not try_lock(lock_fd): return
+            try:
+                lst = os.fstat(lock_fd)
+                lock_ident = (lst.st_dev, lst.st_ino)
+                if not (regular_ok(lst)
+                        and job_checks(scratch_fd, job_fd, mnt, name, ident, lock_ident)
+                        and walk_tree(job_fd, mnt, True, PRESERVE)):
+                    return
+                if not (dir_ok(scratch_fd, name, ident)
+                        and file_ok(job_fd, LOCK_NAME, lock_ident)
+                        and marker_matches(job_fd, name)
+                        and set(os.listdir(job_fd)) == PRESERVE):
+                    return
+                os.unlink(MARKER_NAME, dir_fd=job_fd)
+                os.unlink(LOCK_NAME, dir_fd=job_fd)
+                if dir_ok(scratch_fd, name, ident) and not os.listdir(job_fd):
+                    os.rmdir(name, dir_fd=scratch_fd)
+            except (OSError, WorkerError): return
+        finally: close_fd(lock_fd)
+    finally: close_fd(job_fd)
+def prune_stale(scratch_fd, mnt):
+    try: names = os.listdir(scratch_fd)
+    except OSError: return
+    for name in names:
+        if JOB_RE.fullmatch(name):
+            try: prune_one(scratch_fd, mnt, name)
+            except Exception: continue
+def rollback_job(scratch_fd, mnt, name, ident, job_fd):
+    if name is None or ident is None or job_fd is None: return
+    try:
+        if marker_matches(job_fd, name):
+            prune_one(scratch_fd, mnt, name, expected=ident); return
+        if not dir_ok(scratch_fd, name, ident) or not walk_tree(job_fd, mnt): return
+        entries = set(os.listdir(job_fd))
+        if not entries <= {LOCK_NAME}: return
+        if LOCK_NAME in entries:
+            lock_fd = open_lock_file(job_fd)
+            if lock_fd is None or not try_lock(lock_fd):
+                close_fd(lock_fd); return
+            close_fd(lock_fd)
+            os.unlink(LOCK_NAME, dir_fd=job_fd)
+        if dir_ok(scratch_fd, name, ident) and not os.listdir(job_fd):
+            os.rmdir(name, dir_fd=scratch_fd)
+    except (OSError, WorkerError): return
+def create_job(scratch_fd, scratch, mnt):
+    name = job_fd = lock_fd = ident = None
+    try:
+        for _ in range(32):
+            candidate = JOB_PREFIX + secrets.token_hex(8)
+            try: os.mkdir(candidate, 0o700, dir_fd=scratch_fd)
+            except FileExistsError: continue
+            name = candidate; break
+        require(name is not None, "could not allocate job scratch")
+        try:
+            st = os.stat(name, dir_fd=scratch_fd, follow_symlinks=False)
+            ident = (st.st_dev, st.st_ino)
+            job_fd = open_dir(name, scratch_fd, mnt, mode=0o700, expect=ident)
+        except (OSError, WorkerError) as exc:
+            raise WorkerError(f"unsafe job scratch directory: {exc}") from exc
+        lock_fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_EXCL | FILE_FLAGS,
+                          0o600, dir_fd=job_fd)
+        require(regular_ok(os.fstat(lock_fd)), "unsafe job lock file")
+        require(try_lock(lock_fd), "cannot lock job")
+        marker_fd = os.open(MARKER_NAME,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | FILE_FLAGS,
+                            0o600, dir_fd=job_fd)
+        try:
+            payload = f"{MARKER_PREFIX} {name}\n".encode()
+            require(os.write(marker_fd, payload) == len(payload), "short marker write")
+            require(regular_ok(os.fstat(marker_fd)), "unsafe job marker")
+        finally: close_fd(marker_fd)
+        os.mkdir("tmp", 0o700, dir_fd=job_fd)
+        os.mkdir("cargo-target", 0o700, dir_fd=job_fd)
+        return name, os.path.join(scratch, name), job_fd, lock_fd, ident
+    except BaseException:
+        close_fd(lock_fd)
+        try: rollback_job(scratch_fd, mnt, name, ident, job_fd)
+        finally: close_fd(job_fd)
+        raise
+def run_command(argv, env, lock_fd):
+    try:
+        proc = subprocess.Popen(argv, env=env, pass_fds=(lock_fd,))
+    except FileNotFoundError:
+        print(f"worker-run: command not found: {argv[0]}", file=sys.stderr); return 127
+    except PermissionError:
+        print(f"worker-run: permission denied: {argv[0]}", file=sys.stderr); return 126
+    except OSError as exc:
+        print(f"worker-run: cannot run {argv[0]}: {exc.strerror}", file=sys.stderr)
+        return 126 if exc.errno in (errno.EACCES, errno.EPERM) else 1
+    try:
+        status = proc.wait()
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+            try: proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill(); proc.wait()
+        raise
+    return 128 - status if status < 0 else status
+def main(argv):
+    if not argv:
+        print("usage: scripts/worker-run COMMAND [ARG ...]", file=sys.stderr); return 2
+    if argv[0] in ("-h", "--help"):
+        print(f"usage: {os.path.basename(sys.argv[0])} COMMAND [ARG ...]"); return 0
+    os.umask(0o077)
+    scratch_fd = job_fd = lock_fd = job_name = job_ident = mnt = None
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        scratch_fd, scratch, mnt = open_scratch(root)
+        prune_stale(scratch_fd, mnt)
+        job_name, job_path, job_fd, lock_fd, job_ident = create_job(scratch_fd, scratch, mnt)
+        temp_dir = os.path.join(job_path, "tmp")
+        cargo_dir = os.path.join(job_path, "cargo-target")
+        env = os.environ.copy()
+        env.update({"TMPDIR": temp_dir, "TMP": temp_dir, "TEMP": temp_dir,
+                    "GOTMPDIR": temp_dir, "CARGO_TARGET_DIR": cargo_dir})
+        return run_command(argv, env, lock_fd)
+    except (WorkerError, OSError) as exc:
+        print(f"worker-run: {exc}", file=sys.stderr); return 2
+    finally:
+        close_fd(lock_fd); close_fd(job_fd)
+        if None not in (scratch_fd, mnt, job_name, job_ident):
+            prune_one(scratch_fd, mnt, job_name, expected=job_ident)
+        close_fd(scratch_fd)
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

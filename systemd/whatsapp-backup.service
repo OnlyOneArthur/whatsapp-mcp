@@ -1,0 +1,17 @@
+# Opt-in user oneshot message backup. Enable only via the paired timer.
+# No shell, secrets, network, overwrite, or retention deletion.
+[Unit]
+Description=WhatsApp MCP messages backup (oneshot)
+
+[Service]
+Type=oneshot
+StateDirectory=whatsapp-mcp-backups
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=%h/.local/bin/whatsapp-ops backup --data-dir %h/.local/share/whatsapp-mcp --output %S/whatsapp-mcp-backups/messages-${INVOCATION_ID}.db
+TimeoutStartSec=10min
+StandardOutput=null
+StandardError=journal
+NoNewPrivileges=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX

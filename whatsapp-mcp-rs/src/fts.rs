@@ -7,7 +7,7 @@ use regex::Regex;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
@@ -25,6 +25,25 @@ const MAX_TERMS: usize = 32;
 const MAX_PAGE_SIZE: i64 = 50;
 const MAX_PAGE: i64 = 1000;
 const SCHEMA_VERSION: i64 = 1;
+const CURSOR_SEQ_KEY: &str = "change_cursor_seq";
+const CURSOR_NONCE_KEY: &str = "change_cursor_nonce";
+const DOCUMENT_COUNT_KEY: &str = "document_count";
+const MAX_INCREMENTAL_DELTAS: i64 = 1024;
+
+#[cfg(test)]
+thread_local! {
+    static FULL_SOURCE_STATE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_full_source_state_scans() {
+    FULL_SOURCE_STATE_SCANS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn full_source_state_scans() -> usize {
+    FULL_SOURCE_STATE_SCANS.with(|count| count.get())
+}
 
 const FTS_DISABLED: &str = "FTS search is disabled";
 const SOURCE_UNAVAILABLE: &str = "Message database is unavailable";
@@ -95,6 +114,26 @@ struct SearchParams {
 enum SourceStateError {
     HeaderUnavailable,
     Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SourceFreshness {
+    source_mtime_ns: i64,
+    source_size: i64,
+    source_change_counter: i64,
+}
+
+impl SourceFreshness {
+    fn as_meta(&self) -> HashMap<String, i64> {
+        HashMap::from([
+            ("source_mtime_ns".to_string(), self.source_mtime_ns),
+            ("source_size".to_string(), self.source_size),
+            (
+                "source_change_counter".to_string(),
+                self.source_change_counter,
+            ),
+        ])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -656,11 +695,50 @@ fn read_change_counter(source_path: &Path) -> Result<i64, SourceStateError> {
     Ok(u32::from_be_bytes([header[24], header[25], header[26], header[27]]) as i64)
 }
 
+fn read_source_freshness(source_path: &Path) -> Result<SourceFreshness, SourceStateError> {
+    let info = fs::metadata(source_path).map_err(|_| SourceStateError::Failed)?;
+    let source_change_counter = read_change_counter(source_path)?;
+    let source_mtime_ns = info
+        .mtime()
+        .checked_mul(1_000_000_000)
+        .and_then(|value| value.checked_add(info.mtime_nsec()))
+        .ok_or(SourceStateError::Failed)?;
+    let source_size = i64::try_from(info.len()).map_err(|_| SourceStateError::Failed)?;
+    Ok(SourceFreshness {
+        source_mtime_ns,
+        source_size,
+        source_change_counter,
+    })
+}
+
+fn source_state_from_snapshot(
+    conn: &Connection,
+    freshness: SourceFreshness,
+) -> Result<SourceState, SourceStateError> {
+    #[cfg(test)]
+    FULL_SOURCE_STATE_SCANS.with(|count| count.set(count.get() + 1));
+    let (source_rows, source_max_rowid): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM messages",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| SourceStateError::Failed)?;
+    Ok(SourceState {
+        source_mtime_ns: freshness.source_mtime_ns,
+        source_size: freshness.source_size,
+        source_rows,
+        source_max_rowid,
+        source_change_counter: freshness.source_change_counter,
+    })
+}
+
+#[allow(dead_code)]
 fn source_state(
     source_path: &Path,
     conn: Option<&Connection>,
 ) -> Result<SourceState, SourceStateError> {
-    let info = fs::metadata(source_path).map_err(|_| SourceStateError::Failed)?;
+    let freshness = read_source_freshness(source_path)?;
     let owned;
     let connection = match conn {
         Some(connection) => connection,
@@ -669,30 +747,27 @@ fn source_state(
             &owned
         }
     };
-    let (source_rows, source_max_rowid): (i64, i64) = connection
-        .query_row(
-            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM messages",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|_| SourceStateError::Failed)?;
-    let source_change_counter = read_change_counter(source_path)?;
-    let source_mtime_ns = info
-        .mtime()
-        .checked_mul(1_000_000_000)
-        .and_then(|value| value.checked_add(info.mtime_nsec()))
-        .ok_or(SourceStateError::Failed)?;
-    let source_size = i64::try_from(info.len()).map_err(|_| SourceStateError::Failed)?;
-    Ok(SourceState {
-        source_mtime_ns,
-        source_size,
-        source_rows,
-        source_max_rowid,
-        source_change_counter,
-    })
+    source_state_from_snapshot(connection, freshness)
 }
 
-fn stored_source_meta(conn: &Connection) -> Result<HashMap<String, i64>, String> {
+fn stored_freshness_meta(conn: &Connection) -> Result<HashMap<String, i64>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT key, value FROM fts_meta WHERE key IN \
+             ('source_mtime_ns', 'source_size', 'source_change_counter')",
+        )
+        .map_err(|_| STALE_INDEX.to_string())?;
+    let mut rows = stmt.query([]).map_err(|_| STALE_INDEX.to_string())?;
+    let mut stored = HashMap::new();
+    while let Some(row) = rows.next().map_err(|_| STALE_INDEX.to_string())? {
+        let key: String = row.get(0).map_err(|_| STALE_INDEX.to_string())?;
+        let value: i64 = row.get(1).map_err(|_| STALE_INDEX.to_string())?;
+        stored.insert(key, value);
+    }
+    Ok(stored)
+}
+
+fn stored_legacy_source_meta(conn: &Connection) -> Result<HashMap<String, i64>, String> {
     let mut stmt = conn
         .prepare("SELECT key, value FROM fts_meta WHERE key LIKE 'source_%'")
         .map_err(|_| STALE_INDEX.to_string())?;
@@ -706,13 +781,52 @@ fn stored_source_meta(conn: &Connection) -> Result<HashMap<String, i64>, String>
     Ok(stored)
 }
 
+fn current_journal_head(source: &Connection) -> Result<(i64, i64), String> {
+    if !source_journal_valid(source) {
+        return Err(STALE_INDEX.to_string());
+    }
+    match read_latest_journal_cursor(source).map_err(|_| STALE_INDEX.to_string())? {
+        Some((seq, Some(nonce))) => Ok((seq, nonce)),
+        None => Ok((0, 0)),
+        Some((_, None)) => Err(STALE_INDEX.to_string()),
+    }
+}
+
 fn assert_source_fresh(
     path: &Path,
     source_path: &Path,
     protected: &[PathBuf],
 ) -> Result<(), String> {
     let conn = connect_read(path, protected).map_err(|_| STALE_INDEX.to_string())?;
-    let stored = stored_source_meta(&conn).map_err(|_| STALE_INDEX.to_string())?;
+    let cursor = read_cursor(&conn).map_err(|_| STALE_INDEX.to_string())?;
+    if let Some((cursor_seq, cursor_nonce)) = cursor {
+        let stored = stored_freshness_meta(&conn).map_err(|_| STALE_INDEX.to_string())?;
+        let current = match read_source_freshness(source_path) {
+            Ok(freshness) => freshness,
+            Err(SourceStateError::HeaderUnavailable) => {
+                return Err(HEADER_UNAVAILABLE.to_string());
+            }
+            Err(SourceStateError::Failed) => return Err(STALE_INDEX.to_string()),
+        };
+        if stored != current.as_meta() {
+            return Err(STALE_INDEX.to_string());
+        }
+        let source = open_source(source_path).map_err(|_| STALE_INDEX.to_string())?;
+        source
+            .execute_batch("PRAGMA query_only=ON; BEGIN")
+            .map_err(|_| STALE_INDEX.to_string())?;
+        let freshness_result = (|| -> Result<(), String> {
+            let (head_seq, head_nonce) = current_journal_head(&source)?;
+            if head_seq != cursor_seq || head_nonce != cursor_nonce {
+                return Err(STALE_INDEX.to_string());
+            }
+            Ok(())
+        })();
+        let _ = source.execute_batch("ROLLBACK");
+        return freshness_result;
+    }
+
+    let stored = stored_legacy_source_meta(&conn).map_err(|_| STALE_INDEX.to_string())?;
     let current = match source_state(source_path, None) {
         Ok(state) => state,
         Err(SourceStateError::HeaderUnavailable) => {
@@ -726,16 +840,68 @@ fn assert_source_fresh(
     Ok(())
 }
 
+fn write_meta_i64(conn: &Connection, key: &str, value: i64) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO fts_meta (key, value) VALUES (?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(|_| SYNC_FAILED.to_string())?;
+    Ok(())
+}
+
+fn read_meta_i64(conn: &Connection, key: &str) -> Result<Option<i64>, String> {
+    conn.query_row(
+        "SELECT value FROM fts_meta WHERE key = ?",
+        params![key],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|_| SYNC_FAILED.to_string())
+}
+
+fn delete_meta_key(conn: &Connection, key: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM fts_meta WHERE key = ?", params![key])
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    Ok(())
+}
+
 fn store_source_state(conn: &Connection, state: &SourceState) -> Result<(), String> {
     for (key, value) in state.as_meta() {
-        conn.execute(
-            "INSERT INTO fts_meta (key, value) VALUES (?, ?) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )
-        .map_err(|_| SYNC_FAILED.to_string())?;
+        write_meta_i64(conn, &key, value)?;
     }
     Ok(())
+}
+
+fn store_freshness(conn: &Connection, freshness: &SourceFreshness) -> Result<(), String> {
+    for (key, value) in freshness.as_meta() {
+        write_meta_i64(conn, &key, value)?;
+    }
+    Ok(())
+}
+
+fn read_cursor(conn: &Connection) -> Result<Option<(i64, i64)>, String> {
+    let Some(seq) = read_meta_i64(conn, CURSOR_SEQ_KEY)? else {
+        return Ok(None);
+    };
+    let Some(nonce) = read_meta_i64(conn, CURSOR_NONCE_KEY)? else {
+        return Ok(None);
+    };
+    Ok(Some((seq, nonce)))
+}
+
+fn store_cursor(conn: &Connection, seq: i64, nonce: i64) -> Result<(), String> {
+    write_meta_i64(conn, CURSOR_SEQ_KEY, seq)?;
+    write_meta_i64(conn, CURSOR_NONCE_KEY, nonce)
+}
+
+fn clear_cursor(conn: &Connection) -> Result<(), String> {
+    delete_meta_key(conn, CURSOR_SEQ_KEY)?;
+    delete_meta_key(conn, CURSOR_NONCE_KEY)
+}
+
+fn store_document_count(conn: &Connection, count: i64) -> Result<(), String> {
+    write_meta_i64(conn, DOCUMENT_COUNT_KEY, count)
 }
 
 fn sql_text(value: ValueRef<'_>) -> Option<String> {
@@ -839,6 +1005,32 @@ fn sender_name(
         }
     }
     sender.to_string()
+}
+
+fn sender_name_incremental(
+    sender: &str,
+    chat_jid: &str,
+    is_from_me: bool,
+    chat_lookup: &mut rusqlite::Statement<'_>,
+) -> Result<String, String> {
+    if is_from_me {
+        return Ok("Me".to_string());
+    }
+    if let Some(target) = sender_lookup_jid(sender, chat_jid) {
+        let mut rows = chat_lookup
+            .query(params![target])
+            .map_err(|_| SYNC_FAILED.to_string())?;
+        if let Some(row) = rows.next().map_err(|_| SYNC_FAILED.to_string())? {
+            let name_ref = row.get_ref(0).map_err(|_| SYNC_FAILED.to_string())?;
+            if sql_truthy(name_ref) {
+                let name = python_str(name_ref);
+                if !name.is_empty() {
+                    return Ok(name);
+                }
+            }
+        }
+    }
+    Ok(sender.to_string())
 }
 
 fn load_chat_names(source: &Connection) -> Result<HashMap<String, String>, String> {
@@ -1155,6 +1347,483 @@ fn reconcile_derived(
     Ok(indexed)
 }
 
+const EXPECTED_JOURNAL_TRIGGERS: [(&str, &str, &str); 7] = [
+    (
+        "mcp_msg_ai",
+        "messages",
+        r#"CREATE TRIGGER IF NOT EXISTS mcp_msg_ai AFTER INSERT ON messages
+BEGIN
+    INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (NEW.chat_jid, NEW.id);
+END"#,
+    ),
+    (
+        "mcp_msg_au",
+        "messages",
+        r#"CREATE TRIGGER IF NOT EXISTS mcp_msg_au AFTER UPDATE ON messages
+BEGIN
+    INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (OLD.chat_jid, OLD.id);
+    INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (NEW.chat_jid, NEW.id);
+END"#,
+    ),
+    (
+        "mcp_msg_ad",
+        "messages",
+        r#"CREATE TRIGGER IF NOT EXISTS mcp_msg_ad AFTER DELETE ON messages
+BEGIN
+    INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (OLD.chat_jid, OLD.id);
+END"#,
+    ),
+    (
+        "mcp_chat_ai",
+        "chats",
+        r#"CREATE TRIGGER IF NOT EXISTS mcp_chat_ai AFTER INSERT ON chats
+BEGIN
+    INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (NULL, NULL);
+END"#,
+    ),
+    (
+        "mcp_chat_au",
+        "chats",
+        r#"CREATE TRIGGER IF NOT EXISTS mcp_chat_au AFTER UPDATE ON chats
+WHEN OLD.name IS NOT NEW.name OR OLD.jid IS NOT NEW.jid
+BEGIN
+    INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (NULL, NULL);
+END"#,
+    ),
+    (
+        "mcp_chat_ad",
+        "chats",
+        r#"CREATE TRIGGER IF NOT EXISTS mcp_chat_ad AFTER DELETE ON chats
+BEGIN
+    INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (NULL, NULL);
+END"#,
+    ),
+    (
+        "mcp_trim_ai",
+        "mcp_changes_v1",
+        r#"CREATE TRIGGER IF NOT EXISTS mcp_trim_ai AFTER INSERT ON mcp_changes_v1
+WHEN NEW.seq % 256 = 0
+BEGIN
+    DELETE FROM mcp_changes_v1 WHERE seq <= NEW.seq - 4096;
+END"#,
+    ),
+];
+
+fn normalize_journal_sql(statement: &str) -> String {
+    let upper = statement.to_uppercase();
+    let replaced = upper.replace("IF NOT EXISTS", " ");
+    replaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn source_journal_valid(source: &Connection) -> bool {
+    let Ok(columns) = schema_columns(source, "mcp_changes_v1") else {
+        return false;
+    };
+    if columns
+        != vec![
+            "seq".to_string(),
+            "chat_jid".to_string(),
+            "message_id".to_string(),
+            "nonce".to_string(),
+        ]
+    {
+        return false;
+    }
+    let mut stmt = match source.prepare(
+        "SELECT name, tbl_name, COALESCE(sql, '') FROM sqlite_master \
+         WHERE type = 'trigger'",
+    ) {
+        Ok(stmt) => stmt,
+        Err(_) => return false,
+    };
+    let mut rows = match stmt.query([]) {
+        Ok(rows) => rows,
+        Err(_) => return false,
+    };
+    let mut triggers: HashMap<String, (String, String)> = HashMap::new();
+    loop {
+        match rows.next() {
+            Ok(Some(row)) => {
+                let name: String = match row.get(0) {
+                    Ok(value) => value,
+                    Err(_) => return false,
+                };
+                let table: String = match row.get(1) {
+                    Ok(value) => value,
+                    Err(_) => return false,
+                };
+                let sql: String = match row.get(2) {
+                    Ok(value) => value,
+                    Err(_) => return false,
+                };
+                triggers.insert(name, (table, sql));
+            }
+            Ok(None) => break,
+            Err(_) => return false,
+        }
+    }
+    for (name, table, definition) in EXPECTED_JOURNAL_TRIGGERS {
+        let Some((actual_table, sql)) = triggers.get(name) else {
+            return false;
+        };
+        if actual_table != table || normalize_journal_sql(sql) != normalize_journal_sql(definition)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_latest_journal_cursor(source: &Connection) -> Result<Option<(i64, Option<i64>)>, String> {
+    source
+        .query_row(
+            "SELECT seq, nonce FROM mcp_changes_v1 ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| SYNC_FAILED.to_string())
+}
+
+fn try_incremental(
+    source: &Connection,
+    derived: &Connection,
+    freshness: &SourceFreshness,
+) -> Result<Option<usize>, String> {
+    let stored_cursor = match read_cursor(derived) {
+        Ok(value) => value,
+        Err(_) => return Ok(None),
+    };
+    let Some((stored_seq, stored_nonce)) = stored_cursor else {
+        return Ok(None);
+    };
+    let document_count = match read_meta_i64(derived, DOCUMENT_COUNT_KEY) {
+        Ok(Some(value)) if value >= 0 => value,
+        _ => return Ok(None),
+    };
+    let stored_freshness = match stored_freshness_meta(derived) {
+        Ok(value) => value,
+        Err(_) => return Ok(None),
+    };
+    if stored_seq < 0 {
+        return Ok(None);
+    }
+
+    let latest = match read_latest_journal_cursor(source) {
+        Ok(value) => value,
+        Err(_) => return Ok(None),
+    };
+    let (source_seq, source_nonce, source_has_row) = match latest {
+        Some((seq, Some(nonce))) => (seq, nonce, true),
+        Some((_, None)) => return Ok(None),
+        None => (0, 0, false),
+    };
+    if source_seq < 0 || source_seq < stored_seq {
+        return Ok(None);
+    }
+    if stored_seq == 0 && (source_seq > 0 || source_has_row) {
+        return Ok(None);
+    }
+    if stored_seq > 0 {
+        let cursor_nonce = match source
+            .query_row(
+                "SELECT nonce FROM mcp_changes_v1 WHERE seq = ?",
+                params![stored_seq],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()
+            .map_err(|_| SYNC_FAILED.to_string())
+        {
+            Ok(value) => value,
+            Err(_) => return Ok(None),
+        };
+        match cursor_nonce {
+            Some(Some(nonce)) if nonce == stored_nonce => {}
+            _ => return Ok(None),
+        }
+    } else if stored_nonce != 0 {
+        return Ok(None);
+    }
+
+    if source_seq == stored_seq {
+        if source_has_row && source_nonce != stored_nonce {
+            return Ok(None);
+        }
+        if stored_freshness != freshness.as_meta() {
+            return Ok(None);
+        }
+        next_generation(derived)?;
+        store_freshness(derived, freshness)?;
+        store_cursor(derived, source_seq, source_nonce)?;
+        store_document_count(derived, document_count)?;
+        return Ok(Some(
+            usize::try_from(document_count).map_err(|_| SYNC_FAILED.to_string())?,
+        ));
+    }
+
+    let delta_span = source_seq
+        .checked_sub(stored_seq)
+        .ok_or_else(|| SYNC_FAILED.to_string())?;
+    if delta_span <= 0 || delta_span > MAX_INCREMENTAL_DELTAS {
+        return Ok(None);
+    }
+    let mut deltas: Vec<(String, String)> = Vec::new();
+    let mut last_seq = stored_seq;
+    let mut last_nonce = 0i64;
+    {
+        let mut stmt = match source.prepare(
+            "SELECT seq, chat_jid, message_id, nonce FROM mcp_changes_v1 \
+             WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+        ) {
+            Ok(stmt) => stmt,
+            Err(_) => return Ok(None),
+        };
+        let mut rows = match stmt.query(params![stored_seq, MAX_INCREMENTAL_DELTAS + 1]) {
+            Ok(rows) => rows,
+            Err(_) => return Ok(None),
+        };
+        let mut expected_seq = stored_seq
+            .checked_add(1)
+            .ok_or_else(|| SYNC_FAILED.to_string())?;
+        loop {
+            let row = match rows.next() {
+                Ok(Some(row)) => row,
+                Ok(None) => break,
+                Err(_) => return Ok(None),
+            };
+            let seq: i64 = match row.get(0) {
+                Ok(value) => value,
+                Err(_) => return Ok(None),
+            };
+            let chat_jid: Option<String> = match row.get(1) {
+                Ok(value) => value,
+                Err(_) => return Ok(None),
+            };
+            let message_id: Option<String> = match row.get(2) {
+                Ok(value) => value,
+                Err(_) => return Ok(None),
+            };
+            let nonce: Option<i64> = match row.get(3) {
+                Ok(value) => value,
+                Err(_) => return Ok(None),
+            };
+            let (Some(chat_jid), Some(message_id), Some(nonce)) = (chat_jid, message_id, nonce)
+            else {
+                return Ok(None);
+            };
+            if seq != expected_seq {
+                return Ok(None);
+            }
+            deltas.push((chat_jid, message_id));
+            if deltas.len() as i64 > MAX_INCREMENTAL_DELTAS {
+                return Ok(None);
+            }
+            last_seq = seq;
+            last_nonce = nonce;
+            expected_seq = seq.checked_add(1).ok_or_else(|| SYNC_FAILED.to_string())?;
+        }
+    }
+    if deltas.len() as i64 != delta_span || last_seq != source_seq || last_nonce != source_nonce {
+        return Ok(None);
+    }
+
+    let mut seen = HashSet::new();
+    let mut keys = Vec::new();
+    for key in deltas {
+        if seen.insert(key.clone()) {
+            keys.push(key);
+        }
+    }
+
+    let generation = next_generation(derived)?;
+    let mut insert_fts = derived
+        .prepare("INSERT INTO messages_fts(content) VALUES (?)")
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    let mut delete_fts = derived
+        .prepare("DELETE FROM messages_fts WHERE rowid = ?")
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    let mut insert_document = derived
+        .prepare(
+            "INSERT INTO fts_documents \
+             (doc_key, message_id, chat_jid, sender_name, timestamp_key, \
+              is_from_me, media_type, chat_name, content, fts_rowid, seen) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    let mut update_document = derived
+        .prepare(
+            "UPDATE fts_documents SET sender_name = ?, timestamp_key = ?, \
+             is_from_me = ?, media_type = ?, chat_name = ?, content = ?, \
+             fts_rowid = ?, seen = ? WHERE doc_key = ?",
+        )
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    let mut delete_document = derived
+        .prepare("DELETE FROM fts_documents WHERE doc_key = ?")
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    let mut find_document = derived
+        .prepare(
+            "SELECT fts_rowid, content, sender_name, timestamp_key, \
+             is_from_me, media_type, chat_name \
+             FROM fts_documents WHERE doc_key = ?",
+        )
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    let mut source_lookup = source
+        .prepare(
+            "SELECT m.id, m.chat_jid, m.sender, m.content, m.timestamp, \
+             m.is_from_me, m.media_type, c.name \
+             FROM messages m LEFT JOIN chats c ON c.jid = m.chat_jid \
+             WHERE m.id = ? AND m.chat_jid = ?",
+        )
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    let mut chat_name_lookup = source
+        .prepare("SELECT name FROM chats WHERE jid = ?")
+        .map_err(|_| SYNC_FAILED.to_string())?;
+    let mut document_count = document_count;
+
+    for (chat_jid, message_id) in keys {
+        let source_row: Option<SourceRow> = {
+            let mut rows = source_lookup
+                .query(params![&message_id, &chat_jid])
+                .map_err(|_| SYNC_FAILED.to_string())?;
+            match rows.next().map_err(|_| SYNC_FAILED.to_string())? {
+                Some(row) => source_row_from(row)?,
+                None => None,
+            }
+        };
+        let doc_key = format!("{}\u{1f}{}", chat_jid, message_id);
+        if let Some(source_row) = source_row {
+            let timestamp_key = crate::reads::utc_key(&source_row.timestamp)
+                .ok_or_else(|| SYNC_FAILED.to_string())?;
+            let resolved_sender = sender_name_incremental(
+                &source_row.sender,
+                &source_row.chat_jid,
+                source_row.is_from_me,
+                &mut chat_name_lookup,
+            )?;
+            let is_from_me = i64::from(source_row.is_from_me);
+            let existing: Option<(i64, bool, bool)> = find_document
+                .query_row(params![&doc_key], |row| {
+                    let rowid: i64 = row.get(0)?;
+                    let content_matches = match row.get_ref(1)? {
+                        ValueRef::Text(bytes) => bytes == source_row.content.as_bytes(),
+                        _ => false,
+                    };
+                    let sender_matches = matches!(
+                        row.get_ref(2)?,
+                        ValueRef::Text(bytes) if bytes == resolved_sender.as_bytes()
+                    );
+                    let timestamp_matches = matches!(
+                        row.get_ref(3)?,
+                        ValueRef::Text(bytes) if bytes == timestamp_key.as_bytes()
+                    );
+                    let from_me_matches = matches!(
+                        row.get_ref(4)?,
+                        ValueRef::Integer(value) if value == is_from_me
+                    );
+                    let media_matches = matches!(
+                        row.get_ref(5)?,
+                        ValueRef::Text(bytes) if bytes == source_row.media_type.as_bytes()
+                    );
+                    let chat_name_matches = matches!(
+                        row.get_ref(6)?,
+                        ValueRef::Text(bytes) if bytes == source_row.chat_name.as_bytes()
+                    );
+                    let unchanged = content_matches
+                        && sender_matches
+                        && timestamp_matches
+                        && from_me_matches
+                        && media_matches
+                        && chat_name_matches;
+                    Ok((rowid, content_matches, unchanged))
+                })
+                .optional()
+                .map_err(|_| SYNC_FAILED.to_string())?;
+
+            match existing {
+                None => {
+                    insert_fts
+                        .execute(params![&source_row.content])
+                        .map_err(|_| SYNC_FAILED.to_string())?;
+                    let rowid = derived.last_insert_rowid();
+                    insert_document
+                        .execute(params![
+                            &doc_key,
+                            &source_row.message_id,
+                            &source_row.chat_jid,
+                            &resolved_sender,
+                            &timestamp_key,
+                            is_from_me,
+                            &source_row.media_type,
+                            &source_row.chat_name,
+                            &source_row.content,
+                            rowid,
+                            generation,
+                        ])
+                        .map_err(|_| SYNC_FAILED.to_string())?;
+                    document_count = document_count
+                        .checked_add(1)
+                        .ok_or_else(|| SYNC_FAILED.to_string())?;
+                }
+                Some((_, _, true)) => {}
+                Some((old_rowid, content_matches, false)) => {
+                    let rowid = if content_matches {
+                        old_rowid
+                    } else {
+                        delete_fts
+                            .execute(params![old_rowid])
+                            .map_err(|_| SYNC_FAILED.to_string())?;
+                        insert_fts
+                            .execute(params![&source_row.content])
+                            .map_err(|_| SYNC_FAILED.to_string())?;
+                        derived.last_insert_rowid()
+                    };
+                    update_document
+                        .execute(params![
+                            &resolved_sender,
+                            &timestamp_key,
+                            is_from_me,
+                            &source_row.media_type,
+                            &source_row.chat_name,
+                            &source_row.content,
+                            rowid,
+                            generation,
+                            &doc_key,
+                        ])
+                        .map_err(|_| SYNC_FAILED.to_string())?;
+                }
+            }
+        } else {
+            let old_rowid: Option<i64> = find_document
+                .query_row(params![&doc_key], |row| row.get(0))
+                .optional()
+                .map_err(|_| SYNC_FAILED.to_string())?;
+            if let Some(old_rowid) = old_rowid {
+                delete_fts
+                    .execute(params![old_rowid])
+                    .map_err(|_| SYNC_FAILED.to_string())?;
+                let removed = delete_document
+                    .execute(params![&doc_key])
+                    .map_err(|_| SYNC_FAILED.to_string())?;
+                if removed > 0 {
+                    document_count = document_count
+                        .checked_sub(i64::try_from(removed).map_err(|_| SYNC_FAILED.to_string())?)
+                        .ok_or_else(|| SYNC_FAILED.to_string())?;
+                    if document_count < 0 {
+                        return Err(SYNC_FAILED.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    store_freshness(derived, freshness)?;
+    store_cursor(derived, source_seq, source_nonce)?;
+    store_document_count(derived, document_count)?;
+    Ok(Some(
+        usize::try_from(document_count).map_err(|_| SYNC_FAILED.to_string())?,
+    ))
+}
+
 fn sync_with_config(config: &Config) -> Result<usize, String> {
     let Some(derived_path) = config.fts_path.as_deref() else {
         return Err(FTS_DISABLED.to_string());
@@ -1164,22 +1833,18 @@ fn sync_with_config(config: &Config) -> Result<usize, String> {
     }
     let protected = config.protected_paths();
     let existing_target = validate_sync_target(derived_path, &protected)?;
+    let freshness = match read_source_freshness(&config.source_path) {
+        Ok(value) => value,
+        Err(SourceStateError::HeaderUnavailable) => {
+            return Err(HEADER_UNAVAILABLE.to_string());
+        }
+        Err(SourceStateError::Failed) => return Err(SYNC_FAILED.to_string()),
+    };
 
     let source = open_source(&config.source_path).map_err(|_| SYNC_FAILED.to_string())?;
     source
         .execute_batch("PRAGMA query_only=ON; BEGIN")
         .map_err(|_| SYNC_FAILED.to_string())?;
-    let source_state = match source_state(&config.source_path, Some(&source)) {
-        Ok(state) => state,
-        Err(SourceStateError::HeaderUnavailable) => {
-            let _ = source.execute_batch("ROLLBACK");
-            return Err(HEADER_UNAVAILABLE.to_string());
-        }
-        Err(SourceStateError::Failed) => {
-            let _ = source.execute_batch("ROLLBACK");
-            return Err(SYNC_FAILED.to_string());
-        }
-    };
 
     let result = (|| -> Result<usize, String> {
         if !existing_target {
@@ -1192,7 +1857,39 @@ fn sync_with_config(config: &Config) -> Result<usize, String> {
         derived
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(|_| SYNC_FAILED.to_string())?;
-        let outcome = reconcile_derived(&source, &derived, &source_state);
+        let outcome = (|| -> Result<usize, String> {
+            let journal_valid = source_journal_valid(&source);
+            let incremental = if journal_valid {
+                try_incremental(&source, &derived, &freshness)?
+            } else {
+                None
+            };
+            if let Some(count) = incremental {
+                return Ok(count);
+            }
+            let state = match source_state_from_snapshot(&source, freshness.clone()) {
+                Ok(state) => state,
+                Err(SourceStateError::HeaderUnavailable) => {
+                    return Err(HEADER_UNAVAILABLE.to_string());
+                }
+                Err(SourceStateError::Failed) => return Err(SYNC_FAILED.to_string()),
+            };
+            let indexed = reconcile_derived(&source, &derived, &state)?;
+            store_document_count(
+                &derived,
+                i64::try_from(indexed).map_err(|_| SYNC_FAILED.to_string())?,
+            )?;
+            if journal_valid {
+                match read_latest_journal_cursor(&source)? {
+                    Some((seq, Some(nonce))) => store_cursor(&derived, seq, nonce)?,
+                    None => store_cursor(&derived, 0, 0)?,
+                    Some((_, None)) => return Err(SYNC_FAILED.to_string()),
+                }
+            } else {
+                clear_cursor(&derived)?;
+            }
+            Ok(indexed)
+        })();
         match outcome {
             Ok(indexed) => {
                 derived
@@ -1655,6 +2352,43 @@ mod tests {
     );
     "#;
 
+    const TEST_JOURNAL_SCHEMA: &str = r#"
+    CREATE TABLE mcp_changes_v1 (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_jid TEXT,
+        message_id TEXT,
+        nonce INTEGER NOT NULL DEFAULT(random())
+    );
+    CREATE TRIGGER mcp_msg_ai AFTER INSERT ON messages BEGIN
+        INSERT INTO mcp_changes_v1(chat_jid, message_id)
+        VALUES (NEW.chat_jid, NEW.id);
+    END;
+    CREATE TRIGGER mcp_msg_au AFTER UPDATE ON messages BEGIN
+        INSERT INTO mcp_changes_v1(chat_jid, message_id)
+        VALUES (OLD.chat_jid, OLD.id);
+        INSERT INTO mcp_changes_v1(chat_jid, message_id)
+        VALUES (NEW.chat_jid, NEW.id);
+    END;
+    CREATE TRIGGER mcp_msg_ad AFTER DELETE ON messages BEGIN
+        INSERT INTO mcp_changes_v1(chat_jid, message_id)
+        VALUES (OLD.chat_jid, OLD.id);
+    END;
+    CREATE TRIGGER mcp_chat_ai AFTER INSERT ON chats BEGIN
+        INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (NULL, NULL);
+    END;
+    CREATE TRIGGER mcp_chat_au AFTER UPDATE ON chats
+    WHEN OLD.name IS NOT NEW.name OR OLD.jid IS NOT NEW.jid BEGIN
+        INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (NULL, NULL);
+    END;
+    CREATE TRIGGER mcp_chat_ad AFTER DELETE ON chats BEGIN
+        INSERT INTO mcp_changes_v1(chat_jid, message_id) VALUES (NULL, NULL);
+    END;
+    CREATE TRIGGER mcp_trim_ai AFTER INSERT ON mcp_changes_v1
+    WHEN NEW.seq % 256 = 0 BEGIN
+        DELETE FROM mcp_changes_v1 WHERE seq <= NEW.seq - 4096;
+    END;
+    "#;
+
     struct Store {
         _tmp: TempDir,
         data_dir: PathBuf,
@@ -1694,6 +2428,12 @@ mod tests {
 
         fn connection(&self) -> Connection {
             Connection::open(&self.db_path).unwrap()
+        }
+
+        fn install_journal(&self) {
+            self.connection()
+                .execute_batch(TEST_JOURNAL_SCHEMA)
+                .unwrap();
         }
 
         fn chat(&self, jid: &str, name: &str, last_message_time: &str) {
@@ -2789,6 +3529,787 @@ mod tests {
             default_search(&config, "changed")
                 .unwrap()
                 .contains("changed alpha")
+        );
+    }
+
+    fn second_config(store: &Store, name: &str) -> Config {
+        Config {
+            fts_path: Some(store.fts_path.parent().unwrap().join(name)),
+            source_path: store.db_path.clone(),
+            session_path: store.session_path.clone(),
+        }
+    }
+
+    fn index_snapshot(
+        config: &Config,
+    ) -> (
+        Vec<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+            String,
+        )>,
+        Vec<String>,
+        i64,
+    ) {
+        let conn = Connection::open(config.fts_path.as_ref().unwrap()).unwrap();
+        let docs = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT doc_key, message_id, chat_jid, sender_name, timestamp_key, \
+                     is_from_me, media_type, chat_name, content \
+                     FROM fts_documents ORDER BY doc_key",
+                )
+                .unwrap();
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        };
+        let fts = {
+            let mut stmt = conn
+                .prepare("SELECT content FROM messages_fts ORDER BY content, rowid")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let count = conn
+            .query_row("SELECT COUNT(*) FROM fts_documents", [], |row| row.get(0))
+            .unwrap();
+        (docs, fts, count)
+    }
+
+    fn meta_value(config: &Config, key: &str) -> Option<i64> {
+        Connection::open(config.fts_path.as_ref().unwrap())
+            .unwrap()
+            .query_row(
+                "SELECT value FROM fts_meta WHERE key = ?",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    #[test]
+    fn full_sync_stores_cursor_for_empty_journal_then_advances_incrementally() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:06");
+        store.message(
+            "m1",
+            "100@g.us",
+            "200",
+            "alpha beta",
+            "2025-01-02 03:04:05",
+            1,
+            None,
+        );
+        store.install_journal();
+        let config = store.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert_eq!(meta_value(&config, "change_cursor_seq"), Some(0));
+        assert_eq!(meta_value(&config, "change_cursor_nonce"), Some(0));
+        assert_eq!(meta_value(&config, "document_count"), Some(1));
+
+        store.update("m1", "100@g.us", "first change");
+        reset_full_source_state_scans();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(
+            full_source_state_scans() > 0,
+            "zero cursor first delta must force full reconciliation"
+        );
+        let cursor_seq = meta_value(&config, "change_cursor_seq").unwrap();
+        assert!(cursor_seq > 0, "first delta did not establish cursor");
+        assert!(meta_value(&config, "change_cursor_nonce").is_some());
+
+        store.update("m1", "100@g.us", "changed alpha");
+        reset_full_source_state_scans();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert_eq!(
+            full_source_state_scans(),
+            0,
+            "incremental sync scanned the full source state"
+        );
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > cursor_seq);
+        let cursor_seq = meta_value(&config, "change_cursor_seq").unwrap();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert_eq!(
+            full_source_state_scans(),
+            0,
+            "untouched incremental sync scanned the full source state"
+        );
+        assert_eq!(meta_value(&config, "change_cursor_seq"), Some(cursor_seq));
+        assert!(
+            default_search(&config, "changed")
+                .unwrap()
+                .contains("changed alpha")
+        );
+        assert!(
+            !default_search(&config, "beta")
+                .unwrap()
+                .contains("alpha beta")
+        );
+        assert_eq!(meta_value(&config, "document_count"), Some(1));
+    }
+
+    #[test]
+    fn incremental_delta_path_matches_full_reconciliation() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:10");
+        store.chat("200@s.whatsapp.net", "Alice", "2025-01-02 03:04:10");
+        store.message(
+            "m0",
+            "100@g.us",
+            "200@s.whatsapp.net",
+            "seed alpha",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        store.message(
+            "to-delete",
+            "100@g.us",
+            "200@s.whatsapp.net",
+            "to delete",
+            "2025-01-02 03:04:06",
+            0,
+            None,
+        );
+        store.install_journal();
+        let config = store.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 2);
+        assert_eq!(meta_value(&config, "change_cursor_seq"), Some(0));
+        store.update("m0", "100@g.us", "warm cursor");
+        assert_eq!(sync_with_config(&config).unwrap(), 2);
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > 0);
+
+        store.update("m0", "100@g.us", "edited once");
+        store.update("m0", "100@g.us", "edited needle one");
+        store.message(
+            "m1",
+            "100@g.us",
+            "200@s.whatsapp.net",
+            "insert needle two",
+            "2025-01-02 03:04:07",
+            0,
+            Some("image"),
+        );
+        store.message(
+            "m2",
+            "100@g.us",
+            "200@s.whatsapp.net",
+            "valid to invalid",
+            "2025-01-02 03:04:08",
+            0,
+            None,
+        );
+        store
+            .connection()
+            .execute(
+                "UPDATE messages SET timestamp = 'not-a-date' WHERE id = 'm2' AND chat_jid = '100@g.us'",
+                [],
+            )
+            .unwrap();
+        store.delete("to-delete", "100@g.us");
+        {
+            let conn = store.connection();
+            conn.execute(
+                "INSERT INTO messages \
+                 (id, chat_jid, sender, content, timestamp, is_from_me, media_type) \
+                 VALUES ('m4', '100@g.us', '200@s.whatsapp.net', 'invalid to valid needle', \
+                         'not-a-date', 0, NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE messages SET timestamp = '2025-01-02 03:04:09' \
+                 WHERE id = 'm4' AND chat_jid = '100@g.us'",
+                [],
+            )
+            .unwrap();
+        }
+
+        reset_full_source_state_scans();
+        assert_eq!(sync_with_config(&config).unwrap(), 3);
+        assert_eq!(
+            full_source_state_scans(),
+            0,
+            "established nonzero journal should take delta path"
+        );
+        assert_eq!(meta_value(&config, "document_count"), Some(3));
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > 0);
+        let (docs, fts, count) = index_snapshot(&config);
+        assert_eq!(count, 3);
+        let m1 = docs
+            .iter()
+            .find(|doc| doc.0 == "100@g.us\u{1f}m1")
+            .expect("inserted message missing");
+        assert_eq!(m1.3, "Alice");
+        assert_eq!(m1.6, "image");
+        assert_eq!(m1.7, "Fixture chat");
+        assert!(!docs.iter().any(|doc| doc.0.contains("m2")));
+        assert!(!docs.iter().any(|doc| doc.0.contains("to-delete")));
+        assert!(
+            default_search(&config, "needle")
+                .unwrap()
+                .contains("invalid to valid needle")
+        );
+        assert_eq!(fts.len(), 3);
+
+        // A fresh index starts with an empty journal at seq 0, so forcing full
+        // reconciliation here exercises the complete legacy/full path.
+        let full_config = second_config(&store, "full-index.db");
+        Connection::open(&store.db_path)
+            .unwrap()
+            .execute("UPDATE mcp_changes_v1 SET nonce = nonce", [])
+            .unwrap();
+        assert_eq!(sync_with_config(&full_config).unwrap(), 3);
+        assert_eq!(index_snapshot(&full_config), index_snapshot(&config));
+
+        let before = index_snapshot(&config);
+        assert_eq!(sync_with_config(&config).unwrap(), 3);
+        assert_eq!(index_snapshot(&config), before);
+    }
+
+    #[test]
+    fn legacy_journalless_source_falls_back_without_cursor() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:06");
+        store.message(
+            "m1",
+            "100@g.us",
+            "200",
+            "legacy alpha",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        let config = store.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert_eq!(meta_value(&config, "change_cursor_seq"), None);
+        store.update("m1", "100@g.us", "legacy changed");
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(
+            default_search(&config, "changed")
+                .unwrap()
+                .contains("legacy changed")
+        );
+    }
+
+    #[test]
+    fn journal_global_invalidation_and_missing_trigger_fall_back_safely() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:06");
+        store.message(
+            "m1",
+            "100@g.us",
+            "200",
+            "alpha beta",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        store.install_journal();
+        let config = store.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        store.update("m1", "100@g.us", "warm alpha");
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > 0);
+
+        store
+            .connection()
+            .execute(
+                "UPDATE chats SET name = 'Renamed chat' WHERE jid = '100@g.us'",
+                [],
+            )
+            .unwrap();
+        reset_full_source_state_scans();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(
+            full_source_state_scans() > 0,
+            "global invalidation must force full reconciliation"
+        );
+        let (docs, _, _) = index_snapshot(&config);
+        assert_eq!(docs[0].7, "Renamed chat");
+
+        store
+            .connection()
+            .execute("DROP TRIGGER mcp_msg_ai", [])
+            .unwrap();
+        store.update("m1", "100@g.us", "untracked edit");
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert_eq!(meta_value(&config, "change_cursor_seq"), None);
+        assert_eq!(meta_value(&config, "change_cursor_nonce"), None);
+        assert!(
+            default_search(&config, "untracked")
+                .unwrap()
+                .contains("untracked edit")
+        );
+    }
+
+    #[test]
+    fn journal_gap_and_nonce_mismatch_fall_back_to_full_reconcile() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:20");
+        store.message(
+            "m0",
+            "100@g.us",
+            "200",
+            "base",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        store.install_journal();
+        let config = store.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        store.update("m0", "100@g.us", "warm cursor");
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > 0);
+        store.message(
+            "m1",
+            "100@g.us",
+            "200",
+            "one",
+            "2025-01-02 03:04:06",
+            0,
+            None,
+        );
+        store.message(
+            "m2",
+            "100@g.us",
+            "200",
+            "two",
+            "2025-01-02 03:04:07",
+            0,
+            None,
+        );
+        store.message(
+            "m3",
+            "100@g.us",
+            "200",
+            "three",
+            "2025-01-02 03:04:08",
+            0,
+            None,
+        );
+        {
+            let conn = store.connection();
+            let seq_two: i64 = conn
+                .query_row(
+                    "SELECT seq FROM mcp_changes_v1 WHERE message_id = 'm2'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            conn.execute("DELETE FROM mcp_changes_v1 WHERE seq = ?", params![seq_two])
+                .unwrap();
+        }
+        reset_full_source_state_scans();
+        assert_eq!(sync_with_config(&config).unwrap(), 4);
+        assert!(
+            full_source_state_scans() > 0,
+            "journal gap must force full reconciliation"
+        );
+        assert_eq!(meta_value(&config, "document_count"), Some(4));
+        let cursor_seq = meta_value(&config, "change_cursor_seq").unwrap();
+        assert!(cursor_seq >= 3);
+
+        store.update("m0", "100@g.us", "after nonce reset");
+        {
+            let conn = store.connection();
+            conn.execute(
+                "UPDATE mcp_changes_v1 SET nonce = nonce + 1 WHERE seq = ?",
+                params![cursor_seq],
+            )
+            .unwrap();
+        }
+        assert_eq!(sync_with_config(&config).unwrap(), 4);
+        assert!(
+            default_search(&config, "after")
+                .unwrap()
+                .contains("after nonce reset")
+        );
+        assert!(default_search(&config, "three").unwrap().contains("three"));
+    }
+
+    #[test]
+    fn journal_more_than_1024_deltas_falls_back_to_full_reconcile() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:00");
+        store.message(
+            "m0",
+            "100@g.us",
+            "200",
+            "base",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        store.install_journal();
+        let config = store.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        store.update("m0", "100@g.us", "warm cursor");
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > 0);
+        {
+            let conn = store.connection();
+            conn.execute_batch("BEGIN").unwrap();
+            for i in 0..1025 {
+                conn.execute(
+                    "INSERT INTO messages \
+                     (id, chat_jid, sender, content, timestamp, is_from_me, media_type) \
+                     VALUES (?, '100@g.us', '200', ?, '2025-01-02 03:04:06', 0, NULL)",
+                    params![format!("bulk{i}"), format!("bulk content {i}")],
+                )
+                .unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+        reset_full_source_state_scans();
+        assert_eq!(sync_with_config(&config).unwrap(), 1026);
+        assert!(
+            full_source_state_scans() > 0,
+            "more than 1024 deltas must force full reconciliation"
+        );
+        assert_eq!(meta_value(&config, "document_count"), Some(1026));
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() >= 1025);
+        assert!(
+            default_search(&config, "1024")
+                .unwrap()
+                .contains("bulk content 1024")
+        );
+    }
+
+    #[test]
+    fn zero_cursor_forces_full_reconcile_on_replacement_source() {
+        let store_a = Store::new();
+        store_a.chat("100@g.us", "A chat", "2025-01-02 03:04:06");
+        store_a.message(
+            "old",
+            "100@g.us",
+            "200",
+            "old only",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        store_a.install_journal();
+        let config = store_a.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert_eq!(meta_value(&config, "change_cursor_seq"), Some(0));
+
+        let store_b = Store::new();
+        store_b.chat("100@g.us", "B chat", "2025-01-02 03:04:06");
+        store_b.message(
+            "kept",
+            "100@g.us",
+            "200",
+            "replacement kept",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        store_b.install_journal();
+        store_b.message(
+            "delta",
+            "100@g.us",
+            "200",
+            "replacement delta",
+            "2025-01-02 03:04:07",
+            0,
+            None,
+        );
+        fs::copy(&store_b.db_path, &store_a.db_path).unwrap();
+
+        reset_full_source_state_scans();
+        assert_eq!(sync_with_config(&config).unwrap(), 2);
+        assert!(
+            full_source_state_scans() > 0,
+            "zero cursor replacement must force full reconciliation"
+        );
+        let (docs, _, count) = index_snapshot(&config);
+        assert_eq!(count, 2);
+        let kept = docs
+            .iter()
+            .find(|doc| doc.0 == "100@g.us\u{1f}kept")
+            .expect("replacement baseline message missing");
+        assert_eq!(kept.7, "B chat");
+        assert!(docs.iter().any(|doc| doc.0 == "100@g.us\u{1f}delta"));
+        assert!(!docs.iter().any(|doc| doc.0 == "100@g.us\u{1f}old"));
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > 0);
+    }
+
+    #[test]
+    fn canonical_trigger_validation_rejects_lookalike_trigger() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:06");
+        store.message(
+            "m1",
+            "100@g.us",
+            "200",
+            "base alpha",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        store.install_journal();
+        let config = store.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        store.update("m1", "100@g.us", "warm alpha");
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > 0);
+
+        store
+            .connection()
+            .execute_batch(
+                "DROP TRIGGER mcp_msg_ai; \
+                 CREATE TRIGGER mcp_msg_ai AFTER INSERT ON messages BEGIN \
+                     INSERT INTO mcp_changes_v1(chat_jid, message_id) \
+                     VALUES ('wrong', NEW.id); \
+                 END;",
+            )
+            .unwrap();
+        store.message(
+            "m2",
+            "100@g.us",
+            "200",
+            "canonical new message",
+            "2025-01-02 03:04:07",
+            0,
+            None,
+        );
+        assert_eq!(sync_with_config(&config).unwrap(), 2);
+        assert_eq!(meta_value(&config, "change_cursor_seq"), None);
+        assert_eq!(meta_value(&config, "change_cursor_nonce"), None);
+        assert!(
+            default_search(&config, "canonical")
+                .unwrap()
+                .contains("canonical new message")
+        );
+    }
+
+    #[test]
+    fn legacy_search_guard_retains_row_and_max_validation() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:06");
+        store.message(
+            "m1",
+            "100@g.us",
+            "200",
+            "legacy searchable",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        let config = store.config();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        {
+            let derived = Connection::open(&store.fts_path).unwrap();
+            derived
+                .execute(
+                    "UPDATE fts_meta SET value = value + 1 WHERE key = 'source_rows'",
+                    [],
+                )
+                .unwrap();
+        }
+        let error =
+            run_search(&config, "legacy", None, None, None, 20, 0, 12_000, false).unwrap_err();
+        assert!(error.contains("stale; run sync"), "{error}");
+        {
+            let derived = Connection::open(&store.fts_path).unwrap();
+            derived
+                .execute(
+                    "UPDATE fts_meta SET value = value - 1 WHERE key = 'source_rows'",
+                    [],
+                )
+                .unwrap();
+            derived
+                .execute(
+                    "UPDATE fts_meta SET value = value + 1 WHERE key = 'source_max_rowid'",
+                    [],
+                )
+                .unwrap();
+        }
+        let error =
+            run_search(&config, "legacy", None, None, None, 20, 0, 12_000, false).unwrap_err();
+        assert!(error.contains("stale; run sync"), "{error}");
+    }
+
+    #[test]
+    fn journal_search_detects_wal_only_changes_with_same_main_file() {
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:06");
+        store.message(
+            "m0",
+            "100@g.us",
+            "200",
+            "base alpha",
+            "2025-01-02 03:04:05",
+            0,
+            None,
+        );
+        store.install_journal();
+        let config = store.config();
+        let writer = store.connection();
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert_eq!(meta_value(&config, "change_cursor_seq"), Some(0));
+
+        writer
+            .execute(
+                "UPDATE messages SET content = 'warm alpha' \
+                 WHERE id = 'm0' AND chat_jid = '100@g.us'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(meta_value(&config, "change_cursor_seq").unwrap() > 0);
+
+        let before = fs::metadata(&store.db_path).unwrap();
+        let before_modified = before.modified().unwrap();
+        let before_counter = read_change_counter(&store.db_path).unwrap();
+        writer
+            .execute(
+                "UPDATE messages SET content = 'wal changed beta' \
+                 WHERE id = 'm0' AND chat_jid = '100@g.us'",
+                [],
+            )
+            .unwrap();
+        let after = fs::metadata(&store.db_path).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before_modified, after.modified().unwrap());
+        assert_eq!(before_counter, read_change_counter(&store.db_path).unwrap());
+
+        let error = run_search(
+            &config,
+            "wal changed",
+            None,
+            None,
+            None,
+            20,
+            0,
+            12_000,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("stale; run sync"), "{error}");
+        assert_eq!(sync_with_config(&config).unwrap(), 1);
+        assert!(
+            default_search(&config, "wal changed")
+                .unwrap()
+                .contains("wal changed beta")
+        );
+        drop(writer);
+    }
+
+    #[test]
+    fn synthetic_10k_benchmark_full_incremental_and_unchanged() {
+        use std::time::Instant;
+        const ROWS: usize = 10_000;
+        let store = Store::new();
+        store.chat("100@g.us", "Fixture chat", "2025-01-02 03:04:06");
+        store.install_journal();
+        {
+            let conn = store.connection();
+            conn.execute_batch("BEGIN").unwrap();
+            let mut insert = conn
+                .prepare(
+                    "INSERT INTO messages \
+                     (id, chat_jid, sender, content, timestamp, is_from_me, media_type) \
+                     VALUES (?, '100@g.us', '200', ?, '2025-01-02 03:04:05', 0, NULL)",
+                )
+                .unwrap();
+            for i in 0..ROWS {
+                insert
+                    .execute(params![
+                        format!("message-{i}"),
+                        format!("content needle {i}")
+                    ])
+                    .unwrap();
+            }
+            drop(insert);
+            conn.execute_batch("COMMIT").unwrap();
+        }
+        let config = store.config();
+        let baseline_start = Instant::now();
+        assert_eq!(sync_with_config(&config).unwrap(), ROWS);
+        let baseline = baseline_start.elapsed();
+        let cursor_before = meta_value(&config, "change_cursor_seq").unwrap();
+        assert!(cursor_before > 0);
+
+        reset_full_source_state_scans();
+        let unchanged_start = Instant::now();
+        assert_eq!(sync_with_config(&config).unwrap(), ROWS);
+        let unchanged = unchanged_start.elapsed();
+        assert_eq!(
+            full_source_state_scans(),
+            0,
+            "unchanged sync must use delta path"
+        );
+
+        store.update("message-0", "100@g.us", "changed needle zero");
+        reset_full_source_state_scans();
+        let changed_start = Instant::now();
+        assert_eq!(sync_with_config(&config).unwrap(), ROWS);
+        let changed = changed_start.elapsed();
+        assert_eq!(
+            full_source_state_scans(),
+            0,
+            "changed sync must use delta path"
+        );
+        assert_eq!(
+            meta_value(&config, "change_cursor_seq").unwrap(),
+            cursor_before + 2
+        );
+        assert!(
+            default_search(&config, "changed")
+                .unwrap()
+                .contains("changed needle zero")
+        );
+
+        let full_config = second_config(&store, "full-bench.db");
+        reset_full_source_state_scans();
+        let full_start = Instant::now();
+        assert_eq!(sync_with_config(&full_config).unwrap(), ROWS);
+        let full = full_start.elapsed();
+        assert!(
+            full_source_state_scans() > 0,
+            "full sync must scan source state"
+        );
+        println!(
+            "fts benchmark rows={ROWS} baseline_full={baseline:?} full={full:?} \
+             incremental_changed={changed:?} incremental_unchanged={unchanged:?}"
+        );
+        assert!(
+            changed < full,
+            "changed incremental was not faster than full"
+        );
+        assert!(
+            unchanged < full,
+            "unchanged incremental was not faster than full"
         );
     }
 }

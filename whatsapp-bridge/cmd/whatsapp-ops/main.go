@@ -83,6 +83,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = runApprove(args[1:], stdout)
 	case "deny":
 		err = runDeny(args[1:], stdout)
+	case "doctor":
+		err = runDoctor(args[1:], stdout)
 	default:
 		err = errors.New("unknown command")
 	}

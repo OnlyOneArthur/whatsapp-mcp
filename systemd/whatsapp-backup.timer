@@ -1,0 +1,12 @@
+# Opt-in daily persistent timer. Do not enable automatically.
+[Unit]
+Description=Daily WhatsApp MCP messages backup
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=whatsapp-backup.service
+
+[Install]
+WantedBy=timers.target

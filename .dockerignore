@@ -40,6 +40,9 @@ whatsapp-bridge/whatsapp-client
 # Local-only standalone test trees and generated test artifacts.
 tests
 whatsapp-mcp-rs/tests
+# Local worker scratch; never send build/test state to Docker.
+.worker-scratch
+**/.worker-scratch
 # Retired Python MCP server tree.
 whatsapp-mcp-server
 whatsapp-bridge/*_test.go

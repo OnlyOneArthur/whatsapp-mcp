@@ -17,6 +17,8 @@ whatsapp-bridge/store/
 backups/
 # Local-only standalone test trees and generated Go test binaries.
 /tests/
+# Local worker scratch; never commit build/test state.
+/.worker-scratch/
 /whatsapp-bridge/**/*_test.go
 /whatsapp-bridge/*_test.go
 /whatsapp-bridge/**/*.test

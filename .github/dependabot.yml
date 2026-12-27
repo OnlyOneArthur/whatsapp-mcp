@@ -1,0 +1,52 @@
+---
+version: 2
+updates:
+  - package-ecosystem: "gomod"
+    directory: "/whatsapp-bridge"
+    schedule:
+      interval: "weekly"
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "go.mau.fi/whatsmeow"
+      whatsmeow:
+        patterns:
+          - "go.mau.fi/whatsmeow"
+
+  - package-ecosystem: "cargo"
+    directory: "/whatsapp-mcp-rs"
+    schedule:
+      interval: "weekly"
+    groups:
+      cargo-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker"
+    directory: "/whatsapp-bridge"
+    schedule:
+      interval: "weekly"
+    groups:
+      docker-bridge:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker"
+    directory: "/whatsapp-mcp-rs"
+    schedule:
+      interval: "weekly"
+    groups:
+      docker-mcp-server:
+        patterns:
+          - "*"

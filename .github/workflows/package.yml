@@ -1,0 +1,51 @@
+---
+name: Package Linux amd64
+
+"on":
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version label
+        required: false
+        default: dev
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6
+        with:
+          go-version-file: whatsapp-bridge/go.mod
+          cache-dependency-path: whatsapp-bridge/go.sum
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Build Linux amd64 package
+        env:
+          PACKAGE_VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          ./scripts/package-linux-amd64 \
+            --version "$PACKAGE_VERSION" \
+            --output "$RUNNER_TEMP/package-output"
+      - name: Upload package artifact
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: whatsapp-mcp-linux-amd64
+          path: ${{ runner.temp }}/package-output/
+          if-no-files-found: error
+          retention-days: 7

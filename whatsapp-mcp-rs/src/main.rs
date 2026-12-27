@@ -21,7 +21,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use whatsapp_mcp_server::{
-    Contracts, bridge, contracts, fts, pages, presentation, reads, tool_result, validate_input,
+    Contracts, ToolResultMode, bridge, contracts, fts, pages, presentation, reads,
+    tool_result_with_mode, validate_input,
 };
 
 pub const MAX_STDIO_LINE_BYTES: usize = 1024 * 1024;
@@ -46,6 +47,34 @@ const BRIDGE_COMPLETION_TOOLS: [&str; 13] = [
 
 fn tool_awaits_bridge_completion(name: &str) -> bool {
     BRIDGE_COMPLETION_TOOLS.contains(&name)
+}
+
+fn compact_enabled_from(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+fn compact_enabled() -> bool {
+    compact_enabled_from(std::env::var("WHATSAPP_MCP_COMPACT").ok().as_deref())
+}
+
+fn tool_is_read_only(tool: &Tool) -> bool {
+    tool.annotations
+        .as_ref()
+        .and_then(|annotations| annotations.read_only_hint)
+        == Some(true)
+}
+
+fn tool_result_mode(tool: &Tool, raw: &Value, compact_enabled: bool) -> ToolResultMode {
+    let explicit_failure = raw
+        .as_object()
+        .and_then(|object| object.get("success"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    if compact_enabled && !explicit_failure && tool_is_read_only(tool) {
+        ToolResultMode::Compact
+    } else {
+        ToolResultMode::Legacy
+    }
 }
 
 pub struct WhatsAppServer {
@@ -259,6 +288,7 @@ impl ServerHandler for WhatsAppServer {
             .output_schema
             .as_ref()
             .map(|schema| Value::Object(schema.as_ref().clone()));
+        let compact_opt_in = compact_enabled();
         let raw = if tool_awaits_bridge_completion(&name) {
             self.run_blocking_to_completion(move || dispatch_tool(&name, &arguments))
                 .await
@@ -267,10 +297,13 @@ impl ServerHandler for WhatsAppServer {
                 .await
         };
         let result = match raw {
-            Ok(value) => match tool_result(output_schema.as_ref(), value) {
-                Ok(result) => result,
-                Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
-            },
+            Ok(value) => {
+                let mode = tool_result_mode(&tool, &value, compact_opt_in);
+                match tool_result_with_mode(output_schema.as_ref(), value, mode) {
+                    Ok(result) => result,
+                    Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
+                }
+            }
             Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
         };
         Ok(result.into())
@@ -579,5 +612,57 @@ mod tests {
             response.contains("\"Invalid request\""),
             "response: {response}"
         );
+    }
+
+    #[test]
+    fn compact_flag_requires_exact_one() {
+        assert!(compact_enabled_from(Some("1")));
+        assert!(!compact_enabled_from(None));
+        assert!(!compact_enabled_from(Some("0")));
+        assert!(!compact_enabled_from(Some("true")));
+        assert!(!compact_enabled_from(Some(" 1")));
+        assert!(!compact_enabled_from(Some("1 ")));
+    }
+
+    #[test]
+    fn compact_policy_limits_to_successful_structured_read_results() {
+        let server = WhatsAppServer::load().expect("server loads contracts");
+        let read = server.get_tool("list_chats").expect("read tool exists");
+        let bridge_read = server
+            .get_tool("get_group_info")
+            .expect("bridge read exists");
+        let mutation = server.get_tool("send_message").expect("mutation exists");
+        assert!(tool_is_read_only(&read));
+        assert!(tool_is_read_only(&bridge_read));
+        assert!(!tool_is_read_only(&mutation));
+
+        assert_eq!(
+            tool_result_mode(&read, &json!([]), false),
+            ToolResultMode::Legacy
+        );
+        assert_eq!(
+            tool_result_mode(&read, &json!([]), true),
+            ToolResultMode::Compact
+        );
+        assert_eq!(
+            tool_result_mode(&mutation, &json!({"success": true}), true),
+            ToolResultMode::Legacy
+        );
+        assert_eq!(
+            tool_result_mode(&bridge_read, &json!({"success": false}), true),
+            ToolResultMode::Legacy
+        );
+        assert_eq!(
+            tool_result_mode(&bridge_read, &json!({"success": true}), true),
+            ToolResultMode::Compact
+        );
+
+        let read_only_count = server
+            .tools_for_discovery()
+            .iter()
+            .filter(|tool| tool_is_read_only(tool))
+            .count();
+        assert_eq!(read_only_count, 18);
+        assert_eq!(server.tools_for_discovery().len() - read_only_count, 8);
     }
 }

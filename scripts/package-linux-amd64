@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() {
+  printf 'package-linux-amd64: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/package-linux-amd64 [--version VERSION] [--output OUTPUT_DIR]
+
+Build a Linux amd64 release archive of the four native binaries with locked
+Go and Cargo builds matching install.sh. The archive contains:
+  whatsapp-bridge, whatsapp-ops, whatsapp-mcp-server, whatsapp-fts,
+  LICENSE, and the systemd units whatsapp-bridge.service,
+  whatsapp-backup.service, and whatsapp-backup.timer.
+
+Writes <OUTPUT_DIR>/whatsapp-mcp-<VERSION>-linux-amd64.tar.gz and SHA256SUMS.
+Existing output files are never overwritten. Defaults: VERSION=dev, OUTPUT_DIR=dist.
+EOF
+}
+
+REPO_ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+[[ -f "$REPO_ROOT/install.sh" \
+  && -d "$REPO_ROOT/whatsapp-bridge" \
+  && -d "$REPO_ROOT/whatsapp-mcp-rs" \
+  && -d "$REPO_ROOT/systemd" && ! -L "$REPO_ROOT/systemd" ]] \
+  || die "unexpected repository layout: $REPO_ROOT"
+
+VERSION="${PACKAGE_VERSION:-dev}"
+OUTPUT_DIR=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --version)
+      [[ $# -ge 2 ]] || die "--version requires a value"
+      VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      VERSION="${1#*=}"
+      shift
+      ;;
+    --output)
+      [[ $# -ge 2 ]] || die "--output requires a value"
+      OUTPUT_DIR="$2"
+      shift 2
+      ;;
+    --output=*)
+      OUTPUT_DIR="${1#*=}"
+      shift
+      ;;
+    *)
+      usage >&2
+      die "unknown argument: $1"
+      ;;
+  esac
+done
+
+[[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] \
+  || die "invalid version (allowed: letters, digits, . _ + -): $VERSION"
+(( ${#VERSION} <= 64 )) || die "version is too long: $VERSION"
+
+if [[ -z "$OUTPUT_DIR" ]]; then
+  OUTPUT_DIR="$PWD/dist"
+fi
+if [[ -e "$OUTPUT_DIR" || -L "$OUTPUT_DIR" ]]; then
+  [[ -d "$OUTPUT_DIR" && ! -L "$OUTPUT_DIR" ]] \
+    || die "output path is not a directory: $OUTPUT_DIR"
+fi
+
+[[ "$(uname -s)" == "Linux" ]] || die "Linux host required for linux-amd64 package"
+host_arch="$(uname -m)"
+[[ "$host_arch" == "x86_64" || "$host_arch" == "amd64" ]] \
+  || die "x86_64 host required for linux-amd64 package (got $host_arch)"
+
+for tool in go cargo tar gzip sha256sum od install mktemp; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
+done
+
+ARCHIVE_BASENAME="whatsapp-mcp-${VERSION}-linux-amd64"
+ARCHIVE_NAME="${ARCHIVE_BASENAME}.tar.gz"
+
+for dest in "$OUTPUT_DIR/$ARCHIVE_NAME" "$OUTPUT_DIR/SHA256SUMS"; do
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    die "refusing to overwrite existing file: $dest"
+  fi
+done
+
+TMP_BASE="${TMPDIR:-/tmp}"
+[[ -d "$TMP_BASE" && -w "$TMP_BASE" ]] \
+  || die "TMPDIR must be a writable directory: $TMP_BASE"
+
+umask 077
+WORK_DIR="$(mktemp -d "$TMP_BASE/wpkg.XXXXXX")"
+cleanup() {
+  rm -rf -- "$WORK_DIR"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+BUILD_DIR="$WORK_DIR/build"
+STAGE_ROOT="$WORK_DIR/stage"
+STAGE_DIR="$STAGE_ROOT/$ARCHIVE_BASENAME"
+RELEASE_DIR="$WORK_DIR/release"
+mkdir -p "$BUILD_DIR/tmp" "$BUILD_DIR/cargo-target" "$RELEASE_DIR"
+install -d -m 0755 "$STAGE_ROOT" "$STAGE_DIR" "$STAGE_DIR/systemd"
+
+# Explicit allowlist; reject symlinks and unrelated local systemd files.
+LICENSE_PATH="$REPO_ROOT/LICENSE"
+[[ -f "$LICENSE_PATH" && ! -L "$LICENSE_PATH" ]] \
+  || die "LICENSE must be a regular non-symlink file"
+install -m 0644 "$LICENSE_PATH" "$STAGE_DIR/LICENSE"
+for unit_name in \
+  whatsapp-bridge.service \
+  whatsapp-backup.service \
+  whatsapp-backup.timer; do
+  unit_path="$REPO_ROOT/systemd/$unit_name"
+  [[ -f "$unit_path" && ! -L "$unit_path" ]] \
+    || die "systemd/$unit_name must be a regular non-symlink file"
+  install -m 0644 "$unit_path" "$STAGE_DIR/systemd/$unit_name"
+done
+
+# Match install.sh build flags while keeping all build outputs in WORK_DIR.
+(
+  cd -- "$REPO_ROOT/whatsapp-bridge"
+  GOTMPDIR="$BUILD_DIR/tmp" GOOS=linux GOARCH=amd64 CGO_ENABLED=1 \
+    go build -mod=readonly -trimpath -ldflags="-s -w" \
+      -o "$BUILD_DIR/whatsapp-bridge" .
+  GOTMPDIR="$BUILD_DIR/tmp" GOOS=linux GOARCH=amd64 CGO_ENABLED=1 \
+    go build -mod=readonly -trimpath -ldflags="-s -w" \
+      -o "$BUILD_DIR/whatsapp-ops" ./cmd/whatsapp-ops
+)
+
+(
+  cd -- "$REPO_ROOT/whatsapp-mcp-rs"
+  TMPDIR="$BUILD_DIR/tmp" CARGO_TARGET_DIR="$BUILD_DIR/cargo-target" \
+    cargo build --locked --release --bins \
+      --target-dir "$BUILD_DIR/cargo-target"
+)
+
+install -m 0755 \
+  "$BUILD_DIR/whatsapp-bridge" \
+  "$BUILD_DIR/whatsapp-ops" \
+  "$BUILD_DIR/cargo-target/release/whatsapp-mcp-server" \
+  "$BUILD_DIR/cargo-target/release/whatsapp-fts" \
+  "$STAGE_DIR/"
+
+validate_elf_amd64() {
+  local -a b
+  read -r -a b <<< "$(od -An -v -tx1 -N20 -- "$1" | tr '\n' ' ')"
+  [[ "${#b[@]}" -ge 20 && "${b[*]:0:4}" == "7f 45 4c 46" \
+    && "${b[4]}" == "02" && "${b[5]}" == "01" \
+    && "${b[18]}" == "3e" && "${b[19]}" == "00" ]] \
+    || die "not a 64-bit little-endian x86-64 ELF file: $1"
+}
+
+for bin in whatsapp-bridge whatsapp-ops whatsapp-mcp-server whatsapp-fts; do
+  validate_elf_amd64 "$STAGE_DIR/$bin"
+done
+
+(
+  cd -- "$STAGE_ROOT"
+  tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+    -cf - "$ARCHIVE_BASENAME" | gzip -n > "$RELEASE_DIR/$ARCHIVE_NAME"
+)
+(
+  cd -- "$RELEASE_DIR"
+  sha256sum "$ARCHIVE_NAME" > SHA256SUMS
+  sha256sum -c SHA256SUMS >/dev/null
+)
+
+mkdir -p -- "$OUTPUT_DIR"
+publish_no_clobber() {
+  ( umask 022; set -o noclobber; cat -- "$1" > "$2" ) \
+    || die "refusing to overwrite or create output file: $2"
+}
+publish_no_clobber "$RELEASE_DIR/$ARCHIVE_NAME" "$OUTPUT_DIR/$ARCHIVE_NAME"
+publish_no_clobber "$RELEASE_DIR/SHA256SUMS" "$OUTPUT_DIR/SHA256SUMS"
+
+printf 'Created:\n  %s\n  %s\n' \
+  "$OUTPUT_DIR/$ARCHIVE_NAME" "$OUTPUT_DIR/SHA256SUMS"

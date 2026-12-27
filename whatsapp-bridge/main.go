@@ -115,6 +115,10 @@ func NewMessageStore(ctx context.Context) (*MessageStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialize message schema: %w", err)
 	}
+	if err := initMessageIndexes(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize message indexes: %w", err)
+	}
 	if err := initReadState(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize read state schema: %w", err)
@@ -1320,6 +1324,7 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		return 1
 	}
 	client.InitialAutoReconnect = false
+	client.AutoReconnectHook = runtimeReconnectHook(ctx, lifecycle, cancelBridge)
 	configureMediaHTTPClient(client)
 	readiness.setConnected(func() bool { return client.IsConnected() && client.IsLoggedIn() })
 

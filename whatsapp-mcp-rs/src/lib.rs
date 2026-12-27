@@ -353,8 +353,27 @@ impl std::io::Write for ResultSizeWriter {
     }
 }
 
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolResultMode {
+    Legacy,
+    Compact,
+}
+
 pub fn tool_result(output_schema: Option<&Value>, raw: Value) -> Result<CallToolResult, String> {
-    let content = legacy_content(&raw)?;
+    tool_result_with_mode(output_schema, raw, ToolResultMode::Legacy)
+}
+
+#[doc(hidden)]
+pub fn tool_result_with_mode(
+    output_schema: Option<&Value>,
+    raw: Value,
+    mode: ToolResultMode,
+) -> Result<CallToolResult, String> {
+    let content = match mode {
+        ToolResultMode::Legacy => legacy_content(&raw)?,
+        ToolResultMode::Compact => Vec::new(),
+    };
     let wraps_result = output_schema
         .and_then(|schema| schema.get("properties"))
         .and_then(Value::as_object)
@@ -782,6 +801,131 @@ mod tests {
         assert!(boundary_bytes > MAX_RESULT_BYTES - 2);
         let error = tool_result(boundary_schema.as_ref(), Value::String("x".repeat(low + 1)))
             .expect_err("one byte over 64 KiB is rejected");
+        assert_eq!(
+            error,
+            "Result exceeds 64 KiB; narrow the search or reduce context"
+        );
+    }
+
+    #[test]
+    fn compact_mode_removes_duplicate_legacy_text_and_reports_encoded_savings() {
+        let chats = contract_tool("list_chats");
+        let schema = output_schema(&chats);
+        let mut records = Vec::new();
+        for index in 0..50 {
+            records.push(json!({
+                "jid": format!("fixture-{index:03}@s.whatsapp.net"),
+                "name": format!("Synthetic Chat {index:03}"),
+                "last_message_time": format!("2025-02-{:02}T12:{:02}:00Z", index % 28 + 1, index % 60),
+                "last_message": format!("Synthetic fixture last message payload for chat {index:03} with deterministic content")
+            }));
+        }
+        let raw = Value::Array(records);
+        let legacy = tool_result_with_mode(schema.as_ref(), raw.clone(), ToolResultMode::Legacy)
+            .expect("legacy result adapts");
+        let compact = tool_result_with_mode(schema.as_ref(), raw.clone(), ToolResultMode::Compact)
+            .expect("compact result adapts");
+
+        assert_eq!(legacy.is_error, Some(false));
+        assert_eq!(compact.is_error, Some(false));
+        assert_eq!(compact.structured_content, legacy.structured_content);
+        assert_eq!(legacy.content.len(), 50);
+        assert!(compact.content.is_empty());
+
+        let legacy_bytes = serde_json::to_vec(&legacy).expect("legacy encodes").len();
+        let compact_bytes = serde_json::to_vec(&compact).expect("compact encodes").len();
+        let saved = legacy_bytes - compact_bytes;
+        assert!(
+            saved > 10_000,
+            "compact fixture should save material bytes; saved={saved}"
+        );
+        eprintln!(
+            "compact fixture savings: legacy={legacy_bytes} compact={compact_bytes} saved={saved}"
+        );
+
+        let default = tool_result(schema.as_ref(), raw).expect("public wrapper stays legacy");
+        assert_eq!(
+            serde_json::to_vec(&default).expect("default encodes"),
+            serde_json::to_vec(&legacy).expect("legacy encodes")
+        );
+    }
+
+    #[test]
+    fn compact_mode_preserves_direct_and_string_structured_content() {
+        let unread = contract_tool("list_unread_chats");
+        let raw_unread = json!({"available": false, "source": "history_sync", "chats": []});
+        let legacy = tool_result_with_mode(
+            output_schema(&unread).as_ref(),
+            raw_unread.clone(),
+            ToolResultMode::Legacy,
+        )
+        .expect("unread legacy adapts");
+        let compact = tool_result_with_mode(
+            output_schema(&unread).as_ref(),
+            raw_unread.clone(),
+            ToolResultMode::Compact,
+        )
+        .expect("unread compact adapts");
+        assert_eq!(compact.structured_content, Some(raw_unread));
+        assert!(compact.content.is_empty());
+        assert_eq!(compact.structured_content, legacy.structured_content);
+
+        let last = contract_tool("get_last_interaction");
+        let legacy = tool_result_with_mode(
+            output_schema(&last).as_ref(),
+            json!("fixture text"),
+            ToolResultMode::Legacy,
+        )
+        .expect("string legacy adapts");
+        let compact = tool_result_with_mode(
+            output_schema(&last).as_ref(),
+            json!("fixture text"),
+            ToolResultMode::Compact,
+        )
+        .expect("string compact adapts");
+        assert_eq!(compact.structured_content, legacy.structured_content);
+        assert!(compact.content.is_empty());
+    }
+
+    #[test]
+    fn compact_mode_still_enforces_64_kib_encoded_limit() {
+        let last = contract_tool("get_last_interaction");
+        let schema = output_schema(&last);
+        let max_accepted = |mode| {
+            let mut low = 0usize;
+            let mut high = MAX_RESULT_BYTES;
+            while low < high {
+                let mid = (low + high + 1) / 2;
+                if tool_result_with_mode(schema.as_ref(), Value::String("x".repeat(mid)), mode)
+                    .is_ok()
+                {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            low
+        };
+        let legacy_max = max_accepted(ToolResultMode::Legacy);
+        let compact_max = max_accepted(ToolResultMode::Compact);
+        assert!(compact_max > legacy_max);
+        let boundary = tool_result_with_mode(
+            schema.as_ref(),
+            Value::String("x".repeat(compact_max)),
+            ToolResultMode::Compact,
+        )
+        .expect("largest compact result is accepted");
+        let boundary_bytes = serde_json::to_vec(&boundary)
+            .expect("compact boundary encodes")
+            .len();
+        assert!(boundary_bytes <= MAX_RESULT_BYTES);
+        assert!(boundary_bytes > MAX_RESULT_BYTES - 2);
+        let error = tool_result_with_mode(
+            schema.as_ref(),
+            Value::String("x".repeat(compact_max + 1)),
+            ToolResultMode::Compact,
+        )
+        .expect_err("one byte over 64 KiB is rejected in compact mode");
         assert_eq!(
             error,
             "Result exceeds 64 KiB; narrow the search or reduce context"
