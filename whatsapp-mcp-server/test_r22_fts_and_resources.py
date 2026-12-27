@@ -442,7 +442,29 @@ class MCPResourcePromptAndToolTests(FTSStoreTestCase):
         ):
             await session.initialize()
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            self.assertEqual(len(tools), 19)
+            self.assertEqual(len(tools), 26)
+            self.assertLessEqual(
+                {
+                    "get_action_status",
+                    "get_capabilities",
+                    "get_connection_status",
+                    "get_message_by_id",
+                    "get_messages_since",
+                    "list_messages_page",
+                    "list_unread_chats",
+                },
+                tools.keys(),
+            )
+            unread_tool = tools["list_unread_chats"]
+            assert unread_tool.annotations is not None
+            self.assertTrue(unread_tool.annotations.readOnlyHint)
+            self.assertFalse(unread_tool.annotations.openWorldHint)
+            unread = await session.call_tool("list_unread_chats", {})
+            self.assertFalse(unread.isError, unread.content)
+            self.assertEqual(
+                unread.structuredContent,
+                {"available": False, "source": "history_sync", "chats": []},
+            )
             tool = tools["search_messages_fts"]
             assert tool.annotations is not None
             self.assertTrue(tool.annotations.readOnlyHint)

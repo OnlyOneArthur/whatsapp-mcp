@@ -1,0 +1,1210 @@
+{
+  "invalid_timestamp": [
+    {
+      "err": "Message database contains an invalid timestamp"
+    },
+    {
+      "ok": "[2025-01-01 00:00:00Z] [id: ok] Chat: Bad Time From: bad: valid row\n"
+    },
+    {
+      "ok": {
+        "jid": "bad@s.whatsapp.net",
+        "last_is_from_me": 0,
+        "last_message": "valid row",
+        "last_message_time": "2025-01-01T00:00:00Z",
+        "last_sender": "bad",
+        "name": "Bad Time"
+      }
+    },
+    {
+      "ok": [
+        {
+          "jid": "bad@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "valid row",
+          "last_message_time": "2025-01-01T00:00:00Z",
+          "last_sender": "bad",
+          "name": "Bad Time"
+        },
+        {
+          "jid": "badgroup@g.us",
+          "last_is_from_me": 0,
+          "last_message": "broken row",
+          "last_message_time": null,
+          "last_sender": "bad",
+          "name": "Bad Group"
+        },
+        {
+          "jid": "empty@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": null
+        }
+      ]
+    },
+    {
+      "err": "Message with ID broken has an invalid timestamp"
+    },
+    {
+      "ok": {
+        "after": [],
+        "before": [],
+        "message": {
+          "chat_jid": "bad@s.whatsapp.net",
+          "chat_name": "Bad Time",
+          "content": "valid row",
+          "id": "ok",
+          "is_from_me": 0,
+          "media_type": null,
+          "sender": "bad",
+          "timestamp": "2025-01-01T00:00:00Z"
+        }
+      }
+    },
+    {
+      "ok": null
+    }
+  ],
+  "main": [
+    {
+      "ok": [
+        {
+          "jid": "111@s.whatsapp.net",
+          "name": "Alice",
+          "phone_number": "111"
+        }
+      ]
+    },
+    {
+      "ok": []
+    },
+    {
+      "ok": [
+        {
+          "jid": "222@c.us",
+          "name": "Bob %_\\",
+          "phone_number": "222"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "555@s.whatsapp.net",
+          "name": null,
+          "phone_number": "555"
+        },
+        {
+          "jid": "999@s.whatsapp.net",
+          "name": null,
+          "phone_number": "999"
+        },
+        {
+          "jid": "111@s.whatsapp.net",
+          "name": "Alice",
+          "phone_number": "111"
+        },
+        {
+          "jid": "222@c.us",
+          "name": "Bob %_\\",
+          "phone_number": "222"
+        },
+        {
+          "jid": "333@lid",
+          "name": "Lid Named",
+          "phone_number": ""
+        },
+        {
+          "jid": "444@lid",
+          "name": "No Messages",
+          "phone_number": ""
+        }
+      ]
+    },
+    {
+      "ok": "[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2024-01-02 07:04:56Z] [id: mweek] From: 999@s.whatsapp.net: week timestamp\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2024-01-02 07:04:56Z] [id: mweek] From: 999@s.whatsapp.net: week timestamp\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2024-01-02 07:04:56Z] [id: mweek] From: 999@s.whatsapp.net: week timestamp\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n"
+    },
+    {
+      "ok": "[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n"
+    },
+    {
+      "ok": "No messages to display."
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2024-01-02 07:04:56Z] [id: mweek] From: 999@s.whatsapp.net: week timestamp\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2024-01-02 07:04:56Z] [id: mweek] From: 999@s.whatsapp.net: week timestamp\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n"
+    },
+    {
+      "ok": "[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n"
+    },
+    {
+      "ok": "[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n"
+    },
+    {
+      "ok": "[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2024-01-02 07:04:56Z] [id: mweek] From: 999@s.whatsapp.net: week timestamp\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n"
+    },
+    {
+      "ok": "[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n"
+    },
+    {
+      "ok": "[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n[2025-01-02 03:04:07Z] [id: g1] Chat: Team From: 111: [document - Message ID: g1 - Chat JID: group1@g.us] bare ambiguous group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n[2025-01-02 03:04:06Z] [id: dup] Chat: Bob %_\\ From: Bob %_\\: [video - Message ID: dup - Chat JID: 222@c.us] dup direct\n[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n[2025-01-01 12:00:00Z] [id: l1] Chat: Lid Named From: 111: bare in lid\n[2025-01-01 11:00:00Z] [id: l2] Chat: Lid Named From: Lid Named: lid exact\n[2025-01-01 10:00:00Z] [id: b1] Chat: Bob %_\\ From: Bob %_\\: bare c.us incoming\n[2025-01-01 00:00:00Z] [id: m3] Chat: Alice From: Alice: text media empty\n[2025-01-01 00:00:00Z] [id: m2] Chat: Alice From: Me: [image - Message ID: m2 - Chat JID: 111@s.whatsapp.net] photo\n[2024-12-30 12:00:00Z] [id: g2] Chat: Team From: 222@s.whatsapp.net: [sticker - Message ID: g2 - Chat JID: group1@g.us] older group sticker\n[2024-01-02 07:04:56Z] [id: mweek] From: 999@s.whatsapp.net: week timestamp\n[2024-01-02 00:00:00Z] [id: mnull] Chat: Alice From: Alice: null flag\n"
+    },
+    {
+      "err": "Invalid ISO-8601 date for 'after'"
+    },
+    {
+      "err": "Invalid ISO-8601 date for 'after'"
+    },
+    {
+      "err": "message_type must be text, image, video, audio, document, or sticker"
+    },
+    {
+      "err": "limit must be an integer between 1 and 50"
+    },
+    {
+      "err": "limit must be an integer between 1 and 50"
+    },
+    {
+      "err": "page must be an integer between 0 and 1000"
+    },
+    {
+      "err": "context_before must be an integer between 0 and 5"
+    },
+    {
+      "err": "query must be a string of at most 512 characters"
+    },
+    {
+      "ok": [
+        {
+          "jid": "group2@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-03T00:00:00.500000Z",
+          "last_sender": null,
+          "name": "Empty Group"
+        },
+        {
+          "jid": "333@lid",
+          "last_is_from_me": 0,
+          "last_message": "comma fraction",
+          "last_message_time": "2025-01-02T03:04:09.123000Z",
+          "last_sender": "333@lid",
+          "name": "Lid Named"
+        },
+        {
+          "jid": "999@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "a\\b",
+          "last_message_time": "2025-01-02T03:04:08Z",
+          "last_sender": "999",
+          "name": null
+        },
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": 0,
+          "last_message": "bare ambiguous group",
+          "last_message_time": "2025-01-02T03:04:07Z",
+          "last_sender": "111",
+          "name": "Team"
+        },
+        {
+          "jid": "222@c.us",
+          "last_is_from_me": 0,
+          "last_message": "dup direct",
+          "last_message_time": "2025-01-02T03:04:06Z",
+          "last_sender": "222@c.us",
+          "name": "Bob %_\\"
+        },
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "Hello 100%_x\\path",
+          "last_message_time": "2025-01-02T03:04:05.123456Z",
+          "last_sender": "111",
+          "name": "Alice"
+        },
+        {
+          "jid": "555@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "444@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "No Messages"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "group2@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-03T00:00:00.500000Z",
+          "last_sender": null,
+          "name": "Empty Group"
+        },
+        {
+          "jid": "555@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2024-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": "Alice"
+        },
+        {
+          "jid": "222@c.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Bob %_\\"
+        },
+        {
+          "jid": "333@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Lid Named"
+        },
+        {
+          "jid": "444@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "No Messages"
+        },
+        {
+          "jid": "999@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Team"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "222@c.us",
+          "last_is_from_me": 0,
+          "last_message": "dup direct",
+          "last_message_time": "2025-01-02T03:04:06Z",
+          "last_sender": "222@c.us",
+          "name": "Bob %_\\"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "group2@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-03T00:00:00.500000Z",
+          "last_sender": null,
+          "name": "Empty Group"
+        },
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": 0,
+          "last_message": "bare ambiguous group",
+          "last_message_time": "2025-01-02T03:04:07Z",
+          "last_sender": "111",
+          "name": "Team"
+        }
+      ]
+    },
+    {
+      "ok": []
+    },
+    {
+      "ok": [
+        {
+          "jid": "999@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "a\\b",
+          "last_message_time": "2025-01-02T03:04:08Z",
+          "last_sender": "999",
+          "name": null
+        },
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": 0,
+          "last_message": "bare ambiguous group",
+          "last_message_time": "2025-01-02T03:04:07Z",
+          "last_sender": "111",
+          "name": "Team"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "555@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "999@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "a\\b",
+          "last_message_time": "2025-01-02T03:04:08Z",
+          "last_sender": "999",
+          "name": null
+        },
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "Hello 100%_x\\path",
+          "last_message_time": "2025-01-02T03:04:05.123456Z",
+          "last_sender": "111",
+          "name": "Alice"
+        },
+        {
+          "jid": "222@c.us",
+          "last_is_from_me": 0,
+          "last_message": "dup direct",
+          "last_message_time": "2025-01-02T03:04:06Z",
+          "last_sender": "222@c.us",
+          "name": "Bob %_\\"
+        },
+        {
+          "jid": "group2@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-03T00:00:00.500000Z",
+          "last_sender": null,
+          "name": "Empty Group"
+        },
+        {
+          "jid": "333@lid",
+          "last_is_from_me": 0,
+          "last_message": "comma fraction",
+          "last_message_time": "2025-01-02T03:04:09.123000Z",
+          "last_sender": "333@lid",
+          "name": "Lid Named"
+        },
+        {
+          "jid": "444@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "No Messages"
+        },
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": 0,
+          "last_message": "bare ambiguous group",
+          "last_message_time": "2025-01-02T03:04:07Z",
+          "last_sender": "111",
+          "name": "Team"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "group2@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-03T00:00:00.500000Z",
+          "last_sender": null,
+          "name": "Empty Group"
+        },
+        {
+          "jid": "555@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2024-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": "Alice"
+        },
+        {
+          "jid": "222@c.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Bob %_\\"
+        },
+        {
+          "jid": "333@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Lid Named"
+        },
+        {
+          "jid": "444@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "No Messages"
+        },
+        {
+          "jid": "999@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Team"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "group2@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-03T00:00:00.500000Z",
+          "last_sender": null,
+          "name": "Empty Group"
+        },
+        {
+          "jid": "555@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2024-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": "Alice"
+        },
+        {
+          "jid": "222@c.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Bob %_\\"
+        },
+        {
+          "jid": "333@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Lid Named"
+        },
+        {
+          "jid": "444@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "No Messages"
+        },
+        {
+          "jid": "999@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "Team"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "group2@g.us",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-03T00:00:00.500000Z",
+          "last_sender": null,
+          "name": "Empty Group"
+        },
+        {
+          "jid": "333@lid",
+          "last_is_from_me": 0,
+          "last_message": "comma fraction",
+          "last_message_time": "2025-01-02T03:04:09.123000Z",
+          "last_sender": "333@lid",
+          "name": "Lid Named"
+        },
+        {
+          "jid": "999@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "a\\b",
+          "last_message_time": "2025-01-02T03:04:08Z",
+          "last_sender": "999",
+          "name": null
+        },
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": 0,
+          "last_message": "bare ambiguous group",
+          "last_message_time": "2025-01-02T03:04:07Z",
+          "last_sender": "111",
+          "name": "Team"
+        },
+        {
+          "jid": "222@c.us",
+          "last_is_from_me": 0,
+          "last_message": "dup direct",
+          "last_message_time": "2025-01-02T03:04:06Z",
+          "last_sender": "222@c.us",
+          "name": "Bob %_\\"
+        },
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "Hello 100%_x\\path",
+          "last_message_time": "2025-01-02T03:04:05.123456Z",
+          "last_sender": "111",
+          "name": "Alice"
+        },
+        {
+          "jid": "555@s.whatsapp.net",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": "2025-01-01T00:00:00Z",
+          "last_sender": null,
+          "name": null
+        },
+        {
+          "jid": "444@lid",
+          "last_is_from_me": null,
+          "last_message": null,
+          "last_message_time": null,
+          "last_sender": null,
+          "name": "No Messages"
+        }
+      ]
+    },
+    {
+      "err": "limit must be an integer between 1 and 50"
+    },
+    {
+      "err": "page must be an integer between 0 and 1000"
+    },
+    {
+      "ok": {
+        "jid": "111@s.whatsapp.net",
+        "last_is_from_me": 0,
+        "last_message": "Hello 100%_x\\path",
+        "last_message_time": "2025-01-02T03:04:05.123456Z",
+        "last_sender": "111",
+        "name": "Alice"
+      }
+    },
+    {
+      "ok": {
+        "jid": "111@s.whatsapp.net",
+        "last_is_from_me": null,
+        "last_message": null,
+        "last_message_time": "2024-01-01T00:00:00Z",
+        "last_sender": null,
+        "name": "Alice"
+      }
+    },
+    {
+      "ok": {
+        "jid": "444@lid",
+        "last_is_from_me": null,
+        "last_message": null,
+        "last_message_time": null,
+        "last_sender": null,
+        "name": "No Messages"
+      }
+    },
+    {
+      "ok": {
+        "jid": "group2@g.us",
+        "last_is_from_me": null,
+        "last_message": null,
+        "last_message_time": "2025-01-03T00:00:00.500000Z",
+        "last_sender": null,
+        "name": "Empty Group"
+      }
+    },
+    {
+      "ok": {
+        "jid": "555@s.whatsapp.net",
+        "last_is_from_me": null,
+        "last_message": null,
+        "last_message_time": "2025-01-01T00:00:00Z",
+        "last_sender": null,
+        "name": null
+      }
+    },
+    {
+      "ok": {
+        "jid": "999@s.whatsapp.net",
+        "last_is_from_me": 0,
+        "last_message": "a\\b",
+        "last_message_time": "2025-01-02T03:04:08Z",
+        "last_sender": "999",
+        "name": null
+      }
+    },
+    {
+      "ok": null
+    },
+    {
+      "ok": {
+        "jid": "111@s.whatsapp.net",
+        "last_is_from_me": 0,
+        "last_message": "Hello 100%_x\\path",
+        "last_message_time": "2025-01-02T03:04:05.123456Z",
+        "last_sender": "111",
+        "name": "Alice"
+      }
+    },
+    {
+      "ok": {
+        "jid": "111@s.whatsapp.net",
+        "last_is_from_me": 0,
+        "last_message": "Hello 100%_x\\path",
+        "last_message_time": "2025-01-02T03:04:05.123456Z",
+        "last_sender": "111",
+        "name": "Alice"
+      }
+    },
+    {
+      "ok": null
+    },
+    {
+      "ok": {
+        "jid": "222@c.us",
+        "last_is_from_me": 0,
+        "last_message": "dup direct",
+        "last_message_time": "2025-01-02T03:04:06Z",
+        "last_sender": "222@c.us",
+        "name": "Bob %_\\"
+      }
+    },
+    {
+      "ok": {
+        "jid": "333@lid",
+        "last_is_from_me": 0,
+        "last_message": "comma fraction",
+        "last_message_time": "2025-01-02T03:04:09.123000Z",
+        "last_sender": "333@lid",
+        "name": "Lid Named"
+      }
+    },
+    {
+      "ok": {
+        "jid": "444@lid",
+        "last_is_from_me": null,
+        "last_message": null,
+        "last_message_time": null,
+        "last_sender": null,
+        "name": "No Messages"
+      }
+    },
+    {
+      "ok": null
+    },
+    {
+      "ok": [
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "Hello 100%_x\\path",
+          "last_message_time": "2025-01-02T03:04:05.123456Z",
+          "last_sender": "111",
+          "name": "Alice"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "Hello 100%_x\\path",
+          "last_message_time": "2025-01-02T03:04:05.123456Z",
+          "last_sender": "111",
+          "name": "Alice"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "group1@g.us",
+          "last_is_from_me": 0,
+          "last_message": "bare ambiguous group",
+          "last_message_time": "2025-01-02T03:04:07Z",
+          "last_sender": "111",
+          "name": "Team"
+        },
+        {
+          "jid": "222@c.us",
+          "last_is_from_me": 0,
+          "last_message": "dup direct",
+          "last_message_time": "2025-01-02T03:04:06Z",
+          "last_sender": "222@c.us",
+          "name": "Bob %_\\"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "333@lid",
+          "last_is_from_me": 0,
+          "last_message": "comma fraction",
+          "last_message_time": "2025-01-02T03:04:09.123000Z",
+          "last_sender": "333@lid",
+          "name": "Lid Named"
+        }
+      ]
+    },
+    {
+      "ok": [
+        {
+          "jid": "999@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "a\\b",
+          "last_message_time": "2025-01-02T03:04:08Z",
+          "last_sender": "999",
+          "name": null
+        }
+      ]
+    },
+    {
+      "ok": []
+    },
+    {
+      "ok": [
+        {
+          "jid": "111@s.whatsapp.net",
+          "last_is_from_me": 0,
+          "last_message": "Hello 100%_x\\path",
+          "last_message_time": "2025-01-02T03:04:05.123456Z",
+          "last_sender": "111",
+          "name": "Alice"
+        }
+      ]
+    },
+    {
+      "ok": []
+    },
+    {
+      "err": "limit must be an integer between 1 and 50"
+    },
+    {
+      "ok": "[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:05Z] [id: m1] Chat: Alice From: Alice: Hello 100%_x\\path\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:06Z] [id: dup] Chat: Team From: Bob %_\\: [audio - Message ID: dup - Chat JID: group1@g.us] dup group\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:09Z] [id: l3] Chat: Lid Named From: Lid Named: comma fraction\n"
+    },
+    {
+      "ok": "[2025-01-02 03:04:08Z] [id: m999] From: 999: a\\b\n"
+    },
+    {
+      "ok": null
+    },
+    {
+      "ok": null
+    },
+    {
+      "ok": {
+        "after": [],
+        "before": [
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "text media empty",
+            "id": "m3",
+            "is_from_me": 0,
+            "media_type": "",
+            "sender": "111",
+            "timestamp": "2025-01-01T00:00:00Z"
+          },
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "photo",
+            "id": "m2",
+            "is_from_me": 1,
+            "media_type": "image",
+            "sender": "111@s.whatsapp.net",
+            "timestamp": "2025-01-01T00:00:00Z"
+          },
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "null flag",
+            "id": "mnull",
+            "is_from_me": null,
+            "media_type": null,
+            "sender": "111",
+            "timestamp": "2024-01-02T00:00:00Z"
+          }
+        ],
+        "message": {
+          "chat_jid": "111@s.whatsapp.net",
+          "chat_name": "Alice",
+          "content": "Hello 100%_x\\path",
+          "id": "m1",
+          "is_from_me": 0,
+          "media_type": null,
+          "sender": "111",
+          "timestamp": "2025-01-02T03:04:05.123456Z"
+        }
+      }
+    },
+    {
+      "ok": {
+        "after": [],
+        "before": [],
+        "message": {
+          "chat_jid": "111@s.whatsapp.net",
+          "chat_name": "Alice",
+          "content": "Hello 100%_x\\path",
+          "id": "m1",
+          "is_from_me": 0,
+          "media_type": null,
+          "sender": "111",
+          "timestamp": "2025-01-02T03:04:05.123456Z"
+        }
+      }
+    },
+    {
+      "ok": {
+        "after": [],
+        "before": [
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "text media empty",
+            "id": "m3",
+            "is_from_me": 0,
+            "media_type": "",
+            "sender": "111",
+            "timestamp": "2025-01-01T00:00:00Z"
+          }
+        ],
+        "message": {
+          "chat_jid": "111@s.whatsapp.net",
+          "chat_name": "Alice",
+          "content": "Hello 100%_x\\path",
+          "id": "m1",
+          "is_from_me": 0,
+          "media_type": null,
+          "sender": "111",
+          "timestamp": "2025-01-02T03:04:05.123456Z"
+        }
+      }
+    },
+    {
+      "ok": {
+        "after": [
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "text media empty",
+            "id": "m3",
+            "is_from_me": 0,
+            "media_type": "",
+            "sender": "111",
+            "timestamp": "2025-01-01T00:00:00Z"
+          },
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "Hello 100%_x\\path",
+            "id": "m1",
+            "is_from_me": 0,
+            "media_type": null,
+            "sender": "111",
+            "timestamp": "2025-01-02T03:04:05.123456Z"
+          }
+        ],
+        "before": [
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "null flag",
+            "id": "mnull",
+            "is_from_me": null,
+            "media_type": null,
+            "sender": "111",
+            "timestamp": "2024-01-02T00:00:00Z"
+          }
+        ],
+        "message": {
+          "chat_jid": "111@s.whatsapp.net",
+          "chat_name": "Alice",
+          "content": "photo",
+          "id": "m2",
+          "is_from_me": 1,
+          "media_type": "image",
+          "sender": "111@s.whatsapp.net",
+          "timestamp": "2025-01-01T00:00:00Z"
+        }
+      }
+    },
+    {
+      "err": "Message ID dup exists in multiple chats; provide chat_jid"
+    },
+    {
+      "ok": {
+        "after": [],
+        "before": [
+          {
+            "chat_jid": "222@c.us",
+            "chat_name": "Bob %_\\",
+            "content": "bare c.us incoming",
+            "id": "b1",
+            "is_from_me": 0,
+            "media_type": null,
+            "sender": "222",
+            "timestamp": "2025-01-01T10:00:00Z"
+          }
+        ],
+        "message": {
+          "chat_jid": "222@c.us",
+          "chat_name": "Bob %_\\",
+          "content": "dup direct",
+          "id": "dup",
+          "is_from_me": 0,
+          "media_type": "video",
+          "sender": "222@c.us",
+          "timestamp": "2025-01-02T03:04:06Z"
+        }
+      }
+    },
+    {
+      "ok": {
+        "after": [
+          {
+            "chat_jid": "group1@g.us",
+            "chat_name": "Team",
+            "content": "bare ambiguous group",
+            "id": "g1",
+            "is_from_me": 0,
+            "media_type": "document",
+            "sender": "111",
+            "timestamp": "2025-01-02T03:04:07Z"
+          }
+        ],
+        "before": [
+          {
+            "chat_jid": "group1@g.us",
+            "chat_name": "Team",
+            "content": "older group sticker",
+            "id": "g2",
+            "is_from_me": 0,
+            "media_type": "sticker",
+            "sender": "222@s.whatsapp.net",
+            "timestamp": "2024-12-30T12:00:00Z"
+          }
+        ],
+        "message": {
+          "chat_jid": "group1@g.us",
+          "chat_name": "Team",
+          "content": "dup group",
+          "id": "dup",
+          "is_from_me": 0,
+          "media_type": "audio",
+          "sender": "222@c.us",
+          "timestamp": "2025-01-02T03:04:06Z"
+        }
+      }
+    },
+    {
+      "err": "Message with ID missing not found"
+    },
+    {
+      "err": "Message with ID missing not found in chat 222@c.us"
+    },
+    {
+      "err": "Message with ID m1 not found in chat 222@c.us"
+    },
+    {
+      "ok": {
+        "after": [],
+        "before": [
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "text media empty",
+            "id": "m3",
+            "is_from_me": 0,
+            "media_type": "",
+            "sender": "111",
+            "timestamp": "2025-01-01T00:00:00Z"
+          },
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "photo",
+            "id": "m2",
+            "is_from_me": 1,
+            "media_type": "image",
+            "sender": "111@s.whatsapp.net",
+            "timestamp": "2025-01-01T00:00:00Z"
+          },
+          {
+            "chat_jid": "111@s.whatsapp.net",
+            "chat_name": "Alice",
+            "content": "null flag",
+            "id": "mnull",
+            "is_from_me": null,
+            "media_type": null,
+            "sender": "111",
+            "timestamp": "2024-01-02T00:00:00Z"
+          }
+        ],
+        "message": {
+          "chat_jid": "111@s.whatsapp.net",
+          "chat_name": "Alice",
+          "content": "Hello 100%_x\\path",
+          "id": "m1",
+          "is_from_me": 0,
+          "media_type": null,
+          "sender": "111",
+          "timestamp": "2025-01-02T03:04:05.123456Z"
+        }
+      }
+    },
+    {
+      "err": "before must be an integer between 0 and 5"
+    },
+    {
+      "err": "after must be an integer between 0 and 5"
+    }
+  ]
+}

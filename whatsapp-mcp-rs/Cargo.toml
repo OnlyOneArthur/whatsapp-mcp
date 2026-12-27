@@ -1,0 +1,31 @@
+[package]
+name = "whatsapp-mcp-server"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native Rust stdio MCP server for local WhatsApp records"
+publish = false
+
+[lib]
+name = "whatsapp_mcp_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "whatsapp-mcp-server"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+libc = "0.2"
+regex = "1"
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions", "hooks", "limits"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+tempfile = "3"

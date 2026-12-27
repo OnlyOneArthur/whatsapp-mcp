@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, Any, NotRequired
+from typing import Annotated, Any, Literal, NotRequired
 
 import requests
 from pydantic import PlainSerializer
@@ -99,10 +99,7 @@ def _normalize_utc(value: datetime) -> datetime:
 
 def _format_utc_key(utc: datetime, nanos: int) -> str:
     """Return a fixed-width UTC key that sorts chronologically as text."""
-    return (
-        f"{utc.year:04d}-{utc.month:02d}-{utc.day:02d}T"
-        f"{utc.hour:02d}:{utc.minute:02d}:{utc.second:02d}.{nanos:09d}Z"
-    )
+    return f"{utc.isoformat(timespec='seconds')[:19]}.{nanos:09d}Z"
 
 
 def _whatsapp_utc_key(value: object) -> str | None:
@@ -130,10 +127,24 @@ def _whatsapp_utc_key(value: object) -> str | None:
     if digits[9:].rstrip("0"):
         return None
     try:
-        utc = _normalize_utc(datetime.fromisoformat(value))
+        parsed = datetime.fromisoformat(value)
+        utc = _normalize_utc(parsed)
     except (ValueError, OverflowError):
         return None
-    return _format_utc_key(utc, int(digits[:9].ljust(9, "0")))
+    nanos = digits[:9].ljust(9, "0")
+    if (
+        not parsed.utcoffset()
+        and len(value) >= 19
+        and value[4] == "-"
+        and value[7] == "-"
+        and value[10] == "T"
+        and value[13] == ":"
+        and value[16] == ":"
+    ):
+        prefix = value[:19]
+    else:
+        prefix = utc.isoformat(timespec="seconds")[:19]
+    return prefix + "." + nanos + "Z"
 
 
 def _parse_date_bound(value: str, field: str) -> str:
@@ -1317,7 +1328,7 @@ def _recipient_allowed_or_queueable(
     return allow_queue and _policy_get(policy, "WHATSAPP_MCP_APPROVAL_QUEUE") == "1"
 
 
-def _pending_approval_message(response: requests.Response) -> str | None:
+def _pending_approval_id(response: requests.Response) -> str | None:
     if response.status_code != 202:
         return None
     try:
@@ -1328,6 +1339,13 @@ def _pending_approval_message(response: requests.Response) -> str | None:
         return None
     approval_id = result.get("approval_id")
     if not isinstance(approval_id, str) or not _APPROVAL_ID_RE.fullmatch(approval_id):
+        return None
+    return approval_id
+
+
+def _pending_approval_message(response: requests.Response) -> str | None:
+    approval_id = _pending_approval_id(response)
+    if approval_id is None:
         return None
     return (
         f"Pending approval ({approval_id}). "
@@ -1347,35 +1365,83 @@ def _bridge_message_id(value: object) -> str | None:
     return value
 
 
-def send_message(
+_IDEMPOTENCY_KEY_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
+
+SendStatus = Literal[
+    "sent",
+    "pending_approval",
+    "rejected",
+    "unknown_delivery",
+    "in_progress",
+]
+
+
+class TextSendOutcome(TypedDict):
+    success: bool
+    message: str
+    status: SendStatus
+    message_id: str | None
+    approval_id: str | None
+
+
+def _text_send_outcome(
+    success: bool,
+    message: str,
+    status: SendStatus,
+    message_id: str | None = None,
+    approval_id: str | None = None,
+) -> TextSendOutcome:
+    return {
+        "success": success,
+        "message": message,
+        "status": status,
+        "message_id": message_id,
+        "approval_id": approval_id,
+    }
+
+
+def send_message_structured(
     recipient: str,
     message: str,
     reply_to_message_id: str | None = None,
     mention_all: bool = False,
-) -> tuple[bool, str, str | None]:
+    idempotency_key: str | None = None,
+) -> TextSendOutcome:
     policy = _load_runtime_policy()
     if _policy_get(policy, "WHATSAPP_MCP_ENABLE_TEXT_SEND") != "1":
-        return False, "Text sending is disabled", None
+        return _text_send_outcome(False, "Text sending is disabled", "rejected")
     if not isinstance(mention_all, bool):
-        return False, "Invalid mention-all flag", None
+        return _text_send_outcome(False, "Invalid mention-all flag", "rejected")
     if mention_all and not _GROUP_JID.fullmatch(recipient):
-        return False, "Mention-all requires a group recipient", None
+        return _text_send_outcome(
+            False, "Mention-all requires a group recipient", "rejected"
+        )
     if not _recipient_allowed_or_queueable(policy, recipient, _REACTION_CHAT_JID):
-        return False, "Recipient is not allowed", None
+        return _text_send_outcome(False, "Recipient is not allowed", "rejected")
     token = _policy_get(policy, "WHATSAPP_MCP_BRIDGE_TOKEN")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
-        return False, "Bridge credential is not configured", None
+        return _text_send_outcome(
+            False, "Bridge credential is not configured", "rejected"
+        )
     if not message.strip():
-        return False, "Message is required", None
+        return _text_send_outcome(False, "Message is required", "rejected")
     if reply_to_message_id is not None and not _REPLY_TARGET.fullmatch(
         reply_to_message_id
     ):
-        return False, "Invalid reply target", None
+        return _text_send_outcome(False, "Invalid reply target", "rejected")
+    if idempotency_key is not None and (
+        not isinstance(idempotency_key, str)
+        or not _IDEMPOTENCY_KEY_RE.fullmatch(idempotency_key)
+    ):
+        return _text_send_outcome(False, "Invalid idempotency key", "rejected")
     payload: dict[str, str | bool] = {"recipient": recipient, "message": message}
     if reply_to_message_id is not None:
         payload["reply_to_message_id"] = reply_to_message_id
     if mention_all:
         payload["mention_all"] = True
+    headers = {"Authorization": f"Bearer {token}"}
+    if idempotency_key is not None:
+        headers["Idempotency-Key"] = idempotency_key
 
     try:
         with requests.Session() as session:
@@ -1385,33 +1451,61 @@ def send_message(
             response = session.post(
                 f"{WHATSAPP_API_BASE_URL}/send",
                 json=payload,
-                headers={"Authorization": f"Bearer {token}"},
+                headers=headers,
                 allow_redirects=False,
                 timeout=(3, 32),
             )
     except requests.RequestException:
-        return False, "Bridge request failed; delivery may be unknown", None
-    pending = _pending_approval_message(response)
-    if pending is not None:
-        return False, pending, None
+        return _text_send_outcome(
+            False, "Bridge request failed; delivery may be unknown", "unknown_delivery"
+        )
+    approval_id = _pending_approval_id(response)
+    if approval_id is not None:
+        return _text_send_outcome(
+            False,
+            f"Pending approval ({approval_id}). "
+            f"Run: whatsapp-ops approve {approval_id} (or add --allow to trust this contact)",
+            "pending_approval",
+            approval_id=approval_id,
+        )
     if response.status_code == 429:
-        return False, "Too many pending approvals", None
+        try:
+            result = response.json()
+        except ValueError:
+            result = None
+        if isinstance(result, dict) and result.get("status") == "idempotency_full":
+            return _text_send_outcome(
+                False, "Idempotency capacity is full", "rejected"
+            )
+        return _text_send_outcome(False, "Too many pending approvals", "rejected")
     if response.status_code == 404 and reply_to_message_id is not None:
-        return False, "Reply target not found", None
+        return _text_send_outcome(False, "Reply target not found", "rejected")
     if response.status_code == 409:
         try:
             result = response.json()
         except ValueError:
             result = None
-        if (
-            isinstance(result, dict)
-            and result.get("success") is False
-            and result.get("message") == _GROUP_MENTION_UNAVAILABLE
-        ):
-            return False, _GROUP_MENTION_UNAVAILABLE, None
-        return False, "Reply target is not eligible", None
+        if isinstance(result, dict) and result.get("success") is False:
+            status = result.get("status")
+            if status == "in_progress":
+                return _text_send_outcome(
+                    False, "Message send is already in progress", "in_progress"
+                )
+            if status == "idempotency_conflict":
+                return _text_send_outcome(
+                    False, "Idempotency key conflict", "rejected"
+                )
+            if result.get("message") == _GROUP_MENTION_UNAVAILABLE:
+                return _text_send_outcome(
+                    False, _GROUP_MENTION_UNAVAILABLE, "rejected"
+                )
+        return _text_send_outcome(
+            False, "Reply target is not eligible", "rejected"
+        )
     if 400 <= response.status_code < 500:
-        return False, f"Bridge rejected the send (HTTP {response.status_code})", None
+        return _text_send_outcome(
+            False, f"Bridge rejected the send (HTTP {response.status_code})", "rejected"
+        )
     if response.status_code != 200:
         if response.status_code == 502:
             try:
@@ -1423,19 +1517,43 @@ def send_message(
                 and result.get("success") is False
                 and result.get("message") == "Not connected to WhatsApp"
             ):
-                return False, "Not connected to WhatsApp", None
-        return (
+                return _text_send_outcome(
+                    False, "Not connected to WhatsApp", "rejected"
+                )
+        return _text_send_outcome(
             False,
             f"Bridge failed to confirm delivery (HTTP {response.status_code}); delivery may be unknown",
-            None,
+            "unknown_delivery",
         )
     try:
         result = response.json()
     except ValueError:
-        return False, "Invalid bridge response; delivery may be unknown", None
+        return _text_send_outcome(
+            False, "Invalid bridge response; delivery may be unknown", "unknown_delivery"
+        )
     if isinstance(result, dict) and result.get("success") is True:
-        return True, "Message sent", _bridge_message_id(result.get("message_id"))
-    return False, "Bridge did not confirm the send; delivery may be unknown", None
+        return _text_send_outcome(
+            True,
+            "Message sent",
+            "sent",
+            message_id=_bridge_message_id(result.get("message_id")),
+        )
+    return _text_send_outcome(
+        False, "Bridge did not confirm the send; delivery may be unknown", "unknown_delivery"
+    )
+
+
+def send_message(
+    recipient: str,
+    message: str,
+    reply_to_message_id: str | None = None,
+    mention_all: bool = False,
+    idempotency_key: str | None = None,
+) -> tuple[bool, str, str | None]:
+    outcome = send_message_structured(
+        recipient, message, reply_to_message_id, mention_all, idempotency_key
+    )
+    return outcome["success"], outcome["message"], outcome["message_id"]
 
 
 _REACTION_CHAT_JID = re.compile(r"(?:[0-9]+@s\.whatsapp\.net|[0-9]+(?:-[0-9]+)?@g\.us)")

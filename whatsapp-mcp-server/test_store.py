@@ -1640,7 +1640,7 @@ class TextSendTests(unittest.TestCase):
 
         self.assertEqual(
             main.send_message(self.RECIPIENT, "Fixture"),
-            {"success": True, "message": "Message sent"},
+            {"success": True, "message": "Message sent", "status": "sent"},
         )
         self.assertNotIn("message_id", main.send_message(self.RECIPIENT, "Fixture"))
 
@@ -1650,12 +1650,17 @@ class TextSendTests(unittest.TestCase):
         self.client.post.return_value.json.return_value = {"success": True, "message_id": self.MESSAGE_ID}
         self.assertEqual(
             main.send_message(self.RECIPIENT, "Fixture"),
-            {"success": True, "message": "Message sent", "message_id": self.MESSAGE_ID},
+            {
+                "success": True,
+                "message": "Message sent",
+                "status": "sent",
+                "message_id": self.MESSAGE_ID,
+            },
         )
         self.client.post.return_value.json.return_value = {"success": True, "message_id": "bad\x1fid"}
         self.assertEqual(
             main.send_message(self.RECIPIENT, "Fixture"),
-            {"success": True, "message": "Message sent"},
+            {"success": True, "message": "Message sent", "status": "sent"},
         )
 
 
@@ -1856,7 +1861,11 @@ class MentionAllTests(unittest.TestCase):
             )
             self.assertEqual(
                 mcp_main_send("300@lid", "hello @all", None, True),
-                {"success": False, "message": "Mention-all requires a group recipient"},
+                {
+                    "success": False,
+                    "message": "Mention-all requires a group recipient",
+                    "status": "rejected",
+                },
             )
         self.session.assert_not_called()
 
@@ -1871,7 +1880,11 @@ class MentionAllTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     mcp_main_send(self.GROUP, "hello", None, invalid),
-                    {"success": False, "message": "Invalid mention-all flag"},
+                    {
+                        "success": False,
+                        "message": "Invalid mention-all flag",
+                        "status": "rejected",
+                    },
                 )
         self.session.assert_not_called()
 
@@ -1957,6 +1970,7 @@ class MentionAllTests(unittest.TestCase):
             {
                 "success": True,
                 "message": "Message sent",
+                "status": "sent",
                 "message_id": "3EB0TOOLID01",
             },
         )

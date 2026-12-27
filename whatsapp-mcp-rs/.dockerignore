@@ -1,0 +1,22 @@
+# Keep the build context to the Rust inputs copied by the Dockerfile.
+# Never send local build output, VCS metadata, stores, credentials, or tests.
+*
+!Cargo.toml
+!Cargo.lock
+!contracts.json
+!src
+!src/**
+
+# Explicit high-risk exclusions, including nested target directories.
+**/target
+**/target/**
+target
+target/**
+.git
+.gitignore
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+backups

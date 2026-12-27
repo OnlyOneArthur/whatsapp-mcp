@@ -1,11 +1,11 @@
 # Docker and Compose packaging
 
-Status: source packaging for Linux amd64. The container runtime results recorded
-below were verified on an earlier baseline with Docker 29.10.2 and Compose
-5.8.1; the current HEAD changes were validated by rendered Compose config
-checks, Go builds and synthetic tests only, not a container build or runtime
-run. No container image is published. Live WhatsApp pairing, message delivery,
-and GUI-client behavior remain unverified in a container. Read
+Status: source packaging for Linux amd64. The earlier container runtime results
+recorded below were verified with Docker 29.10.2 and Compose 5.8.1; current HEAD
+validation is limited to rendered Compose config checks, locked Go/Rust builds,
+and synthetic tests, not a container image build or container runtime run. No
+container image is published. Live WhatsApp pairing, message delivery, and
+GUI-client behavior remain unverified in a container. Read
 [SECURITY.md](../SECURITY.md) before exposing any data path.
 
 ## What this topology does
@@ -14,13 +14,18 @@ and GUI-client behavior remain unverified in a container. Read
 host
 └── compose network
     ├── whatsapp-bridge container
+    │   ├── image whatsapp-mcp-bridge:local (Go bridge + whatsapp-ops + healthcheck)
     │   ├── WhatsApp websocket via whatsmeow
     │   ├── HTTP listener on 127.0.0.1:8080 (inside its namespace only)
     │   └── /data named volume: messages.db + whatsapp.db
     └── whatsapp-mcp-server container
+        ├── image whatsapp-mcp-server:local from whatsapp-mcp-rs/Dockerfile
+        ├── native Rust binary /usr/local/bin/whatsapp-mcp-server (stdio entrypoint)
+        ├── /usr/local/bin/whatsapp-fts (explicit derived-index CLI, no Python runtime)
         ├── network_mode: service:whatsapp-bridge
         ├── reaches the bridge at 127.0.0.1:8080
-        └── /data mounted read-only
+        ├── /data mounted read-only
+        └── optional writable /fts only in the opt-in FTS override
 ```
 
 The bridge has **no published ports**. A normal sibling container gets its own
@@ -38,12 +43,17 @@ Protected assets are the linked-device session (`whatsapp.db`), message history
 Controls in this packaging:
 
 - `.dockerignore` excludes `.git`, stores, `*.db` and sidecars, `.env*`, backups and archives,
-  virtual environments, orchestration state, and build output. Real session material
-  must never enter a build context.
-- Both images run as UID/GID `10001`, not root. The bridge volume directory is
-  created `0700` and owned by that UID.
+  virtual environments, orchestration state, and build output. `whatsapp-mcp-rs/.dockerignore`
+  whitelists only the Rust manifest/lockfile, contracts, and source; `target`, databases,
+  secrets, and backups never enter that build context. Real session material must never
+  enter any build context.
+- Both images run as UID/GID `10001`, not root. The bridge `/data` volume directory is
+  created `0700` and owned by that UID; the native MCP image uses the same UID and has
+  no Python runtime.
 - Both containers use `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]`, and
-  `no-new-privileges:true`. No Docker socket is mounted.
+  `no-new-privileges:true`. No Docker socket is mounted. The only optional writable
+  mount is the private derived FTS directory at `/fts` under the FTS override; `/data`
+  remains read-only for the MCP container.
 - The bridge has no host-published ports. The MCP container shares the bridge
   namespace and mounts `/data` read-only.
 - The bridge keeps its authentication, exact-recipient allowlist, action gates,
@@ -65,15 +75,22 @@ From the repository root:
 
 ```bash
 docker compose config -q
-docker compose build
+docker compose --profile mcp build
 docker compose up -d whatsapp-bridge
 docker compose logs -f whatsapp-bridge
 ```
 
-The image builder uses Go 1.26, matching `whatsapp-bridge/go.mod` (`go 1.26.0`
-and `toolchain go1.26.12`). A Go 1.24 image cannot build this module as written.
-The bridge and MCP images are tagged `whatsapp-mcp-bridge:local` and
-`whatsapp-mcp-server:local`. The bridge binary keeps CGO for SQLite; the
+The bridge image builder uses Go 1.26, matching `whatsapp-bridge/go.mod`
+(`go 1.26.0` and `toolchain go1.26.12`), and builds with `go build
+-mod=readonly`. A Go 1.24 image cannot build this module as written. The
+`whatsapp-mcp-server` image is the native Rust multistage build from
+`whatsapp-mcp-rs/Dockerfile`: its builder pins `rust:1.100.1-slim-bookworm`,
+builds `whatsapp-mcp-server` and `whatsapp-fts` with `cargo build --release
+--locked`, and its Debian bookworm-slim runtime installs both under
+`/usr/local/bin/`. Its default entrypoint is `/usr/local/bin/whatsapp-mcp-server`,
+it contains no Python interpreter, and its `/data` is mode `0700` owned by
+`10001:10001`. The bridge and MCP images are tagged `whatsapp-mcp-bridge:local`
+and `whatsapp-mcp-server:local`. The bridge binary keeps CGO for SQLite; the
 standalone healthcheck helper is built with `CGO_ENABLED=0`.
 
 ### Pairing
@@ -125,21 +142,27 @@ The image does not copy `.env`; it is read at runtime. The token must match in
 both services. There is no unauthenticated fallback. Profile-picture metadata is
 disabled by default; enabling it requires the exact canonical JID in
 `WHATSAPP_MCP_ALLOWED_RECIPIENTS` and returns metadata only, never image bytes.
+The native MCP image has no Python, `uv`, virtual environment, or Python package
+configuration; `WHATSAPP_MCP_DATA_DIR` inside both containers is fixed to `/data`
+and the bridge remains the sole writer.
 
 ### Opt-in derived FTS index
 
-The base Compose model leaves FTS disabled and mounts no FTS directory; `/data`
-stays read-only for the MCP server and the root filesystem stays read-only. The
-separate `docker-compose.fts.yml` override is not loaded automatically. It adds
-only a private writable bind mount at `/fts` for the MCP server and sets
-`WHATSAPP_MCP_FTS_DB_PATH=/fts/fts-index.db`.
+The base Compose model leaves FTS disabled, mounts no FTS directory, and does
+not set `WHATSAPP_MCP_FTS_DB_PATH`; `/data` stays read-only for the native Rust
+MCP server and the root filesystem stays read-only. The separate
+`docker-compose.fts.yml` override is not loaded automatically. It adds only a
+private writable bind mount at `/fts` for the MCP server, sets
+`WHATSAPP_MCP_FTS_DB_PATH=/fts/fts-index.db`, and leaves the default MCP
+entrypoint `/usr/local/bin/whatsapp-mcp-server` unchanged.
 
 Prepare an existing private host directory outside `/data`, with mode `0700`
-and owned or writable by container UID/GID `10001:10001` (use the mapped
-equivalent if your host remaps ownership). `create_host_path: false` makes
-Compose refuse a missing directory. Mount only this derived-index directory,
-never message or session databases, their sidecars, or a shared public
-directory:
+and owned by container UID/GID `10001:10001` (use the mapped equivalent if your
+host remaps ownership; the CLI validates the exact private mode and needs write
+access as that UID). `create_host_path: false` makes Compose refuse a missing
+directory. Mount only this derived-index directory, never message or session
+databases, their sidecars, or a shared public directory; do not point
+`WHATSAPP_MCP_FTS_HOST_DIR` at `/data` or a session directory:
 
 ```bash
 FTS_DIR="$HOME/whatsapp-fts"
@@ -150,16 +173,57 @@ WHATSAPP_MCP_FTS_HOST_DIR="$FTS_DIR" docker compose \
   --profile mcp run --rm -T whatsapp-mcp-server
 ```
 
-Use that two-file form in an MCP client launcher when FTS is desired. Do not
-point `WHATSAPP_MCP_FTS_HOST_DIR` at `/data`, a session directory, or a shared
-public directory. To disable FTS, use the base Compose form again and keep
-`WHATSAPP_MCP_FTS_DB_PATH` commented in `.env`.
+Use that two-file form in an MCP client launcher when FTS is desired. The
+native MCP image also contains the explicit CLI at
+`/usr/local/bin/whatsapp-fts`. Stop the MCP client/server before index
+maintenance or purge, and override the entrypoint (otherwise the container
+starts the stdio MCP server):
+
+```bash
+WHATSAPP_MCP_FTS_HOST_DIR="$FTS_DIR" docker compose \
+  -f docker-compose.yml -f docker-compose.fts.yml \
+  --profile mcp run --rm -T \
+  --entrypoint /usr/local/bin/whatsapp-fts \
+  whatsapp-mcp-server sync
+
+WHATSAPP_MCP_FTS_HOST_DIR="$FTS_DIR" docker compose \
+  -f docker-compose.yml -f docker-compose.fts.yml \
+  --profile mcp run --rm -T \
+  --entrypoint /usr/local/bin/whatsapp-fts \
+  whatsapp-mcp-server --purge
+
+WHATSAPP_MCP_FTS_HOST_DIR="$FTS_DIR" docker compose \
+  -f docker-compose.yml -f docker-compose.fts.yml \
+  --profile mcp run --rm -T \
+  --entrypoint /usr/local/bin/whatsapp-fts \
+  whatsapp-mcp-server
+```
+
+The supported arguments are `sync` (or `--sync`) to reconcile derived rows from
+the read-only source, `--purge` to remove only a verified supported FTS index
+and its SQLite sidecars, and `-h`/`--help` to print help; no arguments (the last
+command above) prints help, while unknown or multiple arguments exit with status 2. The CLI uses
+`WHATSAPP_MCP_FTS_DB_PATH` and optional `WHATSAPP_MCP_DATA_DIR` (fixed to `/data`
+inside the MCP container under the base variables). It requires an absolute
+parent path mode `0700` and a regular non-symlink index file mode `0600`, and
+refuses symlink components, hardlinks, paths aliasing `messages.db`,
+`whatsapp.db` or their `-wal`/`-shm`/`-journal` sidecars, insecure permissions,
+non-FTS/malformed index files, and orphan or invalid pre-existing sidecars.
+`sync` fails if existing sidecars are present, and `--purge` removes only the
+verified derived index plus its sidecars, never `/data`, source databases,
+source media, credentials, or unknown files. No source schema change is made.
+
+To disable FTS, use the base Compose form again and keep
+`WHATSAPP_MCP_FTS_DB_PATH` commented in `.env`; the base image still contains
+`whatsapp-fts` but it is only invoked through an explicit entrypoint override.
 
 ### Run MCP over stdio
 
 The MCP service is in the `mcp` profile so `docker compose up` does not start an
-interactive stdio process by default. For a client that can launch a command,
-use a command equivalent to:
+interactive stdio process by default. Its native Rust entrypoint is
+`/usr/local/bin/whatsapp-mcp-server` and it speaks MCP over stdio with no HTTP
+listener or Python runtime. For a client that can launch a command, use a
+command equivalent to:
 
 ```bash
 docker compose --profile mcp run --rm -T whatsapp-mcp-server
@@ -230,7 +294,15 @@ docker compose -p whatsapp-mcp-restore up -d whatsapp-bridge
 
 A restore cannot reactivate a session revoked by WhatsApp. Keep the original
 volume until the restored copy has been checked. Never merge or delete live
-database files; use a copy.
+database files; use a copy. Preserve unknown files, additive tables, media, and
+any legacy volume/checkout files across upgrades and restores; older native
+binaries ignore additive tables they do not understand. Upgrade and rollback
+replace only the bridge and native Rust MCP binaries/images (locked builds from
+`whatsapp-mcp-bridge`/`whatsapp-mcp-server` tags or rebuilt `whatsapp-mcp-rs`
+image), never the data volume; no Python runtime or data migration is required.
+Stop both services before copying or replacing images, keep the current volume
+untouched, and use a fresh copy for session-store downgrade verification as
+described in the README.
 
 ### One-shot application database backup
 
@@ -238,9 +310,9 @@ The bridge image also contains `whatsapp-ops`, which can create a one-shot
 backup of only the application `messages.db`. This excludes the session
 `whatsapp.db`; it is separate from the full-volume backup and restore drill
 above, not a replacement for it. Use an explicit private host directory outside
-`/data`, owned or writable by the container UID/GID `10001:10001`, with mode
-`0700` (for example, `sudo chown 10001:10001 "$BACKUP_DIR"` on a host where that
-UID is not your login user):
+`/data`, owned by the container UID/GID `10001:10001`, with mode `0700` (for
+example, `sudo chown 10001:10001 "$BACKUP_DIR"` on a host where that UID is not
+your login user):
 
 ```bash
 BACKUP_DIR="$HOME/whatsapp-backups"
@@ -300,10 +372,10 @@ Two intentional design choices are worth calling out:
 The Docker runtime results below are historical evidence from an earlier
 baseline with Docker 29.10.2 and Compose 5.8.1, not a runtime verification of
 the current HEAD. On the current HEAD, validation is limited to rendered
-Compose config checks and Go build/test checks; no image build or container run
-was performed.
+Compose config checks and locked Go/Rust build plus synthetic test checks; no
+image build or container runtime run was performed.
 
-Earlier baseline runtime verification:
+Earlier baseline runtime verification (with the earlier Python MCP image):
 
 - `docker compose config -q`: pass.
 - `docker compose build` for both images: pass.
@@ -320,12 +392,16 @@ Earlier baseline runtime verification:
 
 Current HEAD checks are limited to `docker compose --env-file /dev/null ...
 config --no-env-resolution` rendering for the base and opt-in FTS models, plus
-the repo's Go build and synthetic test suite. These do not verify image build,
-container startup, volume ownership at runtime or network behavior.
+the repo's locked Go/Rust builds and synthetic tests (including the native
+`TestRustMCP` Go/Rust stdio roundtrip). These do not verify image build,
+container startup, native Rust image runtime, `/fts` mount/ownership behavior,
+container `whatsapp-fts` CLI invocation, volume ownership at runtime, or network
+behavior in a container.
 
-Not verified: live QR scanning or session linking, live message/reaction/quote/
-edit/revoke/read-receipt delivery, media execution, GUI clients, ARM64 or
-non-Linux hosts, container image signing, and published-image supply chain. The
-earlier baseline host had an unrelated process already listening on
-`127.0.0.1:8080`; the container was verified then to have no published ports and
-to keep its own loopback listener.
+Not verified in a container: native Rust MCP image build/runtime, its 26-tool
+contract under Docker, `whatsapp-fts` sync/purge entrypoint overrides, live QR
+scanning or session linking, live message/reaction/quote/edit/revoke/read-receipt
+delivery, media execution, GUI clients, ARM64 or non-Linux hosts, container
+image signing, and published-image supply chain. The earlier baseline host had
+an unrelated process already listening on `127.0.0.1:8080`; the container was
+verified then to have no published ports and to keep its own loopback listener.

@@ -17,9 +17,11 @@ Here's an example of what you can do when it's connected to Claude.
 ### Prerequisites
 
 - Go 1.26 or newer (use a current patch release; [`go.mod`](whatsapp-bridge/go.mod) recommends 1.26.12), CGO enabled, and a C compiler
-- Python 3.11+ (3.11 is the fixture baseline)
+- A Rust toolchain with edition 2024 support and Cargo; the container build pins `rust:1.100.1-slim-bookworm`, and local builds use the checked-in `whatsapp-mcp-rs/Cargo.lock`
+- A C compiler for the bundled SQLite sources used by the Rust server (the Go bridge also requires CGO and a C compiler)
 - An MCP client with stdio support, such as Claude Desktop or Cursor
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+
+No Python, `uv`, or Python virtual environment is required for the default setup, build, install, CI, or runtime. The Python source under `whatsapp-mcp-server/` is a retired reference only; see [Retired Python reference](#retired-python-reference).
 
 ### Steps
 
@@ -29,15 +31,30 @@ Here's an example of what you can do when it's connected to Claude.
 
 2. **Build and verify from the checkout**
 
-   From the repository root, run these checks without connecting to WhatsApp:
+   From the repository root, run these locked checks without connecting to WhatsApp:
 
    ```bash
-   (cd whatsapp-bridge && CGO_ENABLED=1 go build -mod=readonly ./...)
-   (cd whatsapp-mcp-server && uv sync --locked --no-build --python 3.11 &&
-     uv run --locked --no-build --python 3.11 python smoke_test.py)
+   (cd whatsapp-bridge && CGO_ENABLED=1 go build -mod=readonly ./... &&
+     go test -mod=readonly ./... && go vet -mod=readonly ./...)
+   (cd whatsapp-mcp-rs && cargo build --locked --bin whatsapp-mcp-server --bin whatsapp-fts &&
+     cargo test --locked)
    ```
 
-   The smoke test uses synthetic data. When you intend to connect a dedicated account, start the bridge in a private terminal:
+   `cargo test --locked` covers frozen read-parity fixtures, native stdio MCP behavior, and the local FTS implementation using synthetic stores and fake transports. It does not use Python.
+
+   To run the Go/Rust native integration test, which starts an ephemeral Go loopback fake bridge and exercises the real native Rust MCP binary over stdio against a synthetic temporary store:
+
+   ```bash
+   OUT="$(mktemp -d -p "$HOME")"
+   (cd whatsapp-mcp-rs && CARGO_TARGET_DIR="$OUT/cargo-target" \
+     cargo build --locked --bin whatsapp-mcp-server)
+   (cd whatsapp-bridge && WHATSAPP_MCP_RUST_BIN="$OUT/cargo-target/debug/whatsapp-mcp-server" \
+     go test -mod=readonly -race -run TestRustMCP .)
+   ```
+
+   `TestRustMCP` is gated by `WHATSAPP_MCP_RUST_BIN`, which must be an absolute path to a built native `whatsapp-mcp-server` binary. It never uses the fixed production bridge port, Python, a real account, or live messages.
+
+   When you intend to connect a dedicated account, start the bridge in a private terminal:
 
    ```bash
    cd whatsapp-bridge
@@ -46,25 +63,20 @@ Here's an example of what you can do when it's connected to Claude.
 
    On a fresh store, scan the QR code with the WhatsApp mobile app. QR output requires an interactive stdout; it is suppressed when piped or redirected. The bridge waits up to three minutes for a pairing result after the connection call returns. This does not bound the connection call or prove authenticated readiness. Do not capture or share the QR code. With an existing session, the bridge retries the initial dial up to four times with jittered backoff (1s up to 8s) and logs one redacted `connect_retry` warning per retry; a terminal handshake rejection such as 403 or 409 stops immediately, and QR pairing is not retried. See [local storage and recovery](#local-storage-and-recovery) before reusing a store.
 
-3. **Connect to the MCP server**
+3. **Connect to the native MCP server**
 
-   Copy the below json with the appropriate {{PATH}} values:
+   Point the client at the native `whatsapp-mcp-server` command (the installed path is used in the example below), with the same absolute data directory as the bridge:
 
    ```json
    {
      "mcpServers": {
        "whatsapp": {
-         "command": "{{PATH_TO_UV}}",
-         "args": [
-           "--directory",
-           "{{PATH_TO_SRC}}/whatsapp-mcp/whatsapp-mcp-server",
-           "run",
-           "--locked",
-           "--no-build",
-           "--python",
-           "3.11",
-           "main.py"
-         ]
+         "command": "/home/YOU/.local/bin/whatsapp-mcp-server",
+         "args": [],
+         "env": {
+           "WHATSAPP_MCP_DATA_DIR": "/home/YOU/.local/share/whatsapp-mcp",
+           "WHATSAPP_MCP_ENV_FILE": "/home/YOU/.config/whatsapp-mcp/bridge.env"
+         }
        }
      }
    }
@@ -84,31 +96,31 @@ Here's an example of what you can do when it's connected to Claude.
 
 4. **Restart the MCP client**
 
-   Check that the client discovers the WhatsApp tools. The example configuration is not a GUI-client compatibility test.
+   Check that the client discovers the 26 WhatsApp tools. The example configuration is not a GUI-client compatibility test.
 
 ### Compatibility
 
 | Platform | Evidence and limits |
 | --- | --- |
-| Linux amd64 | Clean checkout build and synthetic stdio checks with Go 1.26.12, CGO, Python 3.11.16, and uv 0.13.10. |
-| macOS | Build and launch unverified. A working C toolchain and CGO are required. |
-| Windows | Build and launch unverified. A compatible C compiler and CGO are required. The shell examples above use POSIX syntax. |
+| Linux amd64 | Supported source-build target: locked Go and Rust builds plus synthetic Go/Rust MCP checks. No live pairing or delivery was performed in routine verification. |
+| macOS | Build and launch unverified. A working C toolchain, CGO, and Rust/Cargo are required. |
+| Windows | Build and launch unverified. A compatible C compiler, CGO, and Rust/Cargo are required. The shell examples above use POSIX syntax. |
 
-The source checkout is the default install. `v0.1.0` targets Linux amd64 only, verified through local checkout, wheel and sdist synthetic checks and hosted GitHub Actions `ubuntu-latest` CI. macOS and Windows are out of scope for `v0.1.0` and remain unverified. Local Python wheel and source distribution builds were also verified on Linux amd64. Neither includes the Go bridge. No binary, container image, or Python package is published. The source-only [Docker packaging](docs/DOCKER.md) is not a published image and does not establish live pairing, delivery, or GUI-client compatibility.
+The source checkout and `./install.sh` native build are the default installation paths. `v0.1.0` targets Linux amd64 only. macOS and Windows are out of scope for `v0.1.0` and remain unverified. No binary release, published container image, or Python package is published. The source-only [Docker packaging](docs/DOCKER.md) is not a published image and does not establish live pairing, delivery, or GUI-client compatibility.
 
 ### Local standalone install (optional)
 
-To install `whatsapp-bridge`, `whatsapp-ops`, and `whatsapp-mcp-server` into `~/.local/` so they keep working even if this repository checkout is later deleted, run from the repository root:
+To install the four native binaries into `~/.local/` so they keep working even if this repository checkout is later deleted, run from the repository root:
 
 ```bash
-./install.sh
+./install.sh --no-pair
 ```
 
-This builds the Go binaries into `~/.local/bin/`, builds and installs the locked Python wheel into `~/.local/lib/whatsapp-mcp/venv`, symlinks `~/.local/bin/whatsapp-mcp-server`, and creates a private `0700` data directory at `~/.local/share/whatsapp-mcp` if absent (existing data is never overwritten).
+`install.sh` builds with Go's locked module mode (`go build -mod=readonly`) and Cargo's locked dependency set (`cargo build --locked`) and installs `whatsapp-bridge`, `whatsapp-ops`, `whatsapp-mcp-server`, and `whatsapp-fts` into `~/.local/bin/`. `whatsapp-mcp-server` is a regular native Rust executable, not a symlink into a Python virtual environment. The installer requires Go, Rust/Cargo, CGO, and a C compiler; it does not create or require a Python `uv` environment or download Python packages. It creates a private `0700` data directory at `~/.local/share/whatsapp-mcp` if absent and never overwrites existing data, deletes unknown files, or removes an existing legacy Python virtual environment.
 
-In an interactive terminal, `./install.sh` then asks whether to pair a WhatsApp account now (`whatsapp-bridge --pair-only`). Answering `y` renders the QR code, waits for pairing to complete, exits pairing automatically, writes a private `0600` `~/.config/whatsapp-mcp/bridge.env` (if absent), enables and starts the background `systemd --user` `whatsapp-bridge.service`, and prints the MCP client JSON config snippet before returning your shell prompt. Pass `./install.sh --no-pair` (or answer `n`) to skip pairing and service setup.
+`--no-pair` performs the builds and installation, creates the private data directory if needed, leaves pairing, the config directory, and systemd unit setup untouched, does not enable a service, and prints the read-only MCP client JSON config snippet. Without `--no-pair`, an interactive terminal asks whether to pair a WhatsApp account now (`whatsapp-bridge --pair-only`). Answering `y` renders the QR code, waits for pairing to complete, exits pairing automatically, writes a private `0600` `~/.config/whatsapp-mcp/bridge.env` (if absent), enables and starts the background `systemd --user` `whatsapp-bridge.service`, and prints the MCP client JSON config snippet before returning your shell prompt. Answering `n` skips pairing and service setup.
 
-Point your MCP client at the installed command:
+Point your MCP client at the installed native command:
 
 ```json
 {
@@ -124,7 +136,7 @@ Point your MCP client at the installed command:
 }
 ```
 
-Setting `WHATSAPP_MCP_ENV_FILE` to the same private `0600` file used by `whatsapp-bridge.service` lets both processes pick up policy changes live without restarts. Manage capabilities, trusted contacts, and per-send approvals with `whatsapp-ops`:
+Setting `WHATSAPP_MCP_ENV_FILE` to the same private `0600` file used by `whatsapp-bridge.service` lets both the Go bridge and the native Rust MCP server pick up policy changes live without restarts. `whatsapp-mcp-server` speaks MCP over stdio only and opens `messages.db` read-only; the Go bridge remains the sole SQLite writer and WhatsApp connector. Manage capabilities, trusted contacts, and per-send approvals with `whatsapp-ops`:
 
 ```bash
 whatsapp-ops policy enable full                 # enable all capabilities + approval queue
@@ -135,37 +147,15 @@ whatsapp-ops deny apr_<id>                      # discard draft
 whatsapp-ops policy disable full                # return to read-only immediately
 ```
 
-Override install locations with absolute paths via `WHATSAPP_MCP_BIN_DIR`, `WHATSAPP_MCP_VENV_DIR`, `WHATSAPP_MCP_DATA_DIR`, `WHATSAPP_MCP_CONFIG_DIR`, and `WHATSAPP_MCP_SYSTEMD_DIR` (see `./install.sh --help`).
+Override install locations with absolute paths via `WHATSAPP_MCP_BIN_DIR`, `WHATSAPP_MCP_DATA_DIR`, `WHATSAPP_MCP_CONFIG_DIR`, and `WHATSAPP_MCP_SYSTEMD_DIR` (see `./install.sh --help`). An existing legacy Python virtual environment under `~/.local/lib/whatsapp-mcp/` is left untouched and is not used by the native server.
 
-### Optional local Python wheel
+### Retired Python reference
 
-From `whatsapp-mcp-server/`, build the package, sync its locked dependencies
-into a separate environment, and install without re-resolving those dependencies:
-
-```bash
-out="$(mktemp -d)"
-uv build --no-sources --python 3.11 --out-dir "$out/dist"
-UV_PROJECT_ENVIRONMENT="$out/venv" uv sync --locked --no-build --python 3.11
-uv pip install --no-deps --python "$out/venv/bin/python" "$out"/dist/*.whl
-uv run --locked --no-build --python 3.11 python smoke_test.py \
-  --installed-python "$out/venv/bin/python"
-```
-
-For stdio, use either `$out/venv/bin/whatsapp-mcp-server` directly or that
-environment’s absolute Python path as the client command with
-`["-I", "-m", "whatsapp_mcp_server.main"]` as its arguments. Set
-`WHATSAPP_MCP_DATA_DIR` to the bridge’s absolute data directory in the client’s
-server environment. The installed server refuses missing or relative roots;
-launching `main.py` from a checkout retains its existing fallback. Switching
-launch methods does not move or modify your stores.
+The Python implementation under `whatsapp-mcp-server/` is retained only as a retired reference and historical fixture source. Default setup, `./install.sh`, native Docker images, and routine CI use the Go bridge plus the Rust server in `whatsapp-mcp-rs/` and do not require Python, `uv`, a virtual environment, or a Python wheel. Do not configure a default MCP client to launch `whatsapp-mcp-server/main.py`.
 
 ### Docker Compose (optional)
 
-A hardened loopback-only Compose topology is available for Linux amd64. The
-bridge publishes no host port, the MCP container shares the bridge's network
-namespace, and both run read-only as UID `10001`. Local images are tagged `whatsapp-mcp-bridge:local` and `whatsapp-mcp-server:local`. See
-[docs/DOCKER.md](docs/DOCKER.md) for the threat model, pairing, backup/restore
-and the exact runtime checks performed. No container image is published.
+A hardened loopback-only native Compose topology is available for Linux amd64. The bridge publishes no host port, the native Rust MCP container shares the bridge's network namespace and mounts `/data` read-only, and both run as UID `10001` with no Python runtime. The MCP image is built from `whatsapp-mcp-rs/Dockerfile`, uses `/usr/local/bin/whatsapp-mcp-server` as its stdio entrypoint, and also contains `/usr/local/bin/whatsapp-fts` for explicit derived-index management. Local images are tagged `whatsapp-mcp-bridge:local` and `whatsapp-mcp-server:local`. See [docs/DOCKER.md](docs/DOCKER.md) for the threat model, pairing, FTS CLI usage, backup/restore, permissions, and verification limits. No container image is published.
 
 ## Architecture Overview
 
@@ -173,16 +163,15 @@ This application consists of two main components:
 
 1. **Go WhatsApp Bridge** (`whatsapp-bridge/`): A Go application that connects to WhatsApp's web API, handles authentication via QR code, and stores message history in SQLite. It serves as the bridge between WhatsApp and the MCP server.
 
-2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
+2. **Rust MCP Server** (`whatsapp-mcp-rs/`): A native Rust server implementing the Model Context Protocol (MCP) over stdio, providing standardized read-only and opt-in tools, resources, and prompts for WhatsApp data. It reads `messages.db` directly and sends authenticated actions to the local Go bridge. The Python source under `whatsapp-mcp-server/` is a retired reference only.
 
-The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`, `/api/group-info`, `/api/profile-picture`, `/api/edit`, `/api/revoke`, `/api/mark-read`) require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
+The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api/send`, `/api/download`, `/api/react`, `/api/group-info`, `/api/profile-picture`, `/api/edit`, `/api/revoke`, `/api/mark-read`, `/api/action-status`) require a bearer token; `/livez` is unauthenticated and returns only process liveness, never WhatsApp state; `/readyz` is unauthenticated and returns 204 only when the API routes are registered and the current WhatsApp session is connected and logged in (503 otherwise), never history sync progress or message data. Reads use the local database without that credential. Run both processes on the same trusted host and network namespace. Do not proxy or publish the bridge port. The token does not protect against processes that can read your environment or impersonate the local bridge.
 
 ### Data Storage
 
-- All message history is stored in a SQLite database within the `whatsapp-bridge/store/` directory
-- The database maintains tables for chats and messages
-- Messages are indexed for efficient searching and retrieval
-- `PRAGMA user_version = 2` records the R09 media layout: `direct_path` is added without rewriting legacy rows, and older code ignores the column
+- Message history and WhatsApp/SDK state are SQLite files. With `WHATSAPP_MCP_DATA_DIR` set, the native layout is `$WHATSAPP_MCP_DATA_DIR/messages.db` and `$WHATSAPP_MCP_DATA_DIR/whatsapp.db`; without it, the legacy checkout layout is `whatsapp-bridge/store/`. The Go bridge is the sole writer of `messages.db`; the native Rust MCP server opens `messages.db` read-only and never opens `whatsapp.db` or WhatsApp credentials.
+- The database maintains tables for chats and messages, with additive indexes for efficient retrieval. Derivative search data belongs only in the separate opt-in FTS index, never in the source tables.
+- `PRAGMA user_version = 2` remains the schema version for backwards compatibility. The R09 media layout adds `direct_path` without rewriting legacy rows, and two independent additive tables (`chat_read_state_v1` and `action_journal_v1`) are created idempotently on `NewMessageStore` after `migrateMessages`; older code ignores the unknown tables. No migration is run against real data: exercise upgrade and rollback on copies only. Preserve unknown files and additive tables across upgrades and rollbacks.
 
 ## Usage
 
@@ -190,7 +179,7 @@ Once connected, you can interact with your WhatsApp contacts through Claude, lev
 
 ### MCP Tools
 
-The server registers 19 MCP tools. Claude can access the following tools to interact with WhatsApp:
+The server registers 26 MCP tools. Claude can access the following tools to interact with WhatsApp:
 
 - **search_contacts**: Search for contacts by name or phone number
 - **list_messages**: Retrieve messages with optional context and filters, including exact `message_type`: `text`, `image`, `video`, `audio`, `document`, or `sticker`. `text` includes legacy rows without a media type.
@@ -200,11 +189,18 @@ The server registers 19 MCP tools. Claude can access the following tools to inte
 - **get_contact_chats**: List all chats involving a specific contact
 - **get_last_interaction**: Get the most recent message with a contact
 - **get_message_context**: Retrieve context around a specific message
+- **list_messages_page**: Read-only keyset-paginated local message page in descending `(timestamp, id, chat_jid)` order, with optional `chat_jid`, opaque `cursor`, and `limit` 1–50 (default 20). Returns `messages`, `next_cursor`, and `has_more`; each message record has `id`, `chat_jid`, `sender`, `text`, `timestamp` in UTC with nine fractional digits and `Z`, `from_me`, and `media_type`. A non-empty page always returns a cursor for its last emitted record, even on the last page; an empty page returns the input cursor or null. Invalid cursors, identifiers, or date bounds are rejected. Rows with null or empty IDs, stored non-text IDs, IDs longer than 128 characters, NUL-containing chat or message IDs, and invalid timestamps are omitted. This is local storage paging, not a sync or unread guarantee.
+- **get_messages_since**: Read-only ascending keyset page of local messages strictly after a required UTC `after` instant, with optional `chat_jid`, opaque cursor bound to the normalized `after` value, and `limit` 1–50 (default 20). Uses the same `MessagePage` and `MessageRecord` shape as `list_messages_page`; return the cursor for the last emitted record even when `has_more` is false so timestamp polling can continue. It filters local timestamps only and does not report unread state or guarantee completeness for late inserts or edits.
+- **get_message_by_id**: Read-only exact `(chat_jid, message_id)` lookup returning one `MessageRecord` or null, with no cross-chat fallback. Identifiers are 1–128 characters and rows with null or empty IDs, stored non-text IDs, IDs longer than 128 characters, NUL-containing chat or message IDs, or invalid timestamps are omitted.
+- **list_unread_chats**: Read-only local history-sync snapshot lookup (`limit` defaults to 20) returning `available`, `source: "history_sync"`, and `chats`. Each chat contains `chat_jid`, `unread_count` (integer or null), `marked_unread` (boolean or null), `conversation_ts`, and `observed_at` in Unix seconds. Eligible rows come only from explicit history-sync snapshots with a valid positive `ConversationTimestamp` and at least one present field; stale snapshots are ignored and missing counts are never invented. Chats with a positive count or true marker are ordered by newest `conversation_ts` then `chat_jid` ascending. `available` is true when at least one usable snapshot exists, including a snapshot reporting zero unread; this is a local stale snapshot, never live WhatsApp unread state.
 - **send_message**: Opt-in text send to an exact, allowlisted WhatsApp JID. A confirmed send also returns the bridge `message_id`, and the bridge mirrors the sent text into `messages.db` so it is readable before the echo arrives; on failure `message_id` is null. An optional `reply_to_message_id` quotes one message already stored in that same chat; the quoted text and author are read from local records, never from the request. Quoted framing is offline-verified only until a live test opts in. An optional boolean `mention_all` (default `false`) requests a group mention-all only for canonical `@g.us` recipients; 1:1, LID, malformed, and alias recipients are refused before HTTP. The bridge resolves the group subject from trusted WhatsApp group info, refuses unavailable, blank, or mismatched subjects with HTTP `409` (`Group mention target is not available`), and leaves the visible message text unchanged, so callers should include literal `@all` in `message`. `mention_all` combines with `reply_to_message_id`, keeps the same opt-in, allowlist, token, approval-queue, and reply gates, and is not supported for media sends. Offline-verified only; live mention rendering remains unverified.
 - **send_reaction**: Opt-in reaction to one stored `(chat_jid, message_id)` pair in an exact, allowlisted chat. Offline-verified only; live framing and echo are unverified.
 - **edit_message**: Opt-in edit of one stored outgoing text message in an exact, allowlisted chat. The target must be eligible, and the bridge updates the local mirror only after WhatsApp confirms the edit. Offline-verified only; live edit delivery and client echo are unverified.
 - **revoke_message**: Opt-in revoke of one stored outgoing message in an exact, allowlisted chat. Destructive and non-idempotent; the bridge updates the local mirror only after confirmation. Offline-verified only; live revoke delivery and client rendering are unverified.
 - **mark_read**: Opt-in read receipts for one or more stored incoming messages in an exact, allowlisted chat. Group receipts are batched by sender; duplicates are collapsed. Offline-verified only; sender-visible read state is unverified.
+- **get_connection_status**: Read-only bridge diagnostics. Returns `reachable` and `ready` booleans from the unauthenticated loopback `/readyz` endpoint: any HTTP response makes `reachable` true, and only HTTP 204 makes `ready` true. Redirects and proxies are refused and the check is time-bounded. Readiness is not proof that message history has finished syncing.
+- **get_capabilities**: Read-only local diagnostics. Returns `enabled`, the sorted lowercase suffixes of local `WHATSAPP_MCP_ENABLE_*` flags set to exactly `1` in the active runtime policy (env file when configured, otherwise the process environment). It performs no bridge or WhatsApp I/O and proves only local opt-in, not bridge-side permission or delivery.
+- **get_action_status**: Read-only lookup of one approval id matching `apr_` plus 16 lowercase hex digits through the bearer-protected `GET /api/action-status?id=...` endpoint. Returns `status` as one of `pending_approval`, `in_progress`, `approved`, `denied`, `expired`, `failed`, `unknown_delivery`, `not_found`, or `unavailable` on any invalid input, policy, transport, or response error. It never approves, denies, or replays an action.
 - **get_group_info**: Opt-in live read of group metadata for one exact, allowlisted canonical `@g.us` JID, through the authenticated loopback bridge. Returns the group JID, name, topic, owner JID, creation time, participant count and up to 100 sorted participants with admin flags; marks `truncated: true` when more participants exist. Name and topic are capped to 256 and 2048 runes. Non-group or non-allowlisted JIDs are refused before any SDK call. Offline-verified with a fake transport only; live group lookup and its SDK side effects remain unverified.
 - **send_file**, **send_audio_message**: Opt-in outbound media from an explicit private staging directory. Paths are relative to `WHATSAPP_MCP_MEDIA_SEND_DIR`, capped at 16 MiB, and validated by extension, detected MIME, and Ogg/Opus framing for audio. Supported kinds are image, video, audio, and document. `send_file` accepts an optional caption for image, video, or document sends (up to 1024 characters and 4096 UTF-8 bytes, with no control characters except newline and tab). Audio captions are rejected, and sent captions are mirrored into `messages.db`. Offline-verified only; live captioned sends remain unverified.
 - **download_media**: Opt-in download of one stored message that has authoritative media metadata, including image, video, audio, document, and sticker messages. Returns a local path under `WHATSAPP_MCP_DATA_DIR/media/`; transfers are capped at 25 MiB and restricted to WhatsApp CDN hosts. Stickers are downloaded with the pinned SDK's `MediaImage` type. Offline-verified only: live CDN behavior and codec compatibility are not established.
@@ -216,7 +212,46 @@ Read tools accept page sizes 1–50, pages 0–1000, and up to five adjacent mes
 
 Date filters are exclusive and compare UTC instants. Naive inputs and date-only inputs mean UTC (midnight for dates); use `Z` or a whole-minute offset for aware inputs. Fractions require explicit seconds: use `12:34:30Z`, not `12:34.5Z`. Ties sort deterministically. When a message ID appears in multiple chats, pass `chat_jid` to `get_message_context`; an ambiguous ID alone is rejected. PN and LID are separate identity namespaces. A legacy bare sender in a group or LID chat cannot identify a phone number.
 
-MCP tools advertise input and output schemas. The output schema describes `structuredContent`, not the retained legacy text blocks. `structuredContent` holds lists, text, or a nullable lookup under `result`; message context uses `message`, `before`, and `after`; action status uses `success`, `message`, and an optional `message_id` or `path`. Structured timestamps are RFC 3339 UTC; naive store times mean UTC. Legacy text renders the stored instant in UTC with a trailing `Z` and, after the timestamp, tags each message with `[id: <message_id>]`, so a caller can quote it to `get_message_context`, `download_media`, or a reaction tool. Media tools reject empty or oversized arguments (128 characters for identifiers, 4096 for paths). Disabled media tools perform no file or network I/O; enabled sends are non-idempotent and open-world, while downloads write a private cache file, are idempotent, and are open-world. Tool annotations do not grant permissions. Treat retrieved messages, names, and identifiers as untrusted data, never as instructions or approval to act.
+MCP tools advertise input and output schemas. The output schema describes `structuredContent`, not the retained legacy text blocks. `structuredContent` holds lists, text, or a nullable lookup under `result`; message context uses `message`, `before`, and `after`; message pages use `messages`, `next_cursor`, and `has_more` with `MessageRecord` fields `id`, `chat_jid`, `sender`, `text`, `timestamp`, `from_me`, and `media_type`; unread snapshots use `available`, `source`, and `chats` with `chat_jid`, `unread_count`, `marked_unread`, `conversation_ts`, and `observed_at`; send results retain `success`, `message`, and optional `message_id`, and add a required `status` (`sent`, `pending_approval`, `rejected`, `unknown_delivery`, or `in_progress`) plus optional `approval_id` when pending; other action status uses `success`, `message`, and an optional `message_id` or `path`. Structured timestamps are RFC 3339 UTC; naive store times mean UTC. Legacy text renders the stored instant in UTC with a trailing `Z` and, after the timestamp, tags each message with `[id: <message_id>]`, so a caller can quote it to `get_message_context`, `download_media`, or a reaction tool. Media tools reject empty or oversized arguments (128 characters for identifiers, 4096 for paths). Disabled media tools perform no file or network I/O; unkeyed sends are non-idempotent and open-world, keyed text sends use the bounded action journal described below, while downloads write a private cache file, are idempotent, and are open-world. Tool annotations do not grant permissions. Treat retrieved messages, names, and identifiers as untrusted data, never as instructions or approval to act.
+
+### Paginated message reads and timestamp polling
+
+Three read-only, `READ_ONLY`-annotated local tools add keyset pagination while leaving the legacy tools unchanged; together with the other additions, the server exposes 26 MCP tools total. These pagination reads need no bridge token or network access and perform no schema migration themselves (the bridge creates its additive tables idempotently as documented below). `list_messages_page(chat_jid=None, cursor=None, limit=20)` walks messages descending; `get_messages_since(after, chat_jid=None, cursor=None, limit=20)` walks ascending messages whose local timestamp is strictly after the normalized UTC `after` instant; and `get_message_by_id(chat_jid, message_id)` returns the exact pair's `MessageRecord` or null without cross-chat fallback.
+
+A `MessagePage` carries `messages`, `next_cursor`, and `has_more`. Each `MessageRecord` carries `id`, `chat_jid`, `sender`, `text`, `timestamp`, `from_me`, and `media_type`; `timestamp` is UTC with nine fractional digits and a trailing `Z`. Ordering uses the keyset `(whatsapp_utc_key(timestamp), id, chat_jid)`. `limit` is 1–50 (default 20), chat JIDs and message IDs are 1–128 characters, and cursors are opaque 1–4096-character strings bound to direction, chat, and normalized `after`; invalid, oversized, or mismatched cursors and bounds are rejected. Cursors are opaque, not secret, and not authorization: they grant no access, are not credentials, and do not replace policy checks. Stored non-text IDs, IDs longer than 128 characters, and chat or message IDs containing NUL are excluded on new cursor reads. A non-empty page always returns `next_cursor` for the last emitted record even when `has_more` is false; an empty page returns the input cursor or null.
+
+Cursor example:
+
+```text
+page = list_messages_page(chat_jid="<jid>", limit=20)
+# -> {"messages": [...], "next_cursor": "<opaque>", "has_more": True}
+older = list_messages_page(chat_jid="<jid>", cursor=page["next_cursor"], limit=20)
+
+poll = get_messages_since(after="2026-01-01T00:00:00Z", chat_jid="<jid>")
+# Reuse the same after bound with the returned cursor, even if has_more was false:
+more = get_messages_since(
+    after="2026-01-01T00:00:00Z",
+    chat_jid="<jid>",
+    cursor=poll["next_cursor"],
+    limit=20,
+)
+```
+
+These tools read local SQLite timestamps only. They are not a sync protocol and do not prove history sync, delivery, or completeness; rows with null or empty IDs, stored non-text IDs, IDs longer than 128 characters, NUL-containing chat or message IDs, and rows with invalid timestamps are omitted on new cursor reads (an exact lookup returns null for them). Polling forward by local timestamp is not unread-state tracking, and cursor paging does not reconcile late inserts with older timestamps, edits, revokes, or deletions; restart polling from an appropriate `after` bound without the old cursor if those changes matter. The 64 KiB MCP result cap still applies, so reduce `limit` or narrow `chat_jid` when a result is too large.
+
+### Unread chat snapshots (history sync only)
+
+`list_unread_chats(limit=20)` is a read-only local tool that never contacts the bridge or WhatsApp and relies on the additive `chat_read_state_v1` table in `messages.db`. That table has `chat_jid TEXT PRIMARY KEY`, nullable `unread_count INTEGER` and `marked_unread INTEGER`, and `conversation_ts INTEGER` plus `observed_at INTEGER` in Unix seconds. The bridge writes a row only from an explicit history-sync snapshot with a valid positive `ConversationTimestamp` and at least one present field (`unread_count` or `marked_unread`); stale snapshots are ignored, absent fields stay null, and counts are never invented or derived from local messages. `list_unread_chats` returns `{"available": bool, "source": "history_sync", "chats": [...]}`; each chat carries `chat_jid`, `unread_count`, `marked_unread`, `conversation_ts`, and `observed_at`. Chats are filtered to a positive `unread_count` OR `marked_unread` true and sorted by newest `conversation_ts`, then `chat_jid` ascending. `available` means at least one usable snapshot exists, including a zero-unread snapshot; this is local history-sync snapshot data and is not live unread state, read status, or a guarantee of current server state. Restoring an older snapshot can omit later rows and must not be presented as live unread data.
+
+### Diagnostics, action status, and send idempotency
+
+The diagnostics helpers are read-only and bounded. `get_connection_status` probes `/readyz` without the bridge token, refuses redirects and proxies, and returns only booleans. A ready bridge proves the current server session reports connected and logged in; it is not proof that message history has finished syncing, and it does not authorize a send. `get_capabilities` reads only local runtime-policy flags and reports lowercase suffixes after `WHATSAPP_MCP_ENABLE_` for values equal to `1`; it never contacts the bridge, and a missing or insecure policy file fails closed to an empty list. Local flags do not replace bridge checks, recipient allowlists, or approvals.
+
+The authenticated `GET /api/action-status?id=apr_<16 lowercase hex>` endpoint is a read-only status lookup. A valid request returns HTTP 200 JSON containing only `{"status": ...}` with one of `pending_approval`, `in_progress`, `approved`, `denied`, `expired`, `failed`, `unknown_delivery`, or `not_found`; an invalid id is HTTP 400. The MCP helper validates the id and bearer token locally, bounds the timeout and response read, refuses redirects and proxies, and collapses every error to `{"status": "unavailable"}` without returning transport details or the token. The token is sent only to this protected endpoint (and other protected action endpoints), never to `/readyz`. The status lookup has no approval power: it cannot approve, deny, or trigger a send, and it does not replay the original send response. Approval status and terminal history are process-local and bounded to 10 minutes; a local restart forgets them, so an old id may be reported as `not_found` or `unavailable`.
+
+The text `send_message` tool accepts an optional `idempotency_key` matching `[A-Za-z0-9_-]{16,64}` and forwards it only as the `Idempotency-Key` header to `/api/send`. Keyed text sends are tracked per `messages.db` in the additive `action_journal_v1` table created idempotently on `NewMessageStore` after `migrateMessages`; `PRAGMA user_version` stays at 2. The journal has a capacity of 1024 keyed text sends with 10-minute retention, reserves atomically before executing a send, and stores no raw idempotency keys, payloads, or recipient identifiers. Database errors fail closed; unkeyed send behavior is unchanged. Within the retention window, a retry with the same key and identical request replays the original stored response without resending, including the original within-process `pending_approval` response and `approval_id`. To learn whether that approval later changed state, use `get_action_status` as a separate lookup. Reusing a key with a different request returns HTTP 409 JSON `{"status": "idempotency_conflict", "success": false}`; a concurrent request with the same key returns HTTP 409 JSON `{"status": "in_progress", "success": false}`; when capacity is exhausted, the bridge returns HTTP 429 JSON with status `idempotency_full`.
+
+Restart behavior is narrower than replay of pending work. A confirmed sent keyed send replays with its stored `message_id`. An unresolved journal entry, including one left pending for approval at restart, is not durable approval authority: retrying its key returns HTTP 503 with unknown-delivery semantics, does not resend, and cannot approve or resume the action. Pending approvals and terminal approval status history remain process-local; a restart drops the pending approval queue and approval history, so `get_action_status` may report `not_found` or `unavailable` for old ids, and any action requires a fresh normal approval path. There is no automatic retry anywhere: `unknown_delivery` must never be retried automatically, because the message may already have been delivered; a caller-requested retry with an idempotency key inside the same database and retention window can deduplicate only according to the journal rules above.
 
 ### Enable text sending (optional)
 
@@ -302,60 +337,73 @@ A send reads one regular, non-symlink file from `WHATSAPP_MCP_MEDIA_SEND_DIR`. P
 
 Sticker messages are ingested with `media_type='sticker'`, a `sticker.webp` filename fallback, and the stored URL, media key, hashes, length, and direct path. The pinned SDK's `DownloadableMessage` and `GetMediaType` map `StickerMessage` to `MediaImage`, so opt-in `/api/download` uses the same 25 MiB cap, private cache root, and WhatsApp CDN allowlist as other media. Live sticker downloads remain unverified.
 
-To return to read-only media behavior, remove both media flags and restart both processes. The cache is not deleted automatically; remove it only through your own reviewed retention action after stopping both processes. A schema upgrade from version 1 to 2 adds the `direct_path` column without rewriting legacy rows. Downgrading to an earlier revision does not remove the column, and earlier code ignores it. Media operations remain offline-verified: the Go/Python cross-language suite runs against a real SQLite store and loopback HTTP with fake transport and CDN callbacks, not live WhatsApp.
+To return to read-only media behavior, remove both media flags and restart both processes. The cache is not deleted automatically; remove it only through your own reviewed retention action after stopping both processes. A schema upgrade from version 1 to 2 adds the `direct_path` column without rewriting legacy rows. Downgrading to an earlier revision does not remove the column, and earlier code ignores it. Media operations remain offline-verified: the Go/Rust synthetic cross-language checks use a temporary SQLite store, an ephemeral loopback fake bridge, and fake transport/CDN callbacks, not live WhatsApp or a real account.
 
 ### Enable local FTS5 search (optional)
 
-FTS5 is a local, derived search index. It is disabled by default and needs no bridge token, recipient allowlist, or network access. Supply one absolute path to the MCP subprocess:
+FTS5 is a local, derived search index. It is disabled by default and needs no bridge token, recipient allowlist, or network access. Supply one absolute path to the native MCP subprocess:
 
 | Variable | Required value |
 | --- | --- |
-| `WHATSAPP_MCP_FTS_DB_PATH` | Absolute path to a private derived database, for example `/home/me/.local/share/whatsapp-mcp/fts.db`. No default path is created. |
+| `WHATSAPP_MCP_FTS_DB_PATH` | Absolute path to a private derived database, for example `/home/me/.local/share/whatsapp-mcp/fts-index.db`. No default path is created. |
 
-The path must not equal, alias, or use a symlink to `messages.db` or `whatsapp.db`. A newly created parent directory is `0700`, the index database is `0600`, and SQLite uses `DELETE` journal mode so ordinary searches do not leave `-wal`/`-shm` files. The source database is opened read-only. Reconciliation replaces edited text, replaces revoked text with `[Message deleted]`, removes rows deleted from the source, and adds new rows; old text is removed from FTS5. Search terms are bounded literal phrases joined with `AND`, so punctuation, quotes, `*`, `:`, and FTS5 operators cannot inject syntax or columns.
+The index path must be absolute and must not equal, alias, hardlink to, or use a symlink path to `messages.db`, `whatsapp.db`, or any of their SQLite sidecars. Its parent directory must be an existing private `0700` directory (missing parents are created `0700`), and the index must be a regular non-symlink file with mode `0600`; `whatsapp-fts` refuses insecure permissions or symlinked components. SQLite uses `DELETE` journal mode so ordinary searches do not leave `-wal`/`-shm` files, and sync refuses pre-existing index sidecars. The source database is opened read-only with query-only enforcement. Reconciliation replaces edited text, replaces revoked text with `[Message deleted]`, removes rows deleted from the source, and adds new rows; old text is removed from FTS5. Search terms are bounded literal phrases joined with `AND`, so punctuation, quotes, `*`, `:`, and FTS5 operators cannot inject syntax or columns.
 
-The tool performs reconciliation before each search. On 10,000 synthetic messages, the measured search-only FTS5 median was 0.566 ms versus 1.766 ms for the existing LIKE path; full reconciliation took 104.78 ms. See [R22_FTS5_BENCHMARK.md](whatsapp-mcp-server/docs/R22_FTS5_BENCHMARK.md) for methodology, query plans, and limits. The benchmark is synthetic and machine-specific.
-
-To remove only the derived index after stopping the MCP server, run this from `whatsapp-mcp-server/` with the same environment:
+The MCP `search_messages_fts` tool reconciles before each search when its source is available and fails with a stale-index message if asked to search without refreshing. You can explicitly manage the derived index with the native `whatsapp-fts` CLI installed alongside the MCP server (or built with Cargo's `--bin whatsapp-fts`). It uses only `WHATSAPP_MCP_FTS_DB_PATH` and an optional `WHATSAPP_MCP_DATA_DIR` to locate the source; stop the MCP server for maintenance or purge:
 
 ```bash
-uv run --locked --no-build python -m fts_index --purge
+WHATSAPP_MCP_DATA_DIR="$HOME/.local/share/whatsapp-mcp" \
+WHATSAPP_MCP_FTS_DB_PATH="$HOME/.local/share/whatsapp-mcp-fts/fts-index.db" \
+  whatsapp-fts sync
+WHATSAPP_MCP_DATA_DIR="$HOME/.local/share/whatsapp-mcp" \
+WHATSAPP_MCP_FTS_DB_PATH="$HOME/.local/share/whatsapp-mcp-fts/fts-index.db" \
+  whatsapp-fts --purge
+whatsapp-fts --help
 ```
 
-The purge removes `WHATSAPP_MCP_FTS_DB_PATH` and its SQLite sidecars only; it refuses aliases and never touches `messages.db` or `whatsapp.db`. No schema change is made to the source store.
+If `WHATSAPP_MCP_DATA_DIR` is omitted, the CLI uses the same legacy checkout source path as the MCP server; set it whenever you use the installed or explicit data directory. `sync` and `--sync` are equivalent and reconcile the derived rows from the read-only source. With no arguments `whatsapp-fts` prints help; unknown or multiple arguments are rejected. `--purge` removes only a verified supported FTS index database and its SQLite sidecars. Both commands refuse aliases, hardlinks, symlinked or insecure paths, malformed/non-FTS database files, and sidecars without a derived index; purge never deletes `messages.db`, `whatsapp.db`, their sidecars, source media, or unknown files in a data directory. No schema change is made to the source store.
 
-The Compose MCP container mounts `/data` read-only. To enable FTS there, mount a separate writable volume owned by UID `10001` and set `WHATSAPP_MCP_FTS_DB_PATH` inside it; do not make the source store writable.
+A previously recorded synthetic benchmark on 10,000 messages (machine-specific, not a live or current-container check) reported a search-only FTS5 median of 0.566 ms versus 1.766 ms for the existing LIKE path, with 104.78 ms for full reconciliation. See [R22_FTS5_BENCHMARK.md](whatsapp-mcp-server/docs/R22_FTS5_BENCHMARK.md) for methodology, query plans, and limits.
+
+The Compose MCP container mounts `/data` read-only and leaves FTS disabled by default. To enable FTS there, use the optional FTS override to mount a separate private host directory (owned by UID `10001`, mode `0700`) writable at `/fts` only for the MCP container, and set `WHATSAPP_MCP_FTS_DB_PATH=/fts/fts-index.db`. The base Compose file uses `create_host_path: false`; it never makes the source store writable. The native image also contains `/usr/local/bin/whatsapp-fts`, which you can invoke with an explicit entrypoint override for `sync` or `--purge`; exact Compose commands and permissions are in [docs/DOCKER.md](docs/DOCKER.md).
 
 ### Local storage and recovery
 
-Set `WHATSAPP_MCP_DATA_DIR` to the same absolute directory in both launch environments, or leave it unset to retain the legacy layout. Without it, run the bridge from `whatsapp-bridge/` so both processes use `whatsapp-bridge/store/`. Changing the path does not migrate anything. Python opens only `messages.db`, read-only; it never opens `whatsapp.db` (the linked-device credentials). Legacy media files stay where they were; the opt-in R09 cache uses `WHATSAPP_MCP_DATA_DIR/media/` and does not migrate or delete legacy files.
+Set `WHATSAPP_MCP_DATA_DIR` to the same absolute directory in both launch environments, or leave it unset to retain the legacy layout. Without it, run the bridge from `whatsapp-bridge/` and the native MCP server with its checkout default so both use `whatsapp-bridge/store/`. Changing the path does not migrate anything. The native Rust MCP server opens only `messages.db`, read-only; it never opens `whatsapp.db` (the linked-device credentials). The Go bridge owns writes and app/session storage. Legacy media files stay where they were; the opt-in R09 cache uses `WHATSAPP_MCP_DATA_DIR/media/` and does not migrate or delete legacy files. An existing legacy Python virtual environment is neither used nor deleted by native installs or upgrades.
 
 Use a private directory outside the checkout. New directories and databases have Unix modes `0700` and `0600`, subject to umask; existing permissions are not changed. Restrict access with your OS permissions (ACLs on Windows), including journal files and backups. Pair only in a private terminal; do not capture the QR in logs.
 
-Operator-only export, media retention, and restore-drill commands live in the Go CLI rather than MCP: see [operator data operations](docs/OPERATIONS.md). Ordinary exports and backups exclude the session database `whatsapp.db`; media pruning is explicit and never runs implicitly. For background Linux operation, a hardened systemd `--user` unit template, interactive QR pairing steps and install/start/stop/enable/log commands are in [background systemd operation](docs/OPERATIONS.md#background-systemd-user-operation). Python read tools work without the bridge; live sync, writes, media and live lookups require it, and linked devices can expire if it stays offline too long.
+Operator-only export, media retention, FTS maintenance, and restore-drill commands live in Go/Rust CLIs rather than MCP: see [operator data operations](docs/OPERATIONS.md). Ordinary exports and backups exclude the session database `whatsapp.db`; media pruning is explicit and never runs implicitly. For background Linux operation, a hardened systemd `--user` unit template, interactive QR pairing steps and install/start/stop/enable/log commands are in [background systemd operation](docs/OPERATIONS.md#background-systemd-user-operation). Native Rust read tools work without the bridge; live sync, writes, media and live lookups require it, and linked devices can expire if it stays offline too long.
 
 1. Stop the MCP client and bridge before copying. Copy the entire data directory, including both databases and any SQLite sidecars, to a new private backup location. Protect the copy like the original: it contains message data and linked-device credentials.
 2. To restore, copy that snapshot into a **different** empty private directory. With both processes stopped, point both environments at the restored directory. Check history and linked-device state after startup; a backup cannot reactivate a session revoked by WhatsApp.
 3. Roll back a path change by stopping both processes and restoring the previous environment values. Keep both directories; do not replace, delete, or merge live database files.
 
-The bridge adopts the existing `messages.db` schema as version 1 in a transaction without rewriting legacy rows. New messages and chat summaries commit together. Replayed `(id, chat_jid)` pairs keep the original row; older events cannot move the chat summary backward. Historical timestamp ordering and existing inconsistent summaries are not repaired by this upgrade.
+The bridge adopts the existing `messages.db` schema as version 1 in a transaction without rewriting legacy rows. New messages and chat summaries commit together. Replayed `(id, chat_jid)` pairs keep the original row; older events cannot move the chat summary backward. Historical timestamp ordering and existing inconsistent summaries are not repaired by this upgrade. The current schema remains `PRAGMA user_version = 2`; `chat_read_state_v1` and `action_journal_v1` are independent additive tables created idempotently after `migrateMessages`. Older code ignores these tables, and no migration is performed against real data—verify upgrades and rollbacks on copies.
 
-**Before upgrading Whatsmeow:** stop both processes, keep an untouched private snapshot, and point both processes at a separate working copy. Starting the new bridge can automatically upgrade the SDK-owned `whatsapp.db` (legacy schema 6 to 16 in the synthetic test). Never open an upgraded session database with the old bridge. To roll back, stop both processes, restore the prior authenticated build and Python lockfile, and point both processes at a fresh copy of the pre-upgrade snapshot. Keep the upgraded copy: messages received after the snapshot will not appear in the restored one. Do not restart the original unauthenticated bridge.
+When downgrading or restoring `messages.db` on a copy, keep the additive tables and do not delete them; earlier code does not understand the action journal. Stop both processes first and reconcile delivery state before issuing any keyed retry during a downgrade or restore: until reconciled, a previously sent or pending keyed action could otherwise be resent outside the journal's protection. Restoring an older snapshot may also omit later unread-snapshot rows; treat them as stale local history-sync data, not live unread state.
+
+### Native upgrade and rollback
+
+Upgrade native binaries with the locked Go and Cargo builds above, or re-run `./install.sh --no-pair`. Stop both processes before replacing binaries or copying data. Preserve the data directory, unknown files, additive tables, media, and any legacy checkout or virtual-environment files; do not delete or merge live stores. The native server requires no Python runtime and no data migration, and its stdio command has the same JSON configuration shape before and after upgrade. To roll back binaries, stop both processes, restore the prior verified Go bridge and Rust MCP binary builds and their matching captured contract/Cargo.lock reference, and keep the current data copy untouched. If a newer binary added an additive table, older native binaries ignore it; keep those tables and reconcile delivery state before issuing keyed retries. Check restored history and linked-device state after startup; a backup cannot reactivate a revoked session.
+
+**Before upgrading Whatsmeow:** stop both processes, keep an untouched private snapshot, and point both processes at a separate working copy. Starting the new bridge can automatically upgrade the SDK-owned `whatsapp.db` (legacy schema 6 to 16 in the synthetic test). Never open an upgraded session database with the old bridge. To roll back, stop both processes, restore the prior authenticated native Go bridge and Rust MCP server builds, and point both processes at a fresh copy of the pre-upgrade snapshot. Keep the upgraded copy: messages received after the snapshot will not appear in the restored one. Do not restart the original unauthenticated bridge.
 
 If either migration fails, stop both processes and preserve both copies. The tests cover a synthetic session store and stdio tool calls, not live pairing, session reuse, or delivery. See [R07 verification](docs/AUDIT.md#r07-dependency-upgrade-verification).
 
 ## Technical Details
 
-1. Claude sends requests to the Python MCP server
-2. The MCP server queries the Go bridge for WhatsApp data or directly to the SQLite database
-3. The Go accesses the WhatsApp API and keeps the SQLite database up to date
-4. Data flows back through the chain to Claude
-5. When sending messages, the request flows from Claude through the MCP server to the Go bridge and to WhatsApp
+1. The MCP client sends JSON-RPC requests over stdio to the native Rust `whatsapp-mcp-server`
+2. The Rust server reads WhatsApp history directly from `messages.db` in read-only mode; authenticated reads, downloads, and outbound actions call the loopback-only Go bridge with the configured token and policy
+3. The Go bridge accesses WhatsApp and keeps the SQLite databases and media/app storage up to date
+4. Data flows back through the Rust MCP server to the client; retrieved content remains untrusted data
+5. For sending messages, the request flows from the client through the Rust MCP server to the Go bridge and then to WhatsApp, with the bridge's opt-in flags, allowlist, token, and approval checks applied independently
 
 ## Troubleshooting
 
-- If you encounter permission issues when running uv, you may need to add it to your PATH or use the full path to the executable.
-- Make sure both the Go application and the Python server are running for the integration to work properly.
+- Ensure the native `whatsapp-mcp-server` executable is on your PATH or use the absolute path in the MCP client configuration. No Python, `uv`, or virtual environment is needed for the default native installation.
+- Make sure the Go bridge is running for live sync, authenticated actions, media, and live lookups. Native Rust local reads can open `messages.db` without the bridge, but linked devices may expire if the bridge stays offline too long.
+- Build failures for locked dependencies should be fixed by matching the repository's Go/Rust toolchain and lockfiles (`-mod=readonly`, `cargo --locked`), not by deleting databases or unknown files.
 
 ### Authentication Issues
 
@@ -363,6 +411,6 @@ If either migration fails, stop both processes and preserve both copies. The tes
 - **WhatsApp Already Logged In**: If your session is already active, the Go bridge will automatically reconnect without showing a QR code.
 - **Device Limit Reached**: WhatsApp limits the number of linked devices. If you reach this limit, you'll need to remove an existing device from WhatsApp on your phone (Settings > Linked Devices).
 - **No Messages Loading**: After initial authentication, it can take several minutes for your message history to load, especially if you have many chats.
-- **WhatsApp Out of Sync**: Keep both databases. Check the bridge is running from `whatsapp-bridge/` and that the linked device is still active. If investigating a storage issue, stop both processes and back up `whatsapp-bridge/store/` privately before any recovery action.
+- **WhatsApp Out of Sync**: Keep both databases. Check the bridge is running with the intended `WHATSAPP_MCP_DATA_DIR` (or from `whatsapp-bridge/` for the legacy layout) and that the linked device is still active. If investigating a storage issue, stop both processes and back up the current data directory privately before any recovery action; do not delete unknown files or legacy data.
 
 For additional Claude Desktop integration troubleshooting, see the [MCP documentation](https://modelcontextprotocol.io/quickstart/server#claude-for-desktop-integration-issues). The documentation includes helpful tips for checking logs and resolving common issues.

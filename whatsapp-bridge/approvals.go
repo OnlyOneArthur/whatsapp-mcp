@@ -22,6 +22,7 @@ import (
 
 const (
 	maxPendingApprovals = 32
+	maxApprovalHistory  = 1024
 	approvalTTL         = 10 * time.Minute
 	maxApprovalPreview  = 160
 	maxOpsSocketPathLen = 104
@@ -88,12 +89,19 @@ type pendingApproval struct {
 	exec approvalExecFunc
 }
 
+type approvalHistoryEntry struct {
+	status string
+	exp    time.Time
+}
+
 type approvalQueue struct {
-	mu     sync.Mutex
-	items  map[string]*pendingApproval
-	order  []string
-	now    func() time.Time
-	notify func(action, recipient, id string)
+	mu           sync.Mutex
+	items        map[string]*pendingApproval
+	order        []string
+	history      map[string]*approvalHistoryEntry
+	historyOrder []string
+	now          func() time.Time
+	notify       func(action, recipient, id string)
 }
 
 func newApprovalQueue(notify func(action, recipient, id string)) *approvalQueue {
@@ -101,9 +109,10 @@ func newApprovalQueue(notify func(action, recipient, id string)) *approvalQueue 
 		notify = defaultDesktopNotify
 	}
 	return &approvalQueue{
-		items:  make(map[string]*pendingApproval),
-		now:    time.Now,
-		notify: notify,
+		items:   make(map[string]*pendingApproval),
+		history: make(map[string]*approvalHistoryEntry),
+		now:     time.Now,
+		notify:  notify,
 	}
 }
 
@@ -146,6 +155,70 @@ func sanitizeApprovalPreview(text string) string {
 	return string(runes[:maxApprovalPreview]) + "..."
 }
 
+func (q *approvalQueue) pruneHistoryLocked(now time.Time) {
+	if len(q.historyOrder) == 0 {
+		q.historyOrder = nil
+		return
+	}
+	kept := q.historyOrder[:0]
+	for _, id := range q.historyOrder {
+		rec, ok := q.history[id]
+		if !ok {
+			continue
+		}
+		if !now.Before(rec.exp) {
+			delete(q.history, id)
+			continue
+		}
+		kept = append(kept, id)
+	}
+	q.historyOrder = kept
+}
+
+func (q *approvalQueue) setHistoryLocked(id, status string, now, at time.Time) {
+	if q.history == nil {
+		q.history = make(map[string]*approvalHistoryEntry)
+	}
+	q.pruneHistoryLocked(now)
+	exp := at.Add(approvalTTL)
+	if !now.Before(exp) {
+		delete(q.history, id)
+		for i, existing := range q.historyOrder {
+			if existing == id {
+				q.historyOrder = append(q.historyOrder[:i], q.historyOrder[i+1:]...)
+				break
+			}
+		}
+		return
+	}
+	if existing, ok := q.history[id]; ok {
+		existing.status = status
+		existing.exp = exp
+		for i, existingID := range q.historyOrder {
+			if existingID == id {
+				q.historyOrder = append(q.historyOrder[:i], q.historyOrder[i+1:]...)
+				break
+			}
+		}
+		q.historyOrder = append(q.historyOrder, id)
+	} else {
+		q.history[id] = &approvalHistoryEntry{status: status, exp: exp}
+		q.historyOrder = append(q.historyOrder, id)
+	}
+	for len(q.historyOrder) > maxApprovalHistory {
+		oldest := q.historyOrder[0]
+		delete(q.history, oldest)
+		q.historyOrder = q.historyOrder[1:]
+	}
+}
+
+func (q *approvalQueue) recordHistoryNow(id, status string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := q.now().UTC()
+	q.setHistoryLocked(id, status, now, now)
+}
+
 func (q *approvalQueue) pruneLocked(now time.Time) {
 	if len(q.order) == 0 {
 		return
@@ -158,6 +231,7 @@ func (q *approvalQueue) pruneLocked(now time.Time) {
 		}
 		if !now.Before(item.exp) {
 			delete(q.items, id)
+			q.setHistoryLocked(id, "expired", now, item.exp)
 			continue
 		}
 		kept = append(kept, id)
@@ -238,8 +312,10 @@ func (q *approvalQueue) claim(id string) (*pendingApproval, bool, bool) {
 		}
 	}
 	if !now.Before(item.exp) {
+		q.setHistoryLocked(id, "expired", now, item.exp)
 		return item, true, true
 	}
+	q.setHistoryLocked(id, "in_progress", now, now)
 	return item, true, false
 }
 
@@ -269,8 +345,13 @@ func (q *approvalQueue) approve(ctx context.Context, id string) (ApprovalDecisio
 	}
 	state := "approved"
 	if !res.Success {
-		state = "failed"
+		if status >= http.StatusInternalServerError {
+			state = "unknown_delivery"
+		} else {
+			state = "failed"
+		}
 	}
+	q.recordHistoryNow(id, state)
 	return ApprovalDecisionResponse{
 		Success:   res.Success,
 		Status:    state,
@@ -298,6 +379,7 @@ func (q *approvalQueue) deny(id string) (ApprovalDecisionResponse, int) {
 			Message: "Approval request expired",
 		}, http.StatusGone
 	}
+	q.recordHistoryNow(id, "denied")
 	return ApprovalDecisionResponse{
 		Success:   true,
 		Status:    "denied",
@@ -306,6 +388,42 @@ func (q *approvalQueue) deny(id string) (ApprovalDecisionResponse, int) {
 		Recipient: item.view.Recipient,
 		Message:   "Approval request denied",
 	}, http.StatusOK
+}
+
+func (q *approvalQueue) actionStatus(id string) string {
+	now := q.now().UTC()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.pruneLocked(now)
+	q.pruneHistoryLocked(now)
+	if _, ok := q.items[id]; ok {
+		return "pending_approval"
+	}
+	if rec, ok := q.history[id]; ok {
+		return rec.status
+	}
+	return "not_found"
+}
+
+func (q *approvalQueue) handleActionStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := r.URL.Query().Get("id")
+	if !approvalIDPattern.MatchString(id) {
+		http.Error(w, "Invalid approval id", http.StatusBadRequest)
+		return
+	}
+	status := "not_found"
+	if q != nil {
+		status = q.actionStatus(id)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Status string `json:"status"`
+	}{Status: status})
 }
 
 func writePendingApproval(w http.ResponseWriter, queue *approvalQueue, action, recipient, preview string, execFn approvalExecFunc) {

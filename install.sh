@@ -5,9 +5,12 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [--no-pair]
 
-Build and install whatsapp-bridge, whatsapp-ops, and whatsapp-mcp-server into
-user-local directories so the installed binaries and MCP server keep working
-even if this repository checkout is removed later.
+Build and install whatsapp-bridge, whatsapp-ops, whatsapp-mcp-server, and
+whatsapp-fts into user-local directories so the installed binaries keep
+working even if this repository checkout is removed later.
+
+The Go bridge and operator CLI are built from whatsapp-bridge; the native MCP
+server and FTS helper are built from whatsapp-mcp-rs.
 
 In an interactive terminal, prompts to pair a WhatsApp account now and enable
 the background systemd --user service, then prints the MCP client JSON config.
@@ -15,11 +18,10 @@ Pass --no-pair to skip the interactive pairing prompt.
 
 Optional environment overrides (must be absolute paths):
   WHATSAPP_MCP_BIN_DIR      Install binaries/command (default: $HOME/.local/bin)
-  WHATSAPP_MCP_VENV_DIR     Install Python runtime   (default: $HOME/.local/lib/whatsapp-mcp/venv)
+  WHATSAPP_MCP_VENV_DIR     Legacy virtualenv, left untouched (default: $HOME/.local/lib/whatsapp-mcp/venv)
   WHATSAPP_MCP_DATA_DIR     Private data directory   (default: $HOME/.local/share/whatsapp-mcp)
   WHATSAPP_MCP_CONFIG_DIR   Bridge env directory     (default: $HOME/.config/whatsapp-mcp)
   WHATSAPP_MCP_SYSTEMD_DIR  systemd user unit dir    (default: $HOME/.config/systemd/user)
-  WHATSAPP_MCP_PYTHON       Python version for uv    (default: 3.11)
 EOF
 }
 
@@ -47,7 +49,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 command -v go >/dev/null 2>&1 || die "go is required (Go 1.26+ with CGO and a C compiler)"
-command -v uv >/dev/null 2>&1 || die "uv is required (https://docs.astral.sh/uv/)"
+command -v cargo >/dev/null 2>&1 || die "cargo is required (Rust edition 2024 with a C compiler for bundled SQLite)"
 [[ -n "${HOME:-}" ]] || die "HOME must be set"
 
 BIN_DIR="${WHATSAPP_MCP_BIN_DIR:-$HOME/.local/bin}"
@@ -55,7 +57,6 @@ VENV_DIR="${WHATSAPP_MCP_VENV_DIR:-$HOME/.local/lib/whatsapp-mcp/venv}"
 DATA_DIR="${WHATSAPP_MCP_DATA_DIR:-$HOME/.local/share/whatsapp-mcp}"
 CONFIG_DIR="${WHATSAPP_MCP_CONFIG_DIR:-$HOME/.config/whatsapp-mcp}"
 SYSTEMD_DIR="${WHATSAPP_MCP_SYSTEMD_DIR:-$HOME/.config/systemd/user}"
-PYTHON_VERSION="${WHATSAPP_MCP_PYTHON:-3.11}"
 
 for pair in \
   "WHATSAPP_MCP_BIN_DIR:$BIN_DIR" \
@@ -69,6 +70,8 @@ for pair in \
   [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || die "$name must not contain newlines"
 done
 
+# VENV_DIR is retained only for validation compatibility with existing installs;
+# the legacy virtualenv is never created, modified, or removed by this script.
 norm_venv="${VENV_DIR%/}"
 norm_data="${DATA_DIR%/}"
 [[ -n "$norm_venv" ]] || die "WHATSAPP_MCP_VENV_DIR must not be /"
@@ -78,7 +81,7 @@ if [[ "$norm_venv" == "$norm_data" || "$norm_venv" == "$norm_data"/* || "$norm_d
 fi
 
 REPO_ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-TMP_DIR="$(mktemp -d)"
+TMP_DIR="$(mktemp -d -p "$HOME" whatsapp-mcp-install.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 (
@@ -89,15 +92,16 @@ trap 'rm -rf "$TMP_DIR"' EXIT
     -o "$TMP_DIR/whatsapp-ops" ./cmd/whatsapp-ops
 )
 
-mkdir -p "$(dirname "$VENV_DIR")"
+mkdir -p "$TMP_DIR/cargo-target" "$TMP_DIR/tmp"
 (
-  cd "$REPO_ROOT/whatsapp-mcp-server"
-  uv build --no-sources --python "$PYTHON_VERSION" --out-dir "$TMP_DIR/dist"
-  UV_PROJECT_ENVIRONMENT="$VENV_DIR" uv sync --locked --no-build --python "$PYTHON_VERSION"
-  uv pip install --no-deps --reinstall --python "$VENV_DIR/bin/python" "$TMP_DIR"/dist/*.whl
+  cd "$REPO_ROOT/whatsapp-mcp-rs"
+  TMPDIR="$TMP_DIR/tmp" cargo build --locked --release --bins \
+    --target-dir "$TMP_DIR/cargo-target"
 )
-
-[[ -x "$VENV_DIR/bin/whatsapp-mcp-server" ]] || die "missing installed whatsapp-mcp-server entrypoint"
+[[ -x "$TMP_DIR/cargo-target/release/whatsapp-mcp-server" ]] \
+  || die "missing built whatsapp-mcp-server"
+[[ -x "$TMP_DIR/cargo-target/release/whatsapp-fts" ]] \
+  || die "missing built whatsapp-fts"
 
 mkdir -p "$BIN_DIR"
 if [[ ! -d "$DATA_DIR" ]]; then
@@ -105,40 +109,62 @@ if [[ ! -d "$DATA_DIR" ]]; then
 fi
 install -m 0700 "$TMP_DIR/whatsapp-bridge" "$BIN_DIR/whatsapp-bridge"
 install -m 0700 "$TMP_DIR/whatsapp-ops" "$BIN_DIR/whatsapp-ops"
-ln -sfn "$VENV_DIR/bin/whatsapp-mcp-server" "$BIN_DIR/whatsapp-mcp-server"
+
+install_native_command() {
+  local source="$1" destination="$2"
+  if [[ -d "$destination" && ! -L "$destination" ]]; then
+    die "install destination is a directory: $destination"
+  fi
+  if [[ -L "$destination" ]]; then
+    rm -f -- "$destination"
+  fi
+  install -m 0700 "$source" "$destination"
+}
+
+install_native_command "$TMP_DIR/cargo-target/release/whatsapp-mcp-server" "$BIN_DIR/whatsapp-mcp-server"
+install_native_command "$TMP_DIR/cargo-target/release/whatsapp-fts" "$BIN_DIR/whatsapp-fts"
+
+format_systemd_path() {
+  local path="$1"
+  path="${path//%/%%}"
+  if [[ "$path" == *" "* || "$path" == *$'\t'* || "$path" == *'"'* || "$path" == *\\* ]]; then
+    path="${path//\\/\\\\}"
+    path="${path//\"/\\\"}"
+    printf '"%s"' "$path"
+  else
+    printf '%s' "$path"
+  fi
+}
 
 write_systemd_unit() {
   local unit_src="$REPO_ROOT/docs/systemd/whatsapp-bridge.service"
   local unit_dst="$SYSTEMD_DIR/whatsapp-bridge.service"
+  local line
   mkdir -p "$SYSTEMD_DIR"
   if [[ "$BIN_DIR" == "$HOME/.local/bin" && "$CONFIG_DIR" == "$HOME/.config/whatsapp-mcp" && "$DATA_DIR" == "$HOME/.local/share/whatsapp-mcp" ]]; then
     install -m 0644 "$unit_src" "$unit_dst"
     return
   fi
-  "$VENV_DIR/bin/python" -I -c '
-import pathlib, sys
-
-src, dst, bin_dir, config_dir, data_dir = sys.argv[1:6]
-def fmt_path(p: str) -> str:
-    if any(ch in p for ch in " \t\"\\"):
-        return "\"" + p.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-    return p
-
-lines = pathlib.Path(src).read_text(encoding="utf-8").splitlines()
-out = []
-for line in lines:
-    if line.startswith("ExecStart="):
-        out.append("ExecStart=" + fmt_path(bin_dir + "/whatsapp-bridge"))
-    elif line.startswith("Environment=WHATSAPP_MCP_ENV_FILE="):
-        out.append("Environment=" + fmt_path("WHATSAPP_MCP_ENV_FILE=" + config_dir + "/bridge.env"))
-    elif line.startswith("EnvironmentFile="):
-        out.append("EnvironmentFile=" + fmt_path(config_dir + "/bridge.env"))
-    elif line.startswith("WorkingDirectory="):
-        out.append("WorkingDirectory=" + fmt_path(data_dir))
-    else:
-        out.append(line)
-pathlib.Path(dst).write_text("\n".join(out) + "\n", encoding="utf-8")
-' "$unit_src" "$TMP_DIR/whatsapp-bridge.service" "$BIN_DIR" "$CONFIG_DIR" "$DATA_DIR"
+  : > "$TMP_DIR/whatsapp-bridge.service"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      ExecStart=*)
+        printf 'ExecStart=%s\n' "$(format_systemd_path "$BIN_DIR/whatsapp-bridge")" >> "$TMP_DIR/whatsapp-bridge.service"
+        ;;
+      Environment=WHATSAPP_MCP_ENV_FILE=*)
+        printf 'Environment=%s\n' "$(format_systemd_path "WHATSAPP_MCP_ENV_FILE=$CONFIG_DIR/bridge.env")" >> "$TMP_DIR/whatsapp-bridge.service"
+        ;;
+      EnvironmentFile=*)
+        printf 'EnvironmentFile=%s\n' "$(format_systemd_path "$CONFIG_DIR/bridge.env")" >> "$TMP_DIR/whatsapp-bridge.service"
+        ;;
+      WorkingDirectory=*)
+        printf 'WorkingDirectory=%s\n' "$(format_systemd_path "$DATA_DIR")" >> "$TMP_DIR/whatsapp-bridge.service"
+        ;;
+      *)
+        printf '%s\n' "$line" >> "$TMP_DIR/whatsapp-bridge.service"
+        ;;
+    esac
+  done < "$unit_src"
   install -m 0644 "$TMP_DIR/whatsapp-bridge.service" "$unit_dst"
 }
 
@@ -183,21 +209,53 @@ if [[ "$SKIP_PAIR" -eq 0 && -t 0 && -t 1 ]]; then
   fi
 fi
 
+write_mcp_config() {
+  local helper="$TMP_DIR/print_mcp_config.go"
+  cat > "$helper" <<'EOF'
+package main
+
+import (
+	"encoding/json"
+	"os"
+)
+
+type serverConfig struct {
+	Command string            `json:"command"`
+	Env     map[string]string `json:"env"`
+}
+
+type clientConfig struct {
+	MCPServers map[string]serverConfig `json:"mcpServers"`
+}
+
+func main() {
+	config := clientConfig{
+		MCPServers: map[string]serverConfig{
+			"whatsapp": {
+				Command: os.Args[1],
+				Env: map[string]string{
+					"WHATSAPP_MCP_DATA_DIR": os.Args[2],
+					"WHATSAPP_MCP_ENV_FILE": os.Args[3],
+				},
+			},
+		},
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(config); err != nil {
+		os.Exit(1)
+	}
+}
+EOF
+  (
+    cd "$TMP_DIR"
+    go run "$helper" "$BIN_DIR/whatsapp-mcp-server" "$DATA_DIR" "$CONFIG_DIR/bridge.env"
+  )
+}
+
 printf '\nInstalled:\n'
-printf '  %s\n' "$BIN_DIR/whatsapp-bridge" "$BIN_DIR/whatsapp-ops" "$BIN_DIR/whatsapp-mcp-server"
+printf '  %s\n' "$BIN_DIR/whatsapp-bridge" "$BIN_DIR/whatsapp-ops" "$BIN_DIR/whatsapp-mcp-server" "$BIN_DIR/whatsapp-fts"
 printf 'Private data directory:\n  %s\n\n' "$DATA_DIR"
 printf 'MCP client config snippet (read-only by default):\n'
-"$VENV_DIR/bin/python" -I -c '
-import json, sys
-print(json.dumps({
-    "mcpServers": {
-        "whatsapp": {
-            "command": sys.argv[1],
-            "env": {
-                "WHATSAPP_MCP_DATA_DIR": sys.argv[2],
-                "WHATSAPP_MCP_ENV_FILE": sys.argv[3],
-            },
-        }
-    }
-}, indent=2))
-' "$BIN_DIR/whatsapp-mcp-server" "$DATA_DIR" "$CONFIG_DIR/bridge.env"
+write_mcp_config

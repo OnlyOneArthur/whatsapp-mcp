@@ -48,6 +48,20 @@ type MessageStore struct {
 
 const maxStoreTimestampUnix int64 = 253402300799
 
+const (
+	insertChatSQL = `INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
+		ON CONFLICT(jid) DO NOTHING`
+	insertMessageSQL = `INSERT INTO messages
+		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, direct_path)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id, chat_jid) DO NOTHING`
+	updateChatSQL = `UPDATE chats SET
+		name = COALESCE(NULLIF(name, ''), ?),
+		last_message_time = CASE WHEN julianday(last_message_time) IS NULL OR julianday(last_message_time) < julianday(?)
+			THEN ? ELSE last_message_time END
+		WHERE jid = ?`
+)
+
 func resolveStoreDir() (string, error) {
 	dir := os.Getenv("WHATSAPP_MCP_DATA_DIR")
 	if dir == "" {
@@ -100,6 +114,14 @@ func NewMessageStore(ctx context.Context) (*MessageStore, error) {
 	if err := migrateMessages(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize message schema: %w", err)
+	}
+	if err := initReadState(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize read state schema: %w", err)
+	}
+	if err := initActionJournal(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize action journal schema: %w", err)
 	}
 	return &MessageStore{db: db}, nil
 }
@@ -222,14 +244,10 @@ func (store *MessageStore) StoreMessageWithDirectPath(ctx context.Context, id, c
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
-		ON CONFLICT(jid) DO NOTHING`, chatJID, chatName, timestamp); err != nil {
+	if _, err := tx.ExecContext(ctx, insertChatSQL, chatJID, chatName, timestamp); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO messages
-		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, direct_path)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id, chat_jid) DO NOTHING`,
+	result, err := tx.ExecContext(ctx, insertMessageSQL,
 		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, directPath)
 	if err != nil {
 		return err
@@ -237,14 +255,159 @@ func (store *MessageStore) StoreMessageWithDirectPath(ctx context.Context, id, c
 	if inserted, err := result.RowsAffected(); err != nil || inserted == 0 {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE chats SET
-		name = COALESCE(NULLIF(name, ''), ?),
-		last_message_time = CASE WHEN julianday(last_message_time) IS NULL OR julianday(last_message_time) < julianday(?)
-			THEN ? ELSE last_message_time END
-		WHERE jid = ?`, chatName, timestamp, timestamp, chatJID); err != nil {
+	if _, err := tx.ExecContext(ctx, updateChatSQL, chatName, timestamp, timestamp, chatJID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+type historyMessageWrite struct {
+	id, chatJID, chatName, sender, content string
+	timestamp                              time.Time
+	isFromMe                               bool
+	mediaType, filename, url               string
+	mediaKey, fileSHA256, fileEncSHA256    []byte
+	fileLength                             uint64
+	directPath                             string
+}
+
+const (
+	historyWriteBatchSize = 64
+	historyFlushTimeout   = time.Second
+)
+
+func flushHistoryBatch(ctx context.Context, messageStore *MessageStore, batch []historyMessageWrite, logger waLog.Logger) (int, bool) {
+	if len(batch) == 0 {
+		return 0, ctx.Err() == nil
+	}
+	flushCtx, cancelFlush := context.WithTimeout(context.WithoutCancel(ctx), historyFlushTimeout)
+	errs := messageStore.storeHistoryBatch(flushCtx, batch)
+	flushErr := flushCtx.Err()
+	cancelFlush()
+	stored := 0
+	for _, err := range errs {
+		if err != nil {
+			logger.Warnf("Failed to store history message")
+			continue
+		}
+		stored++
+	}
+	return stored, ctx.Err() == nil && flushErr == nil
+}
+
+func (store *MessageStore) storeHistoryBatch(ctx context.Context, batch []historyMessageWrite) []error {
+	errs := make([]error, len(batch))
+	if len(batch) == 0 {
+		return errs
+	}
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		for i := range errs {
+			errs[i] = err
+		}
+		return errs
+	}
+	txDone := false
+	defer func() {
+		if !txDone {
+			_ = tx.Rollback()
+		}
+	}()
+	insertChat, err := tx.PrepareContext(ctx, insertChatSQL)
+	if err != nil {
+		for i := range errs {
+			errs[i] = err
+		}
+		return errs
+	}
+	defer insertChat.Close()
+	insertMessage, err := tx.PrepareContext(ctx, insertMessageSQL)
+	if err != nil {
+		for i := range errs {
+			errs[i] = err
+		}
+		return errs
+	}
+	defer insertMessage.Close()
+	updateChat, err := tx.PrepareContext(ctx, updateChatSQL)
+	if err != nil {
+		for i := range errs {
+			errs[i] = err
+		}
+		return errs
+	}
+	defer updateChat.Close()
+	for i, item := range batch {
+		if item.id == "" || item.chatJID == "" || item.timestamp.IsZero() || (item.content == "" && item.mediaType == "") {
+			continue
+		}
+		timestamp := item.timestamp.UTC()
+		if unix := timestamp.Unix(); unix < 1 || unix > maxStoreTimestampUnix {
+			errs[i] = errors.New("message timestamp is outside the supported UTC range")
+			continue
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			txDone = true
+			_ = tx.Rollback()
+			return store.replayHistoryBatch(ctx, batch, errs)
+		}
+		if _, err := insertChat.ExecContext(ctx, item.chatJID, item.chatName, timestamp); err != nil {
+			txDone = true
+			_ = tx.Rollback()
+			return store.replayHistoryBatch(ctx, batch, errs)
+		}
+		result, err := insertMessage.ExecContext(ctx,
+			item.id, item.chatJID, item.sender, item.content, timestamp, item.isFromMe,
+			item.mediaType, item.filename, item.url, item.mediaKey, item.fileSHA256, item.fileEncSHA256, item.fileLength, item.directPath)
+		if err != nil {
+			txDone = true
+			_ = tx.Rollback()
+			return store.replayHistoryBatch(ctx, batch, errs)
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			txDone = true
+			_ = tx.Rollback()
+			return store.replayHistoryBatch(ctx, batch, errs)
+		}
+		if inserted == 0 {
+			continue
+		}
+		if _, err := updateChat.ExecContext(ctx, item.chatName, timestamp, timestamp, item.chatJID); err != nil {
+			txDone = true
+			_ = tx.Rollback()
+			return store.replayHistoryBatch(ctx, batch, errs)
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		txDone = true
+		_ = tx.Rollback()
+		return store.replayHistoryBatch(ctx, batch, errs)
+	}
+	txDone = true
+	if err := tx.Commit(); err != nil {
+		for i := range errs {
+			if errs[i] == nil {
+				errs[i] = err
+			}
+		}
+	}
+	return errs
+}
+
+func (store *MessageStore) replayHistoryBatch(ctx context.Context, batch []historyMessageWrite, errs []error) []error {
+	for i := range batch {
+		if err := ctx.Err(); err != nil {
+			for j := i; j < len(batch); j++ {
+				errs[j] = err
+			}
+			break
+		}
+		item := batch[i]
+		errs[i] = store.StoreMessageWithDirectPath(ctx, item.id, item.chatJID, item.chatName, item.sender, item.content,
+			item.timestamp, item.isFromMe, item.mediaType, item.filename, item.url, item.mediaKey, item.fileSHA256, item.fileEncSHA256, item.fileLength, item.directPath)
+	}
+	return errs
 }
 
 func unwrapDocumentWithCaption(msg *waProto.Message) *waProto.Message {
@@ -559,6 +722,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 	var profilePicture *profilePictureService
 	var actions *actionService
 	var approvals *approvalQueue
+	idempotency := newIdempotencyStore()
 	for _, service := range services {
 		switch typed := service.(type) {
 		case *mediaService:
@@ -571,6 +735,10 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			actions = typed
 		case *approvalQueue:
 			approvals = typed
+		case *MessageStore:
+			if typed != nil {
+				idempotency.db = typed.db
+			}
 		}
 	}
 
@@ -580,6 +748,15 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			if !policy.validBridgeAuth(r.Header.Values("Authorization")) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				http.Error(w, "Authentication required", http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Path == "/api/action-status" {
+				if r.Method != http.MethodGet {
+					w.Header().Set("Allow", http.MethodGet)
+					http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
+				handler(w, r)
 				return
 			}
 			if r.Method != http.MethodPost {
@@ -641,6 +818,10 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			}
 			if _, err := types.ParseJID(req.Recipient); err != nil {
 				http.Error(w, "Invalid recipient JID", http.StatusBadRequest)
+				return
+			}
+			if _, present, _ := extractIdempotencyKey(r); present {
+				http.Error(w, "Idempotency keys are only supported for text sends", http.StatusBadRequest)
 				return
 			}
 			input := mediaSendInput{
@@ -707,40 +888,51 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			http.Error(w, "Invalid reply target", http.StatusBadRequest)
 			return
 		}
-		if !recipientAllowed {
-			recipient := req.Recipient
-			msgText := req.Message
-			replyTo := req.ReplyToMessageID
-			mentionAll := req.MentionAll
-			preview := msgText
-			if mentionAll {
-				preview += " [mention-all]"
+		executeTextSend := func(out http.ResponseWriter) {
+			if !recipientAllowed {
+				recipient := req.Recipient
+				msgText := req.Message
+				replyTo := req.ReplyToMessageID
+				mentionAll := req.MentionAll
+				preview := msgText
+				if mentionAll {
+					preview += " [mention-all]"
+				}
+				writePendingApproval(out, approvals, "send_text", recipient, preview, func(execCtx context.Context) approvalExecResult {
+					if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_TEXT_SEND") {
+						return approvalExecResult{Success: false, Message: "Text sending is disabled", Status: http.StatusForbidden}
+					}
+					ctx, cancel := context.WithTimeout(execCtx, sendRequestTimeout)
+					defer cancel()
+					success, message, messageID, sendErr := sendText(ctx, recipient, msgText, replyTo, mentionAll)
+					status := http.StatusOK
+					if !success {
+						status, message = sendFailureResult(sendErr, message)
+					}
+					return approvalExecResult{Success: success, Message: message, MessageID: messageID, Status: status}
+				})
+				return
 			}
-			writePendingApproval(w, approvals, "send_text", recipient, preview, func(execCtx context.Context) approvalExecResult {
-				if !loadRuntimePolicy().capabilityEnabled("WHATSAPP_MCP_ENABLE_TEXT_SEND") {
-					return approvalExecResult{Success: false, Message: "Text sending is disabled", Status: http.StatusForbidden}
-				}
-				ctx, cancel := context.WithTimeout(execCtx, sendRequestTimeout)
-				defer cancel()
-				success, message, messageID, sendErr := sendText(ctx, recipient, msgText, replyTo, mentionAll)
-				status := http.StatusOK
-				if !success {
-					status, message = sendFailureResult(sendErr, message)
-				}
-				return approvalExecResult{Success: success, Message: message, MessageID: messageID, Status: status}
-			})
+			ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
+			defer cancel()
+			success, message, messageID, sendErr := sendText(ctx, req.Recipient, req.Message, req.ReplyToMessageID, req.MentionAll)
+			status := http.StatusOK
+			if !success {
+				status, message = sendFailureResult(sendErr, message)
+			}
+			out.Header().Set("Content-Type", "application/json")
+			out.WriteHeader(status)
+			_ = json.NewEncoder(out).Encode(SendMessageResponse{Success: success, Message: message, MessageID: messageID})
+		}
+		if key, present, valid := extractIdempotencyKey(r); present {
+			if !valid {
+				http.Error(w, "Invalid idempotency key", http.StatusBadRequest)
+				return
+			}
+			idempotency.handle(w, key, textSendPayloadDigest(req), executeTextSend)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestTimeout)
-		defer cancel()
-		success, message, messageID, sendErr := sendText(ctx, req.Recipient, req.Message, req.ReplyToMessageID, req.MentionAll)
-		status := http.StatusOK
-		if !success {
-			status, message = sendFailureResult(sendErr, message)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message, MessageID: messageID})
+		executeTextSend(w)
 	}))
 	mux.HandleFunc("/api/react", protect(func(w http.ResponseWriter, r *http.Request) {
 		if reactions == nil {
@@ -905,6 +1097,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(response)
 	}))
+	mux.HandleFunc("/api/action-status", protect(approvals.handleActionStatus))
 	registerActionRoutes(mux, protect, actions, approvals)
 }
 
@@ -1306,7 +1499,7 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		}
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, mention, lifecycle)
 		return ok, message, messageID, nil
-	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle), approvals)
+	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle), messageStore, approvals)
 	readiness.markRoutesRegistered()
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()
@@ -1404,10 +1597,22 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 		jid = jid.ToNonAD()
 		chatJID = jid.String()
 
+		if err := messageStore.storeReadStateSnapshot(ctx, chatJID, conversation); err != nil {
+			logger.Warnf("Failed to store read state snapshot")
+		}
+
 		var name string
 		nameResolved := false
+		var batch []historyMessageWrite
+		flushPending := func() bool {
+			stored, ok := flushHistoryBatch(ctx, messageStore, batch, logger)
+			syncedCount += stored
+			batch = batch[:0]
+			return ok
+		}
 		for _, entry := range conversation.GetMessages() {
 			if ctx.Err() != nil {
+				flushPending()
 				return
 			}
 			msg := entry.GetMessage()
@@ -1426,12 +1631,23 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 				nameResolved = true
 			}
 			sender := authorFromHistoryMessage(jid, msg, own.Own(jid))
-			if err := messageStore.StoreMessageWithDirectPath(ctx, key.GetID(), chatJID, name, sender, content,
-				time.Unix(int64(ts), 0), key.GetFromMe(), mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, directPath); err != nil {
-				logger.Warnf("Failed to store history message")
-			} else {
-				syncedCount++
+			if ctx.Err() != nil {
+				flushPending()
+				return
 			}
+			batch = append(batch, historyMessageWrite{
+				id: key.GetID(), chatJID: chatJID, chatName: name, sender: sender, content: content,
+				timestamp: time.Unix(int64(ts), 0), isFromMe: key.GetFromMe(),
+				mediaType: mediaType, filename: filename, url: url,
+				mediaKey: mediaKey, fileSHA256: fileSHA256, fileEncSHA256: fileEncSHA256,
+				fileLength: fileLength, directPath: directPath,
+			})
+			if len(batch) >= historyWriteBatchSize && !flushPending() {
+				return
+			}
+		}
+		if !flushPending() {
+			return
 		}
 	}
 

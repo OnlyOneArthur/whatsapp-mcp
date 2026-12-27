@@ -40,39 +40,24 @@ jobs:
         run: |
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan=module
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
-        with:
-          version: '0.13.10'
-      - name: Check MCP stdio discovery and synthetic message retrieval
-        working-directory: whatsapp-mcp-server
+      - name: Install pinned Rust toolchain
         run: |
-          uv python install 3.11
-          uv lock --check --offline
-          uv run --locked --no-build --python 3.11 \
-            python -m unittest -q \
-              test_store test_r16_contract test_r22_fts_and_resources \
-              test_policy_and_approvals
-          uv run --locked --no-build --python 3.11 python smoke_test.py
-      - name: Run real Go/Python cross-language E2E
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          rustup default 1.100.1
+      - name: Check, test, and build native Rust MCP server
+        working-directory: whatsapp-mcp-rs
+        run: |
+          cargo fmt -- --check
+          cargo test --locked --all-targets
+          cargo build --locked --bins
+      - name: Run native Go/Rust MCP E2E
         working-directory: whatsapp-bridge
-        env:
-          WHATSAPP_MCP_RUN_E2E: '1'
         run: |
-          WHATSAPP_MCP_RUN_E2E=1 CGO_ENABLED=1 GOPROXY=off \
-            go test -mod=readonly -race -v \
-            -run TestCrossLanguageE2E ./...
-      - name: Check the locally built Python wheel
-        working-directory: whatsapp-mcp-server
-        run: |
-          cmp LICENSE ../LICENSE
-          dist="$RUNNER_TEMP/whatsapp-dist"
-          venv="$RUNNER_TEMP/whatsapp-wheel"
-          uv build --no-sources --python 3.11 --out-dir "$dist"
-          UV_PROJECT_ENVIRONMENT="$venv" uv sync \
-            --locked --no-build --python 3.11
-          uv pip install --no-deps --python "$venv/bin/python" "$dist"/*.whl
-          uv run --locked --no-build --python 3.11 \
-            python smoke_test.py --installed-python "$venv/bin/python"
-      - name: Scan Python dependencies
-        working-directory: whatsapp-mcp-server
-        run: uv audit --locked --python-version 3.11
+          rust_debug="$GITHUB_WORKSPACE/whatsapp-mcp-rs/target/debug"
+          WHATSAPP_MCP_RUST_BIN="$rust_debug/whatsapp-mcp-server" \
+            go test -mod=readonly -race -count=1 -run TestRustMCP .
+      - name: Install pinned cargo-audit
+        run: cargo install --locked --version 0.23.0 cargo-audit
+      - name: Audit Rust dependencies
+        working-directory: whatsapp-mcp-rs
+        run: cargo audit

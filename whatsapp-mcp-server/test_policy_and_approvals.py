@@ -139,6 +139,8 @@ class PolicyAndApprovalTests(unittest.TestCase):
             with mock.patch("requests.Session.post", return_value=pending_resp):
                 res = mcp_main.send_message(self.unlisted_jid, "draft message")
                 self.assertFalse(res["success"])
+                self.assertEqual(res["status"], "pending_approval")
+                self.assertEqual(res["approval_id"], approval_id)
                 self.assertTrue(res["message"].startswith(f"Pending approval ({approval_id})"))
                 self.assertIn(f"whatsapp-ops approve {approval_id}", res["message"])
                 self.assertNotIn("untrusted bridge text", res["message"])
@@ -201,6 +203,8 @@ class PolicyAndApprovalTests(unittest.TestCase):
                     unlisted_group, "@all hello", mention_all=True
                 )
                 self.assertFalse(queued["success"])
+                self.assertEqual(queued["status"], "pending_approval")
+                self.assertEqual(queued["approval_id"], approval_id)
                 self.assertTrue(
                     queued["message"].startswith(f"Pending approval ({approval_id})")
                 )
@@ -220,6 +224,7 @@ class PolicyAndApprovalTests(unittest.TestCase):
                     {
                         "success": False,
                         "message": "Mention-all requires a group recipient",
+                        "status": "rejected",
                     },
                 )
                 post.assert_not_called()
@@ -261,8 +266,57 @@ class PolicyAndApprovalTests(unittest.TestCase):
             ):
                 res = mcp_main.send_message(self.unlisted_jid, "hi")
                 self.assertFalse(res["success"])
+                self.assertEqual(res["status"], "unknown_delivery")
                 self.assertNotIn("Pending approval", res["message"])
                 self.assertNotIn("../evil", res["message"])
+
+    def test_mcp_send_message_outcome_status_and_approval_id(self) -> None:
+        self._write_policy(
+            f"WHATSAPP_MCP_BRIDGE_TOKEN={self.token}\n"
+            f"WHATSAPP_MCP_ENABLE_TEXT_SEND=1\n"
+            f"WHATSAPP_MCP_ALLOWED_RECIPIENTS={self.allowed_jid}\n"
+        )
+        with mock.patch.dict(
+            os.environ, {"WHATSAPP_MCP_ENV_FILE": str(self.env_file)}, clear=False
+        ):
+            with mock.patch(
+                "requests.Session.post",
+                return_value=FakeResponse(
+                    200, {"success": True, "message_id": "MSG-1"}
+                ),
+            ) as post:
+                sent = mcp_main.send_message(
+                    self.allowed_jid,
+                    "hello",
+                    idempotency_key="idem_key_1234567890",
+                )
+                self.assertEqual(
+                    sent,
+                    {
+                        "success": True,
+                        "message": "Message sent",
+                        "status": "sent",
+                        "message_id": "MSG-1",
+                    },
+                )
+                self.assertEqual(
+                    post.call_args.kwargs["headers"]["Idempotency-Key"],
+                    "idem_key_1234567890",
+                )
+            with mock.patch(
+                "requests.Session.post",
+                return_value=FakeResponse(
+                    409, {"status": "in_progress", "success": False}
+                ),
+            ):
+                in_progress = mcp_main.send_message(
+                    self.allowed_jid,
+                    "hello",
+                    idempotency_key="idem_key_1234567890",
+                )
+                self.assertFalse(in_progress["success"])
+                self.assertEqual(in_progress["status"], "in_progress")
+                self.assertNotIn("approval_id", in_progress)
 
 
 if __name__ == "__main__":

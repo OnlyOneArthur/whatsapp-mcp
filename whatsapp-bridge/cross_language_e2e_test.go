@@ -469,6 +469,9 @@ func TestCrossLanguageE2E(t *testing.T) {
 		t.Fatalf("group info lookup count = %d, want 1", groupLookups)
 	}
 	var plainSeen, quoteSeen bool
+	plainKeyedCaptures := 0
+	failureKeyedCaptures := 0
+	conflictCaptures := 0
 	for _, captured := range sentTexts {
 		message := captured.message
 		if message == nil {
@@ -494,12 +497,28 @@ func TestCrossLanguageE2E(t *testing.T) {
 			}
 			continue
 		}
-		if message.GetConversation() == "Cross-language outgoing text" {
+		conversation := message.GetConversation()
+		switch {
+		case conversation == "Cross-language outgoing text" && captured.recipient == directChat:
 			plainSeen = true
+			plainKeyedCaptures++
+		case conversation == "Fake transport failure probe" && captured.recipient == failureRecipient:
+			failureKeyedCaptures++
+		case conversation == "Idempotency conflict probe":
+			conflictCaptures++
 		}
 	}
 	if !plainSeen || !quoteSeen {
 		t.Fatalf("captured text sends: plain=%v quote=%v, want both", plainSeen, quoteSeen)
+	}
+	if plainKeyedCaptures != 1 {
+		t.Fatalf("keyed plain text transport captures = %d, want exactly 1", plainKeyedCaptures)
+	}
+	if failureKeyedCaptures != 1 {
+		t.Fatalf("keyed failure transport captures = %d, want exactly 1", failureKeyedCaptures)
+	}
+	if conflictCaptures != 0 {
+		t.Fatalf("conflicting keyed payload transport captures = %d, want 0", conflictCaptures)
 	}
 	if len(uploadKinds) != 5 || uploadKinds[0] != whatsmeow.MediaImage ||
 		uploadKinds[1] != whatsmeow.MediaAudio || uploadKinds[2] != whatsmeow.MediaImage ||

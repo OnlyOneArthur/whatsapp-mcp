@@ -184,8 +184,11 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
                 (False, "Bridge rejected the send (HTTP 401)", None),
             )
 
+        plain_key = "cross_language_plain_key_0001"
         ok, message, message_id = whatsapp.send_message(
-            manifest["direct_chat"], "Cross-language outgoing text"
+            manifest["direct_chat"],
+            "Cross-language outgoing text",
+            idempotency_key=plain_key,
         )
         self.assertTrue(ok)
         self.assertEqual(message, "Message sent")
@@ -193,10 +196,42 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             self.fail("plain send response is missing message_id")
         self.assertRegex(message_id, MESSAGE_ID)
 
+        replay = whatsapp.send_message_structured(
+            manifest["direct_chat"],
+            "Cross-language outgoing text",
+            idempotency_key=plain_key,
+        )
+        self.assertEqual(
+            replay,
+            {
+                "success": True,
+                "message": "Message sent",
+                "status": "sent",
+                "message_id": message_id,
+                "approval_id": None,
+            },
+        )
+        conflict = whatsapp.send_message_structured(
+            manifest["direct_chat"],
+            "Idempotency conflict probe",
+            idempotency_key=plain_key,
+        )
+        self.assertEqual(
+            conflict,
+            {
+                "success": False,
+                "message": "Idempotency key conflict",
+                "status": "rejected",
+                "message_id": None,
+                "approval_id": None,
+            },
+        )
+
         after_send = whatsapp.list_messages(
             chat_jid=manifest["direct_chat"], limit=50, include_context=False
         )
         self.assertIn("Cross-language outgoing text", after_send)
+        self.assertNotIn("Idempotency conflict probe", after_send)
         self.assertIn(f"[id: {message_id}]", after_send)
         sent_context = whatsapp.get_message_context(
             message_id, before=1, after=1, chat_jid=manifest["direct_chat"]
@@ -234,16 +269,26 @@ class CrossLanguageBridgeE2ETests(unittest.TestCase):
             ),
             (False, "Reply target is not eligible", None),
         )
-        self.assertEqual(
-            whatsapp.send_message(
-                manifest["failure_recipient"], "Fake transport failure probe"
-            ),
-            (
-                False,
-                "Bridge failed to confirm delivery (HTTP 502); delivery may be unknown",
-                None,
-            ),
+        failure_key = "cross_language_failure_key_0002"
+        expected_failure = {
+            "success": False,
+            "message": "Bridge failed to confirm delivery (HTTP 502); delivery may be unknown",
+            "status": "unknown_delivery",
+            "message_id": None,
+            "approval_id": None,
+        }
+        failure = whatsapp.send_message_structured(
+            manifest["failure_recipient"],
+            "Fake transport failure probe",
+            idempotency_key=failure_key,
         )
+        self.assertEqual(failure, expected_failure)
+        failure_replay = whatsapp.send_message_structured(
+            manifest["failure_recipient"],
+            "Fake transport failure probe",
+            idempotency_key=failure_key,
+        )
+        self.assertEqual(failure_replay, expected_failure)
 
         emoji_family = "\U0001F468\u200d\U0001F469\u200d\U0001F467"
         emoji_fire = "\u2764\ufe0f\u200d\U0001F525"

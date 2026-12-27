@@ -49,8 +49,8 @@ services:
 
   whatsapp-mcp-server:
     build:
-      context: .
-      dockerfile: whatsapp-mcp-server/Dockerfile
+      context: ./whatsapp-mcp-rs
+      dockerfile: Dockerfile
     image: whatsapp-mcp-server:local
     profiles: ["mcp"]
     stdin_open: true

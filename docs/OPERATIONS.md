@@ -2,15 +2,18 @@
 
 `whatsapp-bridge/cmd/whatsapp-ops` is an operator-only Go CLI for read-only export,
 explicit media retention, and backup/restore drills. It is not exposed by the
-Python MCP server or the bridge HTTP API. No MCP or LLM tool can run these
+native Rust MCP server or the bridge HTTP API. No MCP or LLM tool can run these
 commands. The CLI has no automatic scheduler and no implicit retention purge.
 
 Build it from the Go module with CGO enabled, matching the bridge:
 
 ```sh
 cd whatsapp-bridge
-go build -mod=readonly -o whatsapp-ops ./cmd/whatsapp-ops
+CGO_ENABLED=1 go build -mod=readonly -o whatsapp-ops ./cmd/whatsapp-ops
 ```
+
+The default native installation requires Go and Rust/Cargo with CGO and a C
+compiler; no Python, `uv`, or virtual environment is needed.
 
 Every command accepts `--data-dir` and falls back to `WHATSAPP_MCP_DATA_DIR` when
 the flag is omitted. Audit output is JSON on stdout. Errors go to stderr without
@@ -131,34 +134,74 @@ whatsapp-ops restore-verify --backup /private/backups/messages-2026-12-15.db \
   the drill directory only after confirming it is not in use.
 - `prune-media` has no rollback. The dry-run audit and confirmation token prove
   what was planned; recovery requires a prior backup or filesystem snapshot.
-- R20 adds no schema version, no new Go or Python dependency, no MCP tool, and no
-  HTTP route. The bridge and Python behavior are unchanged.
+- R20 adds no schema version, no new dependency, no MCP tool, and no HTTP
+  route. The bridge and native MCP behavior are unchanged.
 - Offline tests use synthetic databases and media trees. They prove containment,
   redaction, parity, and restore checks without live WhatsApp data.
 
+## Manage the derived FTS index (optional)
+
+The native `whatsapp-fts` CLI manages only the opt-in derived FTS5 index; it is
+never exposed as an MCP tool and is disabled unless
+`WHATSAPP_MCP_FTS_DB_PATH` is set. The native Compose image contains
+`/usr/local/bin/whatsapp-fts`; the default entrypoint remains the stdio MCP
+server. Stop the MCP server for maintenance or purge. Use the same absolute
+private path as the MCP server (parent mode `0700`, file mode `0600`) and an
+optional `WHATSAPP_MCP_DATA_DIR` to locate the read-only source:
+
+```sh
+WHATSAPP_MCP_FTS_DB_PATH=/private/whatsapp/fts-index.db \
+  WHATSAPP_MCP_DATA_DIR=/private/whatsapp whatsapp-fts sync
+WHATSAPP_MCP_FTS_DB_PATH=/private/whatsapp/fts-index.db \
+  WHATSAPP_MCP_DATA_DIR=/private/whatsapp whatsapp-fts --purge
+whatsapp-fts --help
+```
+
+`sync` and `--sync` are equivalent and reconcile inserts, edits, revokes, and
+deleted rows from the read-only source. `--purge` removes only the verified
+supported FTS database and its SQLite sidecars. With no arguments the CLI
+prints help; unknown or multiple arguments fail with exit status 2. Both
+commands refuse paths aliasing, hardlinking, or symlinking to `messages.db`,
+`whatsapp.db`, or their sidecars; they also refuse insecure parent/file
+permissions, hardlinks, malformed non-FTS index files, and existing sidecars
+that do not belong to a valid derived index. Purge never deletes source
+databases, their sidecars, media, secrets, or unknown files in the data
+directory. No source schema change is made. See [DOCKER.md](DOCKER.md) for the
+optional `/fts` container mount and explicit entrypoint override commands.
+
 ## Background systemd user operation
 
-The Python MCP server reads `messages.db` on demand, so read-only searches,
-history and contact queries work while the Go bridge is stopped. The bridge
-must run for live WhatsApp sync, outbound writes, media transfers and live
-lookups. Keep it running for always-on use; a linked device can expire if it
-stays offline too long.
+The native Rust `whatsapp-mcp-server` reads `messages.db` on demand in read-only
+mode, so read-only searches, history and contact queries work while the Go
+bridge is stopped. The bridge must run for live WhatsApp sync, outbound writes,
+media transfers and live lookups. Keep it running for always-on use; a linked
+device can expire if it stays offline too long.
 
 The unit template at `docs/systemd/whatsapp-bridge.service` runs the bridge
 headless from `%h/.local/bin/whatsapp-bridge`, reads
 `%h/.config/whatsapp-mcp/bridge.env`, and works in
 `%h/.local/share/whatsapp-mcp`. It contains no credentials, JIDs or
-machine-specific paths. You can install the binaries and data directory with
-`./install.sh` from the repository root, or install them manually and prepare
-the private environment file:
+machine-specific paths. `./install.sh --no-pair` builds and installs the native
+`whatsapp-bridge`, `whatsapp-ops`, `whatsapp-mcp-server`, and `whatsapp-fts`
+binaries with locked Go (`-mod=readonly`) and Cargo (`--locked`) builds into
+`~/.local/bin`, creates the private data directory if absent, and needs no
+Python or virtual environment. It preserves existing data and leaves any
+legacy files untouched. You can also build and install the four binaries
+manually and prepare the private environment file:
 
 ```sh
 install -d -m 0700 \
   "$HOME/.local/bin" "$HOME/.config/whatsapp-mcp" \
   "$HOME/.config/systemd/user" "$HOME/.local/share/whatsapp-mcp"
-(cd whatsapp-bridge && CGO_ENABLED=1 go build -mod=readonly \
-  -o "$HOME/.local/bin/whatsapp-bridge" .)
-chmod 0700 "$HOME/.local/bin/whatsapp-bridge"
+(cd whatsapp-bridge && \
+  CGO_ENABLED=1 go build -mod=readonly -o "$HOME/.local/bin/whatsapp-bridge" . && \
+  CGO_ENABLED=1 go build -mod=readonly -o "$HOME/.local/bin/whatsapp-ops" ./cmd/whatsapp-ops)
+(cd whatsapp-mcp-rs && \
+  cargo build --locked --release --bin whatsapp-mcp-server --bin whatsapp-fts)
+install -m 0700 \
+  whatsapp-mcp-rs/target/release/whatsapp-mcp-server \
+  whatsapp-mcp-rs/target/release/whatsapp-fts "$HOME/.local/bin/"
+chmod 0700 "$HOME/.local/bin/whatsapp-bridge" "$HOME/.local/bin/whatsapp-ops"
 install -m 0600 /dev/null "$HOME/.config/whatsapp-mcp/bridge.env"
 # Edit bridge.env with private values, including an absolute WHATSAPP_MCP_DATA_DIR
 # and WHATSAPP_MCP_BRIDGE_TOKEN (64 hex characters); see .env.example.
@@ -166,6 +209,12 @@ chmod 0600 "$HOME/.config/whatsapp-mcp/bridge.env"
 install -m 0644 docs/systemd/whatsapp-bridge.service \
   "$HOME/.config/systemd/user/whatsapp-bridge.service"
 ```
+
+For the native MCP client configuration, point `command` at
+`$HOME/.local/bin/whatsapp-mcp-server` with no arguments and set
+`WHATSAPP_MCP_DATA_DIR` and `WHATSAPP_MCP_ENV_FILE` in its server environment to
+the same absolute values used by the bridge. The Go bridge is the only writer;
+the Rust server opens `messages.db` read-only and never opens `whatsapp.db`.
 
 First-time QR pairing must be done interactively in a private terminal, not by
 this headless unit. Either answer `y` when prompted by `./install.sh`, or run
@@ -202,6 +251,83 @@ process and reports `/readyz` 503, while `StreamReplaced` requests shutdown.
 the bridge running without an active login, review the host policy and enable
 user lingering separately with `loginctl enable-linger "$USER"`. Live session
 recovery and Docker Compose QR pairing remain unverified.
+
+## History durability and read performance
+
+- History sync writes are grouped into bounded transactions of at most 64
+  messages (`historyWriteBatchSize`). Batching applies only to history
+  ingestion; live writes keep the single-message path and share the insert/update
+  SQL constants. A process crash can lose messages still in the unflushed
+  in-memory batch (bounded to the current 64-message batch); committed batches
+  remain. On each flush, `flushHistoryBatch` uses a fresh 1-second
+  `historyFlushTimeout` context detached from caller cancellation
+  (`context.WithoutCancel`), so an accepted batch still gets a bounded flush
+  attempt during shutdown. On item errors or cancellation inside the
+  transaction, `storeHistoryBatch` rolls back and replays the batch item-by-item
+  through `StoreMessageWithDirectPath` within the remaining flush context;
+  setup or commit failures are returned as per-item errors. Existing conflict
+  handling makes replay idempotent. Failed items produce sanitized
+  `Failed to store history message` warnings; `flushHistoryBatch` returns the
+  stored count and an `ok` flag that is false if the caller was canceled or the
+  1-second flush deadline expired, and the handler stops rather than starting an
+  unbounded background write.
+- The native Rust MCP server opens `messages.db` read-only and applies a
+  3-second progress-handler deadline to each read (`set_query_deadline`). On a
+  large history the query fails closed with `Message database read failed`
+  instead of returning partial results; keep `limit`/`page` bounds small.
+  `list_chats(include_last_message=true)`
+  scans messages once in a CTE that aggregates only `chat_jid`, `id`, and the
+  deterministic latest key, then joins payload columns by primary key; it does
+  not rescan each chat or carry message payloads through the `GROUP BY`
+  sorter.
+- These history and latest-preview performance changes add no schema version,
+  index, or PRAGMA changes and require no migration. Tests and benchmarks use
+  synthetic SQLite stores, synthetic history/media fixtures, and fake
+  transports only; they do not touch live WhatsApp sessions, credentials, or
+  real stores, and timings are machine-local rather than production capacity
+  claims.
+
+Reproducible checks and benchmark from the repository root:
+
+```sh
+(cd whatsapp-bridge && go test -mod=readonly ./...)
+(cd whatsapp-bridge && go test -mod=readonly -race ./...)
+(cd whatsapp-bridge && go test -mod=readonly \
+  -run '^TestHistory|^TestAuditM3History|^TestIngest|^TestMessageIngestion|^TestReadStateHistory|^TestMessageStore' \
+  -count=1 .)
+(cd whatsapp-bridge && go test -mod=readonly \
+  -run '^$' -bench '^BenchmarkHistorySyncWrites$' -benchmem -count=3 .)
+(cd whatsapp-mcp-rs && cargo test --locked --test chat_perf --test read_parity)
+```
+
+`BenchmarkHistorySyncWrites` uses a synthetic 128-message history fixture
+(`solo` and `concurrent_read` cases); `chat_perf` covers synthetic 100k and
+large-payload edge fixtures plus the unchanged 3-second deadline, and
+`read_parity` checks synthetic reference parity. History batch and shutdown
+coverage includes `TestHistoryBatchPreservesPerMessageAtomicityAndReplay`,
+`TestHistoryBatchCanceledContextStoresNothing`,
+`TestHistoryFlushPersistsAcceptedBatchWhenCallerCancelsDuringBeginTx`,
+`TestHistoryBatchCanceledWhileBeginTxWaitsLeavesNothingDurable`,
+`TestHistoryFlushLogsSanitizedRecoveryTimeout`,
+`TestHistoryReplayCanceledContextStoresNothing`, and
+`TestHistoryBatchCanceledContextDoesNotAcquireHeldConnection`;
+`TestHistorySyncBatchesManyMessages` and
+`TestHistorySyncMediaMixWithConcurrentObserver` cover end-to-end batching and
+media fields.
+
+## Native binary upgrade and rollback
+
+Stop both the Go bridge and the MCP server before replacing binaries or
+copying data. Rebuild with the locked Go/Cargo commands above or run
+`./install.sh --no-pair`. Preserve the data directory, unknown files, additive
+tables, media, and any legacy files; never delete or merge live stores. Older
+native binaries ignore additive tables they do not know, so keep those tables
+and reconcile delivery state before issuing keyed retries. To roll back,
+replace only the binaries with the prior verified Go bridge and Rust MCP server
+builds matching the captured contracts/Cargo.lock reference, keep the current
+data copy untouched, and start both processes. No Python runtime, virtual
+environment, or data migration is required. Stop both processes for a session
+store rollback as described in the README, and keep pre-upgrade snapshots.
 
 ## Live policy and per-send approval queue
 
