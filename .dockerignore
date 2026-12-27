@@ -37,8 +37,21 @@ whatsapp-bridge/whatsapp-client
 *.log
 **/*.log
 .pi-lens*
+# Local-only standalone test trees and generated test artifacts.
+tests
+whatsapp-mcp-rs/tests
+# Retired Python MCP server tree.
+whatsapp-mcp-server
 whatsapp-bridge/*_test.go
-whatsapp-bridge/cmd/**/*_test.go
-whatsapp-mcp-server/test_*.py
-whatsapp-mcp-server/smoke_test.py
-whatsapp-mcp-server/bench_read_paths.py
+whatsapp-bridge/**/*_test.go
+whatsapp-bridge/*.test
+whatsapp-bridge/**/*.test
+# Local-only documentation and policy files.
+docs
+AGENTS.md
+ROADMAP.md
+SECURITY.md
+# Local-only contributor docs and benchmark example (.pi is excluded above).
+CHANGELOG.md
+CONTRIBUTING.md
+whatsapp-mcp-rs/examples/bench_read.rs

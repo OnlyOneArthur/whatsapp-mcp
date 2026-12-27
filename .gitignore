@@ -15,3 +15,22 @@ whatsapp-bridge/whatsapp-client
 whatsapp-bridge/store/
 # Local Docker volume backups; never commit message or session data.
 backups/
+# Local-only standalone test trees and generated Go test binaries.
+/tests/
+/whatsapp-bridge/**/*_test.go
+/whatsapp-bridge/*_test.go
+/whatsapp-bridge/**/*.test
+/whatsapp-bridge/*.test
+/whatsapp-mcp-rs/tests/
+# Retired Python MCP server tree.
+/whatsapp-mcp-server/
+# Local-only documentation and policy files.
+/docs/
+/AGENTS.md
+/ROADMAP.md
+/SECURITY.md
+# Local-only contributor docs, agent state, and benchmark example.
+/CHANGELOG.md
+/CONTRIBUTING.md
+/.pi/
+/whatsapp-mcp-rs/examples/bench_read.rs

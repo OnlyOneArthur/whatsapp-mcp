@@ -7,8 +7,8 @@ body:
       value: |
         Do not include real WhatsApp sessions, QR codes, phone numbers, message
         content, databases, media, tokens, or unredacted logs. Use synthetic
-        fixtures and redact diagnostics. Report security issues privately per
-        SECURITY.md.
+        fixtures and redact diagnostics. Report security issues privately at
+        <https://github.com/OnlyOneArthur/whatsapp-mcp/security/advisories/new>.
 
   - type: textarea
     id: summary
@@ -24,7 +24,7 @@ body:
       label: Component
       options:
         - Go bridge
-        - Python MCP server
+        - Rust MCP server
         - Documentation
         - Other
     validations:
@@ -42,7 +42,8 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: OS, architecture, Go version, Python version, and uv version.
+      description: >-
+        OS, architecture, Go version, Rust/Cargo version, and C toolchain.
     validations:
       required: true
 
@@ -51,7 +52,8 @@ body:
     attributes:
       label: Synthetic reproduction
       description: >-
-        Minimal steps using temporary stores and a fake WhatsApp transport.
+        Minimal steps using temporary synthetic stores and, when applicable, a
+        fake WhatsApp transport.
       placeholder: |
         1. ...
         2. ...
@@ -90,6 +92,7 @@ body:
             code, message export, or media file.
           required: true
         - label: >-
-            This is not a security vulnerability, or I have reported it
-            privately per SECURITY.md.
+           This is not a security vulnerability, or I have reported it
+           privately at
+           https://github.com/OnlyOneArthur/whatsapp-mcp/security/advisories/new
           required: true

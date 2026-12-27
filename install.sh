@@ -137,7 +137,7 @@ format_systemd_path() {
 }
 
 write_systemd_unit() {
-  local unit_src="$REPO_ROOT/docs/systemd/whatsapp-bridge.service"
+  local unit_src="$REPO_ROOT/systemd/whatsapp-bridge.service"
   local unit_dst="$SYSTEMD_DIR/whatsapp-bridge.service"
   local line
   mkdir -p "$SYSTEMD_DIR"

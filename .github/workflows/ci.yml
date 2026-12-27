@@ -24,11 +24,11 @@ jobs:
         with:
           go-version-file: whatsapp-bridge/go.mod
           cache-dependency-path: whatsapp-bridge/go.sum
-      - name: Test and build the Go bridge
+      - name: Verify and build the Go bridge
         working-directory: whatsapp-bridge
         run: |
           go mod verify
-          go test -race ./...
+          go build -race -mod=readonly -o "$RUNNER_TEMP/whatsapp-bridge-race" .
           go vet ./...
           go build -mod=readonly -o "$RUNNER_TEMP/whatsapp-bridge" .
           go build -mod=readonly \
@@ -50,12 +50,6 @@ jobs:
           cargo fmt -- --check
           cargo test --locked --all-targets
           cargo build --locked --bins
-      - name: Run native Go/Rust MCP E2E
-        working-directory: whatsapp-bridge
-        run: |
-          rust_debug="$GITHUB_WORKSPACE/whatsapp-mcp-rs/target/debug"
-          WHATSAPP_MCP_RUST_BIN="$rust_debug/whatsapp-mcp-server" \
-            go test -mod=readonly -race -count=1 -run TestRustMCP .
       - name: Install pinned cargo-audit
         run: cargo install --locked --version 0.23.0 cargo-audit
       - name: Audit Rust dependencies

@@ -19,13 +19,14 @@ run.
 git diff --check
 ```
 
-- [ ] Go tests, vet, race checks, and build from `whatsapp-bridge/`.
-- [ ] `uv lock --check --offline` and the locked Python smoke or contract tests
-      from `whatsapp-mcp-server/`.
+- [ ] Go build and vet from `whatsapp-bridge/` (`go build -mod=readonly ./...`,
+      `go vet -mod=readonly ./...`).
+- [ ] Rust build and embedded unit tests from `whatsapp-mcp-rs/`
+      (`cargo build --locked --bins`, `cargo test --locked --lib --bins`).
 - [ ] Dependency audits run against current advisory data, with any reviewed
       exceptions recorded.
-- [ ] New behavior has a failing-before regression or an equivalent fixture
-      check.
+- [ ] New behavior has a failing-before embedded regression or an equivalent
+      synthetic fixture check.
 
 ## Compatibility and rollback
 
@@ -34,7 +35,8 @@ involved, say so.
 
 ## Security and data handling
 
-- [ ] Tests use synthetic fixtures and a fake WhatsApp transport.
+- [ ] Tests or checks use synthetic fixtures and a fake WhatsApp transport
+      where applicable.
 - [ ] No real session or message databases, sidecars, credentials, tokens, QR
       codes, message exports, media, or logs with payloads are included.
 - [ ] The bridge remains loopback-only; no public listener, auth fallback, or
