@@ -67,12 +67,15 @@ The default distribution builds and runs only native Go and Rust components.
          "args": [],
          "env": {
            "WHATSAPP_MCP_DATA_DIR": "/home/YOU/.local/share/whatsapp-mcp",
-           "WHATSAPP_MCP_ENV_FILE": "/home/YOU/.config/whatsapp-mcp/bridge.env"
+           "WHATSAPP_MCP_ENV_FILE": "/home/YOU/.config/whatsapp-mcp/bridge.env",
+           "WHATSAPP_MCP_COMPACT": "1"
          }
        }
      }
    }
    ```
+
+   `WHATSAPP_MCP_COMPACT=1` is only for clients that consume `structuredContent`; omit it for text-only clients. The default, errors, and action results are unchanged.
 
    For **Claude**, save this as `claude_desktop_config.json` in your Claude Desktop configuration directory at:
 
@@ -139,12 +142,15 @@ Point your MCP client at the installed native command:
       "command": "/home/YOU/.local/bin/whatsapp-mcp-server",
       "env": {
         "WHATSAPP_MCP_DATA_DIR": "/home/YOU/.local/share/whatsapp-mcp",
-        "WHATSAPP_MCP_ENV_FILE": "/home/YOU/.config/whatsapp-mcp/bridge.env"
+        "WHATSAPP_MCP_ENV_FILE": "/home/YOU/.config/whatsapp-mcp/bridge.env",
+        "WHATSAPP_MCP_COMPACT": "1"
       }
     }
   }
 }
 ```
+
+`WHATSAPP_MCP_COMPACT=1` is only for clients that consume `structuredContent`; omit it for text-only clients. The default, errors, and action results are unchanged.
 
 Setting `WHATSAPP_MCP_ENV_FILE` to the same private `0600` file used by `whatsapp-bridge.service` lets both the Go bridge and the native Rust MCP server pick up policy changes live without restarts. `whatsapp-mcp-server` speaks MCP over stdio only and opens `messages.db` read-only; the Go bridge remains the sole SQLite writer and WhatsApp connector. Manage capabilities, trusted contacts, and per-send approvals with `whatsapp-ops`:
 

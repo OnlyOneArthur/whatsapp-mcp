@@ -78,14 +78,14 @@ fn tool_result_mode(tool: &Tool, raw: &Value, compact_enabled: bool) -> ToolResu
 }
 
 pub struct WhatsAppServer {
-    contracts: Arc<Contracts>,
+    contracts: &'static Contracts,
     blocking_permits: Arc<Semaphore>,
 }
 
 impl WhatsAppServer {
     pub fn load() -> Result<Self, String> {
         Ok(Self {
-            contracts: Arc::new(contracts()?.clone()),
+            contracts: contracts()?,
             blocking_permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_BLOCKING)),
         })
     }
@@ -274,10 +274,9 @@ impl ServerHandler for WhatsAppServer {
             .tools
             .iter()
             .find(|tool| tool.name.as_ref() == name)
-            .cloned()
             .ok_or_else(|| McpError::invalid_params("Unknown tool", None))?;
         let arguments_map = request.arguments.unwrap_or_default();
-        if let Err(message) = validate_tool_arguments(&tool, Some(&arguments_map)) {
+        if let Err(message) = validate_tool_arguments(tool, Some(&arguments_map)) {
             return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                 "Invalid arguments for tool: {message}"
             ))])
@@ -298,7 +297,7 @@ impl ServerHandler for WhatsAppServer {
         };
         let result = match raw {
             Ok(value) => {
-                let mode = tool_result_mode(&tool, &value, compact_opt_in);
+                let mode = tool_result_mode(tool, &value, compact_opt_in);
                 match tool_result_with_mode(output_schema.as_ref(), value, mode) {
                     Ok(result) => result,
                     Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
@@ -735,5 +734,15 @@ mod tests {
             .count();
         assert_eq!(read_only_count, 18);
         assert_eq!(server.tools_for_discovery().len() - read_only_count, 8);
+    }
+
+    #[test]
+    fn shares_catalog() {
+        let server = WhatsAppServer::load().expect("server loads contracts");
+        let catalog = contracts().expect("contracts load");
+        assert!(std::ptr::eq(
+            server.contracts.tools.first().expect("first tool"),
+            catalog.tools.first().expect("first tool")
+        ));
     }
 }

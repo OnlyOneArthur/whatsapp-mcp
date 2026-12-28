@@ -309,43 +309,37 @@ func (store *MessageStore) storeHistoryBatch(ctx context.Context, batch []histor
 	if len(batch) == 0 {
 		return errs
 	}
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
+	failAll := func(err error) []error {
 		for i := range errs {
 			errs[i] = err
 		}
 		return errs
 	}
-	txDone := false
-	defer func() {
-		if !txDone {
-			_ = tx.Rollback()
-		}
-	}()
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return failAll(err)
+	}
+	defer tx.Rollback()
+	replay := func() []error {
+		_ = tx.Rollback()
+		return store.replayHistoryBatch(ctx, batch, errs)
+	}
 	insertChat, err := tx.PrepareContext(ctx, insertChatSQL)
 	if err != nil {
-		for i := range errs {
-			errs[i] = err
-		}
-		return errs
+		return failAll(err)
 	}
 	defer insertChat.Close()
 	insertMessage, err := tx.PrepareContext(ctx, insertMessageSQL)
 	if err != nil {
-		for i := range errs {
-			errs[i] = err
-		}
-		return errs
+		return failAll(err)
 	}
 	defer insertMessage.Close()
 	updateChat, err := tx.PrepareContext(ctx, updateChatSQL)
 	if err != nil {
-		for i := range errs {
-			errs[i] = err
-		}
-		return errs
+		return failAll(err)
 	}
 	defer updateChat.Close()
+	var lastChatJID string
 	for i, item := range batch {
 		if item.id == "" || item.chatJID == "" || item.timestamp.IsZero() || (item.content == "" && item.mediaType == "") {
 			continue
@@ -355,45 +349,35 @@ func (store *MessageStore) storeHistoryBatch(ctx context.Context, batch []histor
 			errs[i] = errors.New("message timestamp is outside the supported UTC range")
 			continue
 		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			txDone = true
-			_ = tx.Rollback()
-			return store.replayHistoryBatch(ctx, batch, errs)
+		if ctx.Err() != nil {
+			return replay()
 		}
-		if _, err := insertChat.ExecContext(ctx, item.chatJID, item.chatName, timestamp); err != nil {
-			txDone = true
-			_ = tx.Rollback()
-			return store.replayHistoryBatch(ctx, batch, errs)
+		if item.chatJID != lastChatJID {
+			if _, err := insertChat.ExecContext(ctx, item.chatJID, item.chatName, timestamp); err != nil {
+				return replay()
+			}
+			lastChatJID = item.chatJID
 		}
 		result, err := insertMessage.ExecContext(ctx,
 			item.id, item.chatJID, item.sender, item.content, timestamp, item.isFromMe,
 			item.mediaType, item.filename, item.url, item.mediaKey, item.fileSHA256, item.fileEncSHA256, item.fileLength, item.directPath)
 		if err != nil {
-			txDone = true
-			_ = tx.Rollback()
-			return store.replayHistoryBatch(ctx, batch, errs)
+			return replay()
 		}
 		inserted, err := result.RowsAffected()
 		if err != nil {
-			txDone = true
-			_ = tx.Rollback()
-			return store.replayHistoryBatch(ctx, batch, errs)
+			return replay()
 		}
 		if inserted == 0 {
 			continue
 		}
 		if _, err := updateChat.ExecContext(ctx, item.chatName, timestamp, timestamp, item.chatJID); err != nil {
-			txDone = true
-			_ = tx.Rollback()
-			return store.replayHistoryBatch(ctx, batch, errs)
+			return replay()
 		}
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		txDone = true
-		_ = tx.Rollback()
-		return store.replayHistoryBatch(ctx, batch, errs)
+	if ctx.Err() != nil {
+		return replay()
 	}
-	txDone = true
 	if err := tx.Commit(); err != nil {
 		for i := range errs {
 			if errs[i] == nil {
