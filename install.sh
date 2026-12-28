@@ -5,12 +5,13 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [--no-pair]
 
-Build and install whatsapp-bridge, whatsapp-ops, whatsapp-mcp-server, and
-whatsapp-fts into user-local directories so the installed binaries keep
-working even if this repository checkout is removed later.
+Build and install whatsapp-bridge, whatsapp-ops, whatsapp-mcp-server,
+whatsapp-fts, and whatsapp-agent into user-local directories so the installed
+binaries keep working even if this repository checkout is removed later.
 
 The Go bridge and operator CLI are built from whatsapp-bridge; the native MCP
-server and FTS helper are built from whatsapp-mcp-rs.
+server, FTS helper, and isolated WhatsApp reply runner are built from
+whatsapp-mcp-rs.
 
 In an interactive terminal, prompts to pair a WhatsApp account now and enable
 the background systemd --user service, then prints the MCP client JSON config.
@@ -102,6 +103,8 @@ mkdir -p "$TMP_DIR/cargo-target" "$TMP_DIR/tmp"
   || die "missing built whatsapp-mcp-server"
 [[ -x "$TMP_DIR/cargo-target/release/whatsapp-fts" ]] \
   || die "missing built whatsapp-fts"
+[[ -x "$TMP_DIR/cargo-target/release/whatsapp-agent" ]] \
+  || die "missing built whatsapp-agent"
 
 mkdir -p "$BIN_DIR"
 if [[ ! -d "$DATA_DIR" ]]; then
@@ -123,6 +126,7 @@ install_native_command() {
 
 install_native_command "$TMP_DIR/cargo-target/release/whatsapp-mcp-server" "$BIN_DIR/whatsapp-mcp-server"
 install_native_command "$TMP_DIR/cargo-target/release/whatsapp-fts" "$BIN_DIR/whatsapp-fts"
+install_native_command "$TMP_DIR/cargo-target/release/whatsapp-agent" "$BIN_DIR/whatsapp-agent"
 
 format_systemd_path() {
   local path="$1"
@@ -255,7 +259,7 @@ EOF
 }
 
 printf '\nInstalled:\n'
-printf '  %s\n' "$BIN_DIR/whatsapp-bridge" "$BIN_DIR/whatsapp-ops" "$BIN_DIR/whatsapp-mcp-server" "$BIN_DIR/whatsapp-fts"
+printf '  %s\n' "$BIN_DIR/whatsapp-bridge" "$BIN_DIR/whatsapp-ops" "$BIN_DIR/whatsapp-mcp-server" "$BIN_DIR/whatsapp-fts" "$BIN_DIR/whatsapp-agent"
 printf 'Private data directory:\n  %s\n\n' "$DATA_DIR"
 printf 'MCP client config snippet (read-only by default):\n'
 write_mcp_config

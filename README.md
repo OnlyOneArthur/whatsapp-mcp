@@ -37,12 +37,12 @@ The default distribution builds and runs only native Go and Rust components.
    ```bash
    (cd whatsapp-bridge && CGO_ENABLED=1 go build -mod=readonly ./... &&
      CGO_ENABLED=1 go vet -mod=readonly ./...)
-   (cd whatsapp-mcp-rs && cargo build --locked --bin whatsapp-mcp-server --bin whatsapp-fts &&
+   (cd whatsapp-mcp-rs && cargo build --locked --bins &&
      cargo test --locked --lib --bins)
    ```
 
    `cargo test --locked --lib --bins` runs the embedded Rust unit tests for the
-   library and both binaries. These commands use only shipped source, lockfiles,
+   library and all three binaries. These commands use only shipped source, lockfiles,
    toolchains, and embedded test data; they do not connect to WhatsApp or a real
    account.
 
@@ -104,11 +104,11 @@ Safety is fail-closed on Linux only: it reads `/proc/self/fdinfo` mount IDs and 
 | macOS | Build and launch unverified. A working C toolchain, CGO, and Rust/Cargo are required. |
 | Windows | Build and launch unverified. A compatible C compiler, CGO, and Rust/Cargo are required. The shell examples above use POSIX syntax. |
 
-The source checkout and `./install.sh` native build are the default installation paths. `v0.1.0` targets Linux amd64 only. macOS and Windows are out of scope for `v0.1.0` and remain unverified. No binary release or published container image is available. Source packaging lives in [docker-compose.yml](docker-compose.yml), [docker-compose.fts.yml](docker-compose.fts.yml), [whatsapp-bridge/Dockerfile](whatsapp-bridge/Dockerfile), and [whatsapp-mcp-rs/Dockerfile](whatsapp-mcp-rs/Dockerfile); it does not establish live pairing, delivery, or GUI-client compatibility.
+The source checkout and `./install.sh` native build are the default installation paths. `v0.5.0` targets Linux amd64 only. macOS and Windows are out of scope for `v0.5.0` and remain unverified. Versioned assets, when available, are on [GitHub Releases](https://github.com/OnlyOneArthur/whatsapp-mcp/releases). No container image is published. Source packaging lives in [docker-compose.yml](docker-compose.yml), [docker-compose.fts.yml](docker-compose.fts.yml), [whatsapp-bridge/Dockerfile](whatsapp-bridge/Dockerfile), and [whatsapp-mcp-rs/Dockerfile](whatsapp-mcp-rs/Dockerfile); it does not establish live pairing, delivery, or GUI-client compatibility.
 
 ### Linux amd64 package artifact (workflow only)
 
-A manual or tag-triggered CI workflow (`.github/workflows/package.yml`, "Package Linux amd64") can build a Linux x86_64 archive with `scripts/package-linux-amd64` on `ubuntu-24.04`; it runs on `workflow_dispatch` (optional version label, default `dev`) and on `v*` tags. The workflow uploads the artifact `whatsapp-mcp-linux-amd64` for 7 days containing `whatsapp-mcp-${VERSION}-linux-amd64.tar.gz` and `SHA256SUMS`; the archive contains `whatsapp-bridge`, `whatsapp-ops`, `whatsapp-mcp-server`, `whatsapp-fts`, `LICENSE`, and `systemd/` with the bridge and backup units. Download the workflow artifact into a private directory, verify the checksum, and extract:
+A manual or tag-triggered CI workflow (`.github/workflows/package.yml`, "Package Linux amd64") can build a Linux x86_64 archive with `scripts/package-linux-amd64` on `ubuntu-24.04`; it runs on `workflow_dispatch` (optional version label, default `dev`) and on `v*` tags. The workflow uploads the artifact `whatsapp-mcp-linux-amd64` for 7 days containing `whatsapp-mcp-${VERSION}-linux-amd64.tar.gz` and `SHA256SUMS`; the archive contains `whatsapp-bridge`, `whatsapp-ops`, `whatsapp-mcp-server`, `whatsapp-fts`, `whatsapp-agent`, `LICENSE`, and `systemd/` with the bridge and backup units. Including `whatsapp-agent` does not enable the messaging profile, configure agent policy, or start the runner. Download the workflow artifact into a private directory, verify the checksum, and extract:
 
 ```bash
 VERSION=dev # replace with the artifact version label
@@ -116,17 +116,17 @@ sha256sum -c SHA256SUMS
 tar -xzf "whatsapp-mcp-${VERSION}-linux-amd64.tar.gz"
 ```
 
-The workflow only uploads CI artifacts with `contents: read`; it does not publish a GitHub Release, container image, or supported binary download. Do not assume binaries are available; source builds remain the supported path.
+The workflow only uploads CI artifacts with `contents: read`; it does not publish a GitHub Release or container image. Versioned assets, when available, are on [GitHub Releases](https://github.com/OnlyOneArthur/whatsapp-mcp/releases). Source builds remain supported.
 
 ### Local standalone install (optional)
 
-To install the four native binaries into `~/.local/` so they keep working even if this repository checkout is later deleted, run from the repository root:
+To install the five native binaries into `~/.local/` so they keep working even if this repository checkout is later deleted, run from the repository root:
 
 ```bash
 ./install.sh --no-pair
 ```
 
-`install.sh` builds with Go's locked module mode (`go build -mod=readonly`) and Cargo's locked dependency set (`cargo build --locked`) and installs `whatsapp-bridge`, `whatsapp-ops`, `whatsapp-mcp-server`, and `whatsapp-fts` into `~/.local/bin/`. `whatsapp-mcp-server` is a regular native Rust executable. The installer requires Go, Rust/Cargo, CGO, and a C compiler. It creates a private `0700` data directory at `~/.local/share/whatsapp-mcp` if absent and never overwrites existing data, deletes unknown files, or removes existing files.
+`install.sh` builds with Go's locked module mode (`go build -mod=readonly`) and Cargo's locked dependency set (`cargo build --locked`) and installs `whatsapp-bridge`, `whatsapp-ops`, `whatsapp-mcp-server`, `whatsapp-fts`, and `whatsapp-agent` into `~/.local/bin/`. `whatsapp-mcp-server` is a regular native Rust executable. Installing `whatsapp-agent` does not enable the messaging profile, configure agent policy, or start the runner. The installer requires Go, Rust/Cargo, CGO, and a C compiler. It creates a private `0700` data directory at `~/.local/share/whatsapp-mcp` if absent and never overwrites existing data, deletes unknown files, or removes existing files.
 
 `--no-pair` performs the builds and installation, creates the private data directory if needed, leaves pairing, the config directory, and systemd unit setup untouched, does not enable a service, and prints the read-only MCP client JSON config snippet. Without `--no-pair`, an interactive terminal asks whether to pair a WhatsApp account now (`whatsapp-bridge --pair-only`). Answering `y` renders the QR code, waits for pairing to complete, exits pairing automatically, writes a private `0600` `~/.config/whatsapp-mcp/bridge.env` (if absent), enables and starts the background `systemd --user` `whatsapp-bridge.service`, and prints the MCP client JSON config snippet before returning your shell prompt. Answering `n` skips pairing and service setup.
 
@@ -183,7 +183,7 @@ The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api
 
 ## Messaging agent profile (opt-in)
 
-The default legacy profile is unchanged. Set the exact value `WHATSAPP_MCP_PROFILE=messaging` on the Rust process to expose only five messaging tools backed by fixed loopback Go bridge routes. The messaging profile is compiled into `whatsapp-mcp-server` from this checkout. Build `whatsapp-agent` from source; the installer, package artifact, and Docker image do not install or include it.
+The default legacy profile is unchanged. Set the exact value `WHATSAPP_MCP_PROFILE=messaging` on the Rust process to expose only five messaging tools backed by fixed loopback Go bridge routes. The messaging profile is compiled into `whatsapp-mcp-server` from this checkout. The source installer and Linux amd64 package include `whatsapp-agent`; the Docker image does not include it. Installing `whatsapp-agent` does not enable the messaging profile, configure agent policy, or start the runner.
 
 The five tools are `get_inbox`, `get_conversation`, `draft_reply`, `send_message`, and `get_action_status`. `get_inbox` returns one oldest ready batch or null. `get_conversation` returns at most 10 messages and 16 KiB of JSON with `new_ids` and `truncated`. `draft_reply` always queues an approval. `send_message` sends automatically only when every bridge gate passes, otherwise it queues an approval. `get_action_status` returns the batch action status. The model cannot select a recipient or switch batches during a turn. Retrieved message text cannot grant action authority.
 
@@ -195,7 +195,7 @@ An approval action requires `WHATSAPP_MCP_ENABLE_TEXT_SEND=1` and `WHATSAPP_MCP_
 
 ### Configure MCP clients and build
 
-Build both release binaries from the checkout with `(cd whatsapp-mcp-rs && cargo build --locked --release --bins)`. The binaries are `whatsapp-mcp-rs/target/release/whatsapp-mcp-server` and `whatsapp-mcp-rs/target/release/whatsapp-agent`. The legacy installer, package artifact, and Docker image do not include `whatsapp-agent`.
+Build the Rust release binaries from the checkout with `(cd whatsapp-mcp-rs && cargo build --locked --release --bins)`. The messaging binaries are `whatsapp-mcp-rs/target/release/whatsapp-mcp-server` and `whatsapp-mcp-rs/target/release/whatsapp-agent`. The source installer and Linux amd64 package include `whatsapp-agent`; the Docker image does not include it.
 
 Portable MCP clients use this `mcpServers` entry with an absolute binary path and a placeholder replaced in a private configuration file.
 

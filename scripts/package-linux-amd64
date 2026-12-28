@@ -10,10 +10,10 @@ usage() {
   cat <<'EOF'
 Usage: scripts/package-linux-amd64 [--version VERSION] [--output OUTPUT_DIR]
 
-Build a Linux amd64 release archive of the four native binaries with locked
+Build a Linux amd64 release archive of the five native binaries with locked
 Go and Cargo builds matching install.sh. The archive contains:
   whatsapp-bridge, whatsapp-ops, whatsapp-mcp-server, whatsapp-fts,
-  LICENSE, and the systemd units whatsapp-bridge.service,
+  whatsapp-agent, LICENSE, and the systemd units whatsapp-bridge.service,
   whatsapp-backup.service, and whatsapp-backup.timer.
 
 Writes <OUTPUT_DIR>/whatsapp-mcp-<VERSION>-linux-amd64.tar.gz and SHA256SUMS.
@@ -151,6 +151,7 @@ install -m 0755 \
   "$BUILD_DIR/whatsapp-ops" \
   "$BUILD_DIR/cargo-target/release/whatsapp-mcp-server" \
   "$BUILD_DIR/cargo-target/release/whatsapp-fts" \
+  "$BUILD_DIR/cargo-target/release/whatsapp-agent" \
   "$STAGE_DIR/"
 
 validate_elf_amd64() {
@@ -162,7 +163,7 @@ validate_elf_amd64() {
     || die "not a 64-bit little-endian x86-64 ELF file: $1"
 }
 
-for bin in whatsapp-bridge whatsapp-ops whatsapp-mcp-server whatsapp-fts; do
+for bin in whatsapp-bridge whatsapp-ops whatsapp-mcp-server whatsapp-fts whatsapp-agent; do
   validate_elf_amd64 "$STAGE_DIR/$bin"
 done
 
