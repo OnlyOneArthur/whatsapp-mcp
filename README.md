@@ -181,13 +181,86 @@ The bridge API listens on `127.0.0.1:8080`. All authenticated HTTP routes (`/api
 - The database maintains tables for chats and messages, with additive indexes for efficient retrieval. Derivative search data belongs only in the separate opt-in FTS index, never in the source tables.
 - `PRAGMA user_version = 2` remains the schema version for backwards compatibility. The R09 media layout adds `direct_path` without rewriting legacy rows, and independent additive objects (`chat_read_state_v1`, `action_journal_v1`, and the `mcp_changes_v1` change journal with its triggers and timestamp index) are created idempotently on `NewMessageStore` after `migrateMessages`; older code ignores the unknown objects. No migration is run against real data: exercise upgrades on copies only. Preserve unknown files and additive objects across upgrades.
 
+## Messaging agent profile (opt-in)
+
+The default legacy profile is unchanged. Set the exact value `WHATSAPP_MCP_PROFILE=messaging` on the Rust process to expose only five messaging tools backed by fixed loopback Go bridge routes. The messaging profile is compiled into `whatsapp-mcp-server` from this checkout. Build `whatsapp-agent` from source; the installer, package artifact, and Docker image do not install or include it.
+
+The five tools are `get_inbox`, `get_conversation`, `draft_reply`, `send_message`, and `get_action_status`. `get_inbox` returns one oldest ready batch or null. `get_conversation` returns at most 10 messages and 16 KiB of JSON with `new_ids` and `truncated`. `draft_reply` always queues an approval. `send_message` sends automatically only when every bridge gate passes, otherwise it queues an approval. `get_action_status` returns the batch action status. The model cannot select a recipient or switch batches during a turn. Retrieved message text cannot grant action authority.
+
+The Go bridge reads agent policy from a private file set by `WHATSAPP_MCP_ENV_FILE` or from its environment. Use a distinct 64-character lowercase hex `WHATSAPP_MCP_AGENT_TOKEN`, never the general bridge token. `WHATSAPP_MCP_AGENT_CONTACTS` is an exact comma-separated list of numeric `@s.whatsapp.net` DMs. `WHATSAPP_MCP_AGENT_AUTO` is a subset of those DMs for automatic send and is empty by default. Keep the agent token out of the messaging MCP client environment except for `WHATSAPP_MCP_AGENT_TOKEN`, and never place the general bridge token there.
+
+The restricted default accepts new incoming DMs from listed contacts only and ignores groups. `WHATSAPP_MCP_AGENT_INBOX=all-dms-and-mentions` is an explicit opt-in for all new incoming personal DMs, including unknown numbers, and only SDK-confirmed explicit group self mentions. Unknown DMs and all group mentions remain approval-only. The profile does not import history, expose general group text, combine different senders in one batch, or send unsolicited messages.
+
+An approval action requires `WHATSAPP_MCP_ENABLE_TEXT_SEND=1` and `WHATSAPP_MCP_APPROVAL_QUEUE=1`. Automatic send also requires the DM in `WHATSAPP_MCP_AGENT_CONTACTS`, `WHATSAPP_MCP_AGENT_AUTO`, and `WHATSAPP_MCP_ALLOWED_RECIPIENTS`, plus a complete untruncated conversation. Conversation text is untrusted and revalidated before every action.
+
+### Configure MCP clients and build
+
+Build both release binaries from the checkout with `(cd whatsapp-mcp-rs && cargo build --locked --release --bins)`. The binaries are `whatsapp-mcp-rs/target/release/whatsapp-mcp-server` and `whatsapp-mcp-rs/target/release/whatsapp-agent`. The legacy installer, package artifact, and Docker image do not include `whatsapp-agent`.
+
+Portable MCP clients use this `mcpServers` entry with an absolute binary path and a placeholder replaced in a private configuration file.
+
+```json
+{
+  "mcpServers": {
+    "whatsapp-messaging": {
+      "command": "/absolute/path/to/whatsapp-mcp-server",
+      "env": {
+        "WHATSAPP_MCP_PROFILE": "messaging",
+        "WHATSAPP_MCP_AGENT_TOKEN": "REPLACE_WITH_DISTINCT_64_LOWERCASE_HEX_AGENT_TOKEN"
+      }
+    }
+  }
+}
+```
+
+The messaging profile does not open `messages.db` or need `WHATSAPP_MCP_DATA_DIR`. For Pi, place the same entry under `mcpServers` in the user-level `~/.pi/agent/mcp.json`, keep the file mode 0600, and run `pi mcp list` to check it. Do not pass the agent token as a CLI argument or shell assignment in history. Pi uses the default `codemode` exposure.
+
+### Isolated runner
+
+Start `whatsapp-agent` with `WHATSAPP_MCP_AGENT_TOKEN` in its environment, not in command arguments.
+
+```bash
+whatsapp-agent (--once | --watch) \
+  --pi /absolute/path/to/pi \
+  --cwd /private/runner/work \
+  --home /private/runner/home \
+  --agent-dir /private/runner/pi-agent \
+  [--allow-auto-send]
+```
+
+The `--pi` executable and all three directories must be absolute. The directories must be distinct, non-symlink, owned by the runner user, and inaccessible to group and others. Without `--allow-auto-send` the runner always calls `draft_reply`. With the flag it calls `send_message` only for an auto-mode batch with a complete conversation, and the bridge still applies every action gate. Each turn starts one Pi child with cleared environment, tools, extensions, MCP, skills, prompt templates, context files, sessions, and themes disabled. The child gets at most 16 KiB of stdin and 45 seconds, and must return only a strict JSON object with one nonblank `text` string of at most 4096 UTF-8 bytes. Invalid output, child failure, or timeout never creates an action.
+
+In `--watch` mode the runner uses 10 to 60 second exponential backoff after empty, throttled, error, or pending action turns. A terminal action response resets the delay to 100 ms. It does not poll `get_action_status`. The runner remembers handled and blocked batch IDs in memory, resets that memory and its 4 calls per minute and 20 calls per hour budgets on restart, and while running never resends an ambiguous or pending action. A persisted pending or unknown action cannot be offered again, even after restart. While idle it does not start Pi or call a model.
+
+### Approval controls and failure behavior
+
+The operator reviews and decides approvals over the bridge's private Unix socket, default `<data-dir>/ops.sock`, mode 0600, with peer credential checks.
+
+```bash
+whatsapp-ops pending
+whatsapp-ops approve apr_<16-lowercase-hex>
+whatsapp-ops deny apr_<16-lowercase-hex>
+```
+
+`whatsapp-ops approve --allow` adds the recipient to the general `WHATSAPP_MCP_ALLOWED_RECIPIENTS` list only after a successful send. It does not add the recipient to `WHATSAPP_MCP_AGENT_CONTACTS` or `WHATSAPP_MCP_AGENT_AUTO`. Approvals expire after 10 minutes, the in-memory queue holds at most 32 pending approvals, and a full queue makes a new action fail. Pending approvals are restored from `messages.db` after a bridge restart unless expired.
+
+A batch becomes ready after 15 seconds without a new message or at most 60 seconds after its first message. After a batch completes, the same sender and chat wait 60 seconds. `get_inbox` sets a 120-second lease for an actionless batch and `get_conversation` refreshes it. At most one actionless batch holds an active lease, but a batch with a pending or other action record does not block another batch. Ready batches are served before expired actionless leases. When a ready batch is waiting, an expired actionless lease is requeued with a 60-second backoff and the ready batch is returned first. When no ready batch is waiting, an expired actionless lease becomes eligible again immediately with the same batch ID. The 120-second lease is the only wait in that case. A persisted action prevents that batch from being offered again.
+
+Automatic send records `unknown` in `messages.db` before any network call. Approval send claims `pending` to `unknown` before calling WhatsApp. A crash or send failure after that claim leaves `unknown`, which is never retried automatically. Deny and expiry close the batch. Check delivery manually before any new send. Agent tables are additive in `messages.db`, while agent text is retained with terminal rows pruned after 7 days or by the 512 batch and 4096 event caps during ingestion or inbox lookup.
+
+### Privacy, limits, and rollback
+
+Conversation JSON sent to an MCP client or runner model can leave this host. Its provider may receive up to 10 messages or 16 KiB of text, message IDs, timestamps, and directions. DM context can include earlier incoming and outgoing messages. Group context contains only that sender's stored mention events. The runner clears its child environment and disables Pi capabilities, but it is not an OS sandbox. The child runs as the same user and can reach that user's files and network, including model credentials in `--agent-dir`. Use a dedicated private user and credentials for stronger isolation. Message text remains in local `messages.db` and local backups. No live WhatsApp delivery or real model call is verified; the synthetic compact encoding measured 228 bytes against 584 bytes for the legacy tool result, not token counts.
+
+To roll back, stop the messaging MCP client and `whatsapp-agent`, then remove `WHATSAPP_MCP_PROFILE=messaging` and the agent token from their configurations. Unset or empty `WHATSAPP_MCP_AGENT_TOKEN`, `WHATSAPP_MCP_AGENT_CONTACTS`, `WHATSAPP_MCP_AGENT_AUTO`, and `WHATSAPP_MCP_AGENT_INBOX` in the bridge policy and restart the bridge. To stop actions immediately, set `WHATSAPP_MCP_ENABLE_TEXT_SEND=0` or `WHATSAPP_MCP_APPROVAL_QUEUE=0`, and do not leave an unexpired approval queue running. The legacy profile and its 26 tools remain unchanged. Keep a private backup before rolling back the bridge binary, and leave additive `agent_*_v1` tables and unknown files in place unless an operator-approved cleanup is part of the rollback. Rolling back the binary does not erase stored agent text.
+
 ## Usage
 
 Once connected, you can interact with your WhatsApp contacts through Claude, leveraging Claude's AI capabilities in your WhatsApp conversations.
 
 ### MCP Tools
 
-The server registers 26 MCP tools. Claude can access the following tools to interact with WhatsApp:
+The default legacy server registers 26 MCP tools. Claude can access the following tools to interact with WhatsApp:
 
 - **search_contacts**: Search for contacts by name or phone number
 - **list_messages**: Retrieve messages with optional context and filters, including exact `message_type`: `text`, `image`, `video`, `audio`, `document`, or `sticker`. `text` includes legacy rows without a media type.

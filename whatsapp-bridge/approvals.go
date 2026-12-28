@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -32,9 +34,12 @@ const (
 )
 
 var (
-	approvalIDPattern    = regexp.MustCompile(`^apr_[0-9a-f]{16}$`)
-	errApprovalQueueFull = errors.New("approval queue is full")
-	notifySem            = make(chan struct{}, 2)
+	approvalIDPattern         = regexp.MustCompile(`^apr_[0-9a-f]{16}$`)
+	errApprovalQueueFull      = errors.New("approval queue is full")
+	errApprovalExpired        = errors.New("approval request is expired")
+	errApprovalDuplicate      = errors.New("approval request already exists")
+	errApprovalAlreadyClaimed = errors.New("approval request is no longer pending")
+	notifySem                 = make(chan struct{}, 2)
 )
 
 type ApprovalPendingResponse struct {
@@ -84,9 +89,10 @@ type approvalExecResult struct {
 type approvalExecFunc func(ctx context.Context) approvalExecResult
 
 type pendingApproval struct {
-	view ApprovalView
-	exp  time.Time
-	exec approvalExecFunc
+	view     ApprovalView
+	exp      time.Time
+	exec     approvalExecFunc
+	claimErr error
 }
 
 type approvalHistoryEntry struct {
@@ -102,6 +108,7 @@ type approvalQueue struct {
 	historyOrder []string
 	now          func() time.Time
 	notify       func(action, recipient, id string)
+	agentActions *agentStore
 }
 
 func newApprovalQueue(notify func(action, recipient, id string)) *approvalQueue {
@@ -114,6 +121,65 @@ func newApprovalQueue(notify func(action, recipient, id string)) *approvalQueue 
 		now:     time.Now,
 		notify:  notify,
 	}
+}
+
+func (q *approvalQueue) attachAgentActions(store *agentStore) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	defaultClock := q.now == nil || reflect.ValueOf(q.now).Pointer() == reflect.ValueOf(time.Now).Pointer()
+	q.agentActions = store
+	if store != nil && defaultClock {
+		q.now = func() time.Time { return store.currentTime() }
+	}
+	q.mu.Unlock()
+}
+
+func (q *approvalQueue) hasPending(id string) bool {
+	if q == nil {
+		return false
+	}
+	now := q.now().UTC()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.pruneLocked(now)
+	_, ok := q.items[id]
+	return ok
+}
+
+func (q *approvalQueue) addPendingExact(view ApprovalView, exp time.Time, execFn approvalExecFunc, notify bool) error {
+	if q == nil {
+		return errors.New("approval queue is unavailable")
+	}
+	if !approvalIDPattern.MatchString(view.ID) || view.Action == "" || view.Recipient == "" ||
+		view.CreatedAt == "" || view.ExpiresAt == "" {
+		return errors.New("invalid approval request")
+	}
+	now := q.now().UTC()
+	q.mu.Lock()
+	q.pruneLocked(now)
+	if _, exists := q.items[view.ID]; exists {
+		q.mu.Unlock()
+		return errApprovalDuplicate
+	}
+	if !exp.After(now) {
+		q.mu.Unlock()
+		return errApprovalExpired
+	}
+	if len(q.items) >= maxPendingApprovals {
+		q.mu.Unlock()
+		return errApprovalQueueFull
+	}
+	view.Preview = sanitizeApprovalPreview(view.Preview)
+	q.items[view.ID] = &pendingApproval{view: view, exp: exp, exec: execFn}
+	q.order = append(q.order, view.ID)
+	notifyFn := q.notify
+	q.mu.Unlock()
+	if notify && notifyFn != nil && loadRuntimePolicy().notifyEnabled() {
+		notifyFn(view.Action, view.Recipient, view.ID)
+	}
+	return nil
 }
 
 func newApprovalID() (string, error) {
@@ -232,6 +298,9 @@ func (q *approvalQueue) pruneLocked(now time.Time) {
 		if !now.Before(item.exp) {
 			delete(q.items, id)
 			q.setHistoryLocked(id, "expired", now, item.exp)
+			if q.agentActions != nil {
+				_ = q.agentActions.expireAgentApproval(id, now)
+			}
 			continue
 		}
 		kept = append(kept, id)
@@ -246,38 +315,22 @@ func (q *approvalQueue) enqueue(action, recipient, preview string, execFn approv
 	}
 	now := q.now().UTC()
 	exp := now.Add(approvalTTL)
-
-	q.mu.Lock()
-	q.pruneLocked(now)
-	if len(q.items) >= maxPendingApprovals {
-		q.mu.Unlock()
-		return ApprovalPendingResponse{}, errApprovalQueueFull
+	view := ApprovalView{
+		ID:        id,
+		Action:    action,
+		Recipient: recipient,
+		Preview:   preview,
+		CreatedAt: now.Format(time.RFC3339),
+		ExpiresAt: exp.Format(time.RFC3339),
 	}
-	item := &pendingApproval{
-		view: ApprovalView{
-			ID:        id,
-			Action:    action,
-			Recipient: recipient,
-			Preview:   sanitizeApprovalPreview(preview),
-			CreatedAt: now.Format(time.RFC3339),
-			ExpiresAt: exp.Format(time.RFC3339),
-		},
-		exp:  exp,
-		exec: execFn,
-	}
-	q.items[id] = item
-	q.order = append(q.order, id)
-	notify := q.notify
-	q.mu.Unlock()
-
-	if notify != nil && loadRuntimePolicy().notifyEnabled() {
-		notify(action, recipient, id)
+	if err := q.addPendingExact(view, exp, execFn, true); err != nil {
+		return ApprovalPendingResponse{}, err
 	}
 	return ApprovalPendingResponse{
 		Success:    false,
 		Status:     "pending_approval",
 		ApprovalID: id,
-		ExpiresAt:  item.view.ExpiresAt,
+		ExpiresAt:  view.ExpiresAt,
 		Message:    fmt.Sprintf("Approval required before execution (%s); run: whatsapp-ops approve %s", id, id),
 	}, nil
 }
@@ -313,7 +366,18 @@ func (q *approvalQueue) claim(id string) (*pendingApproval, bool, bool) {
 	}
 	if !now.Before(item.exp) {
 		q.setHistoryLocked(id, "expired", now, item.exp)
+		if q.agentActions != nil {
+			_ = q.agentActions.expireAgentApproval(id, now)
+		}
 		return item, true, true
+	}
+	if q.agentActions != nil {
+		found, claimed, claimErr := q.agentActions.claimAgentApproval(id, now)
+		if claimErr != nil {
+			item.claimErr = claimErr
+		} else if found && !claimed {
+			item.claimErr = errApprovalAlreadyClaimed
+		}
 	}
 	q.setHistoryLocked(id, "in_progress", now, now)
 	return item, true, false
@@ -333,6 +397,22 @@ func (q *approvalQueue) approve(ctx context.Context, id string) (ApprovalDecisio
 			Action: item.view.Action, Recipient: item.view.Recipient,
 			Message: "Approval request expired",
 		}, http.StatusGone
+	}
+	if item.claimErr != nil {
+		state := "unknown_delivery"
+		status := http.StatusServiceUnavailable
+		message := "Approval request could not be claimed"
+		if errors.Is(item.claimErr, errApprovalAlreadyClaimed) {
+			state = "failed"
+			status = http.StatusConflict
+			message = "Approval request is no longer pending"
+		}
+		q.recordHistoryNow(id, state)
+		return ApprovalDecisionResponse{
+			Success: false, Status: state, ID: id,
+			Action: item.view.Action, Recipient: item.view.Recipient,
+			Message: message,
+		}, status
 	}
 	res := item.exec(ctx)
 	status := res.Status
@@ -378,6 +458,31 @@ func (q *approvalQueue) deny(id string) (ApprovalDecisionResponse, int) {
 			Action: item.view.Action, Recipient: item.view.Recipient,
 			Message: "Approval request expired",
 		}, http.StatusGone
+	}
+	if item.claimErr != nil {
+		state := "unknown_delivery"
+		status := http.StatusServiceUnavailable
+		message := "Approval request could not be claimed"
+		if errors.Is(item.claimErr, errApprovalAlreadyClaimed) {
+			state = "failed"
+			status = http.StatusConflict
+			message = "Approval request is no longer pending"
+		}
+		q.recordHistoryNow(id, state)
+		return ApprovalDecisionResponse{
+			Success: false, Status: state, ID: id,
+			Action: item.view.Action, Recipient: item.view.Recipient, Message: message,
+		}, status
+	}
+	if q.agentActions != nil {
+		if err := q.agentActions.denyAgentApproval(id, q.now().UTC()); err != nil {
+			q.recordHistoryNow(id, "failed")
+			return ApprovalDecisionResponse{
+				Success: false, Status: "failed", ID: id,
+				Action: item.view.Action, Recipient: item.view.Recipient,
+				Message: "Approval denial could not be recorded",
+			}, http.StatusInternalServerError
+		}
 	}
 	q.recordHistoryNow(id, "denied")
 	return ApprovalDecisionResponse{
@@ -488,14 +593,7 @@ func defaultDesktopNotify(action, _, _ string) {
 }
 
 func decodeOpsRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, opsRequestBodyLimit))
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(target)
-	if err == nil {
-		if trailing := decoder.Decode(new(json.RawMessage)); trailing != io.EOF {
-			err = errors.New("multiple JSON values")
-		}
-	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, opsRequestBodyLimit))
 	if err != nil {
 		var oversized *http.MaxBytesError
 		if errors.As(err, &oversized) {
@@ -503,6 +601,23 @@ func decodeOpsRequest(w http.ResponseWriter, r *http.Request, target any) bool {
 		} else {
 			http.Error(w, "Invalid request format", http.StatusBadRequest)
 		}
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || !agentJSONStrictObject(trimmed, target) {
+		http.Error(w, "Invalid request format", http.StatusBadRequest)
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	err = decoder.Decode(target)
+	if err == nil {
+		if trailing := decoder.Decode(new(json.RawMessage)); trailing != io.EOF {
+			err = errors.New("multiple JSON values")
+		}
+	}
+	if err != nil {
+		http.Error(w, "Invalid request format", http.StatusBadRequest)
 		return false
 	}
 	return true

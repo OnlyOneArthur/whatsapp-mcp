@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use whatsapp_mcp_server::{
-    Contracts, ToolResultMode, bridge, contracts, fts, pages, presentation, reads,
+    Contracts, ToolResultMode, agent, bridge, contracts, fts, pages, presentation, reads,
     tool_result_with_mode, validate_input,
 };
 
@@ -362,8 +362,31 @@ where
     AsyncRwTransport::new_server(read, write).with_max_line_length(MAX_STDIO_LINE_BYTES)
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Legacy,
+    Messaging,
+}
+
+fn profile_from(value: Option<&str>) -> Result<Profile, ()> {
+    match value {
+        None | Some("") | Some("legacy") => Ok(Profile::Legacy),
+        Some("messaging") => Ok(Profile::Messaging),
+        Some(_) => Err(()),
+    }
+}
+
+fn profile_from_env() -> Result<Profile, ()> {
+    match std::env::var_os("WHATSAPP_MCP_PROFILE") {
+        None => Ok(Profile::Legacy),
+        Some(raw) => match raw.to_str() {
+            Some(value) => profile_from(Some(value)),
+            None => Err(()),
+        },
+    }
+}
+
+async fn serve_legacy() -> ExitCode {
     let server = match WhatsAppServer::load() {
         Ok(server) => server,
         Err(_) => {
@@ -388,6 +411,43 @@ async fn main() -> ExitCode {
     }
 }
 
+async fn serve_messaging() -> ExitCode {
+    let server = match agent::AgentServer::load() {
+        Ok(server) => server,
+        Err(_) => {
+            eprintln!("whatsapp-mcp-server: failed to load messaging profile");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (read, write) = rmcp::transport::stdio_pipes();
+    let transport = bounded_transport(read, write);
+    match rmcp::serve_server(server, transport).await {
+        Ok(service) => match service.waiting().await {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!("whatsapp-mcp-server: service task failed");
+                ExitCode::FAILURE
+            }
+        },
+        Err(_) => {
+            eprintln!("whatsapp-mcp-server: startup failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match profile_from_env() {
+        Ok(Profile::Legacy) => serve_legacy().await,
+        Ok(Profile::Messaging) => serve_messaging().await,
+        Err(_) => {
+            eprintln!("whatsapp-mcp-server: failed to load profile");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +457,17 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn selects_profile_from_exact_values() {
+        assert_eq!(profile_from(None), Ok(Profile::Legacy));
+        assert_eq!(profile_from(Some("")), Ok(Profile::Legacy));
+        assert_eq!(profile_from(Some("legacy")), Ok(Profile::Legacy));
+        assert_eq!(profile_from(Some("messaging")), Ok(Profile::Messaging));
+        for invalid in ["bogus", "MESSAGING", " messaging", "messaging ", "auto"] {
+            assert!(profile_from(Some(invalid)).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn server_advertises_contract_discovery_and_static_lists() {

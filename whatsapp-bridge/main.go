@@ -43,7 +43,8 @@ type Message struct {
 }
 
 type MessageStore struct {
-	db *sql.DB
+	db    *sql.DB
+	agent *agentStore
 }
 
 const maxStoreTimestampUnix int64 = 253402300799
@@ -127,7 +128,11 @@ func NewMessageStore(ctx context.Context) (*MessageStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialize action journal schema: %w", err)
 	}
-	return &MessageStore{db: db}, nil
+	if err := initAgentStore(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize agent schema: %w", err)
+	}
+	return &MessageStore{db: db, agent: newAgentStore(db)}, nil
 }
 
 func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
@@ -599,7 +604,12 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 
 	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, msg.Info.Sender.User, logger)
 
-	err := messageStore.StoreMessageWithDirectPath(
+	var agentEvent *agentIngestEvent
+	if event, ok := classifyAgentLiveMessage(msg, own, client, loadRuntimePolicy().loadAgentPolicy()); ok {
+		agentEvent = &event
+	}
+
+	err := messageStore.storeLiveMessageWithDirectPath(
 		ctx,
 		msg.Info.ID,
 		chatJID,
@@ -616,6 +626,7 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 		fileEncSHA256,
 		fileLength,
 		directPath,
+		agentEvent,
 	)
 
 	if err != nil {
@@ -726,6 +737,8 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 	var profilePicture *profilePictureService
 	var actions *actionService
 	var approvals *approvalQueue
+	var agentSvc agentBackend
+	var messageStore *MessageStore
 	idempotency := newIdempotencyStore()
 	for _, service := range services {
 		switch typed := service.(type) {
@@ -739,10 +752,24 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 			actions = typed
 		case *approvalQueue:
 			approvals = typed
+		case agentBackend:
+			agentSvc = typed
 		case *MessageStore:
+			messageStore = typed
 			if typed != nil {
 				idempotency.db = typed.db
 			}
+		}
+	}
+	if approvals != nil && messageStore != nil {
+		approvals.attachAgentActions(messageStore.agent)
+	}
+	if realBackend, ok := agentSvc.(*realAgentBackend); ok {
+		realBackend.configureRuntime(sendText, approvals)
+		if approvals != nil && messageStore != nil {
+			restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = realBackend.restorePendingApprovals(restoreCtx)
+			cancelRestore()
 		}
 	}
 
@@ -1103,6 +1130,7 @@ func registerRESTRoutesWithReactions(mux *http.ServeMux, sendText sendTextFunc, 
 	}))
 	mux.HandleFunc("/api/action-status", protect(approvals.handleActionStatus))
 	registerActionRoutes(mux, protect, actions, approvals)
+	registerAgentRoutes(mux, agentSvc)
 }
 
 func registerRESTRoutesWithActions(mux *http.ServeMux, sendText sendTextFunc, reactions *reactionService, actions *actionService) {
@@ -1504,7 +1532,7 @@ func runWithOptions(ctx context.Context, opts bridgeOptions) int {
 		}
 		ok, message, messageID := sendWhatsAppMessage(ctx, client, messageStore, own, jid, text, reply, mention, lifecycle)
 		return ok, message, messageID, nil
-	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle), messageStore, approvals)
+	}, reactionServiceFor(client, messageStore, lifecycle), mediaServiceFor(client, messageStore, own, lifecycle), groupInfoServiceFor(client, lifecycle), profilePictureServiceFor(client, lifecycle), actionServiceFor(client, messageStore, lifecycle), messageStore, approvals, newAgentBackend(messageStore))
 	readiness.markRoutesRegistered()
 	fmt.Println("\nWhatsApp socket connected. Press Ctrl+C to stop.")
 	<-ctx.Done()

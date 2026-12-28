@@ -31,6 +31,10 @@ var managedPolicyKeys = map[string]bool{
 	"WHATSAPP_MCP_ENABLE_MESSAGE_EDIT":    true,
 	"WHATSAPP_MCP_ENABLE_MESSAGE_REVOKE":  true,
 	"WHATSAPP_MCP_ENABLE_MARK_READ":       true,
+	agentTokenEnvName:                     true,
+	agentContactsEnvName:                  true,
+	agentAutoEnvName:                      true,
+	agentInboxEnvName:                     true,
 	approvalQueueEnvName:                  true,
 	notifyEnvName:                         true,
 }
@@ -155,7 +159,7 @@ func (p runtimePolicy) validBridgeAuth(authValues []string) bool {
 	if _, err := hex.DecodeString(token); err != nil {
 		return false
 	}
-	if len(authValues) != 1 {
+	if len(authValues) != 1 || p.agentTokenCollidesWithBridge(token) {
 		return false
 	}
 	expected := []byte("Bearer " + token)

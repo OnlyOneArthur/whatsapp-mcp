@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod agent;
 pub mod bridge;
 pub mod fts;
 pub mod pages;
